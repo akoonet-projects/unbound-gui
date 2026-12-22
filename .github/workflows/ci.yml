@@ -9,8 +9,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - run: pip install pytest && pytest -q
@@ -18,7 +18,7 @@ jobs:
       - name: Construire et demarrer l'image
         run: |
           docker build -t unbound-gui .
-          docker run -d --name t -p 8053:8080 -e SERVEURS=dns1=192.0.2.1 -e MOT_DE_PASSE=mot-de-passe-de-test unbound-gui
+          docker run -d --name essai -p 8053:8080 -e SERVEURS=dns1=192.0.2.1 -e MOT_DE_PASSE=mot-de-passe-de-test unbound-gui
           for i in $(seq 15); do curl -fs http://127.0.0.1:8053/ >/dev/null && break; sleep 1; done
           curl -fs http://127.0.0.1:8053/ | grep -q '<title>Unbound'
-          docker exec t python app.py commande | grep -q 'ssh-ed25519'
+          docker exec essai python app.py commande | grep -q 'ssh-ed25519'
