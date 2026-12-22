@@ -1,0 +1,642 @@
+"""unbound-gui : gestion de plusieurs serveurs Unbound depuis une seule page."""
+import datetime
+import difflib
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import dns.exception
+import dns.message
+import dns.query
+import dns.rcode
+import dns.reversename
+from flask import Flask, jsonify, request, send_from_directory, session
+
+import regles as R
+from regles import Refus
+
+DATA = Path(os.environ.get('DATA', '/data'))
+MOT_DE_PASSE = os.environ.get('MOT_DE_PASSE', '')
+HEURE = int(os.environ.get('HEURE_LISTES') or 4)
+IP_DOCKER = os.environ.get('IP_DOCKER', '').strip()
+SETUP = 'https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup.sh'
+PORT_DNS = int(os.environ.get('PORT_DNS') or 53)
+FICHIERS = {'a': 'a-records.conf', 'manuel': 'blacklist/gestion-manuel.conf', 'listes': 'blacklist/gestion-listes.conf'}
+CLE = DATA / 'ssh' / 'id_ed25519'
+VERROU = threading.RLock()
+POOL = ThreadPoolExecutor(16)
+
+
+def serveurs():
+    s = {}
+    for x in os.environ.get('SERVEURS', '').split(','):
+        nom, _, adresse = x.strip().partition('=')
+        hote, _, port = adresse.partition('@')
+        if nom and hote:
+            if not re.fullmatch(r'[\w.-]+', nom) or not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z.:-]*', hote):
+                sys.exit(f'SERVEURS invalide : {x}')
+            s[nom] = {'hote': hote, 'port': int(port or 22)}
+    return s
+
+
+SERVEURS = serveurs()
+
+
+# ---------- stockage local ----------
+
+def lire_json(nom, defaut):
+    try:
+        return json.loads((DATA / nom).read_text())
+    except FileNotFoundError:
+        return defaut
+
+
+def ecrire(nom, contenu):
+    f = DATA / nom
+    f.parent.mkdir(parents=True, exist_ok=True)
+    t = f.with_name(f.name + '.tmp')
+    t.write_text(contenu)
+    t.replace(f)
+
+
+def ecrire_json(nom, x):
+    ecrire(nom, json.dumps(x, ensure_ascii=False, indent=1))
+
+
+# ---------- liaison SSH ----------
+
+class Injoignable(Exception):
+    pass
+
+
+class Rejet(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def ssh(nom, commande, entree=b''):
+    s = SERVEURS[nom]
+    try:
+        p = subprocess.run(
+            ['ssh', '-i', str(CLE), '-p', str(s['port']), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+             '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3',
+             '-o', 'StrictHostKeyChecking=accept-new', '-o', f'UserKnownHostsFile={DATA}/ssh/known_hosts',
+             '-o', 'LogLevel=ERROR', f"unboundgui@{s['hote']}", commande],
+            input=entree, capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise Injoignable('Pas de réponse en 2 minutes')
+    err = p.stderr.decode(errors='replace').strip()
+    if p.returncode == 255:
+        if 'Permission denied' in err:
+            err = 'Clé SSH refusée : lancez sur ce serveur la commande de l\'onglet Serveurs'
+        elif 'HOST KEY' in err or 'Host key verification' in err:
+            err = 'La clé SSH du serveur a changé. Si c\'est normal (réinstallation), supprimez known_hosts dans le volume'
+        raise Injoignable(err.splitlines()[-1] if err else 'Connexion SSH impossible')
+    if p.returncode:
+        raise Rejet(err or 'Erreur inconnue', p.returncode)
+    return p.stdout
+
+
+def lire(nom):
+    with tarfile.open(fileobj=io.BytesIO(ssh(nom, 'lire'))) as t:
+        brut = {k: t.extractfile(f).read() for k, f in FICHIERS.items()}
+    return {**{k: v.decode('utf-8', 'surrogateescape') for k, v in brut.items()},
+            'sha': hashlib.sha256(b''.join(brut.values())).hexdigest()}
+
+
+def paquet(f):
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode='w') as t:
+        for k, chemin in FICHIERS.items():
+            c = f[k].encode('utf-8', 'surrogateescape')
+            i = tarfile.TarInfo(chemin)
+            i.size = len(c)
+            t.addfile(i, io.BytesIO(c))
+    return b.getvalue()
+
+
+def lire_tous():
+    def un(nom):
+        try:
+            return {'ok': True, 'f': lire(nom)}
+        except (Injoignable, Rejet, KeyError, tarfile.TarError) as e:
+            return {'ok': False, 'erreur': str(e)}
+    return dict(zip(SERVEURS, POOL.map(un, SERVEURS)))
+
+
+def reference(tous):
+    ok = {n: x['f'] for n, x in tous.items() if x['ok']}
+    if not ok:
+        raise Refus('Aucun serveur joignable : ' + ' ; '.join(f"{n} : {x['erreur']}" for n, x in tous.items()))
+    return ok
+
+
+def bases():
+    tous = lire_tous()
+    ok = reference(tous)
+    if len({f['sha'] for f in ok.values()}) > 1:
+        raise Refus('Les serveurs sont différents : synchronisez-les d\'abord')
+    return tous, next(iter(ok.values()))
+
+
+def historiser(action, f, resultat):
+    d = datetime.datetime.now()
+    ecrire_json(f"historique/{d:%Y%m%d-%H%M%S-%f}.json",
+                {'date': d.isoformat(timespec='seconds'), 'action': action, 'a': f['a'], 'manuel': f['manuel'], 'resultat': resultat})
+    for vieux in sorted((DATA / 'historique').glob('*.json'))[:-200]:
+        vieux.unlink()
+
+
+def pousser(tous, neuf, action, cibles=None, avant=None):
+    """Applique 'neuf' a chaque serveur joignable. S'arrete au premier refus."""
+    if avant:
+        liste = sorted((DATA / 'historique').glob('*.json'))
+        dernier = json.loads(liste[-1].read_text()) if liste else None
+        if not dernier or (dernier['a'], dernier['manuel']) != (avant['a'], avant['manuel']):
+            historiser('Modifié hors de l\'interface' if dernier else 'État initial', avant, [])
+    donnees, res, refus = paquet(neuf), [], False
+    sha = hashlib.sha256(b''.join(neuf[k].encode('utf-8', 'surrogateescape') for k in FICHIERS)).hexdigest()
+    for nom in cibles or SERVEURS:
+        x = tous[nom]
+        if refus:
+            res.append({'serveur': nom, 'ok': False, 'message': 'Non modifié'})
+        elif not x['ok']:
+            res.append({'serveur': nom, 'ok': False, 'message': 'Injoignable, à synchroniser plus tard : ' + x['erreur']})
+        elif x['f']['sha'] == sha:
+            res.append({'serveur': nom, 'ok': True, 'message': 'Déjà à jour'})
+        else:
+            try:
+                ssh(nom, 'appliquer ' + x['f']['sha'], donnees)
+                res.append({'serveur': nom, 'ok': True, 'message': 'Appliqué'})
+            except (Rejet, Injoignable) as e:
+                refus = isinstance(e, Rejet)
+                res.append({'serveur': nom, 'ok': False, 'message': str(e)})
+    if any(r['ok'] and r['message'] == 'Appliqué' for r in res):
+        historiser(action, neuf, res)
+    elif not any(r['ok'] for r in res):
+        raise Refus(' ; '.join(f"{r['serveur']} : {r['message']}" for r in res))
+    return res
+
+
+# ---------- listes ----------
+
+def sources():
+    return lire_json('sources.json', [])
+
+
+def cache(s):
+    f = DATA / 'listes' / (s['id'] + '.txt')
+    return set(f.read_text().split()) if f.exists() else set()
+
+
+def generer_listes(f, regenerer=False):
+    """Contenu de gestion-listes.conf, coherent avec les noms locaux et la liste manuelle."""
+    bloques, exceptions = R.lire_blocs(f['manuel'])
+    src = sources()
+    if src or regenerer:
+        d = set().union(*[cache(s) for s in src if s['active']])
+    else:
+        d = set(R.lire_blocs(f['listes'])[0])
+    locaux = {p for n in R.analyser(f['a'])['noms'] for p in R.parents(n['nom'])}
+    return R.ecrire_blocs(R.compacter(d, set(exceptions) | locaux, bloques))
+
+
+def telecharger(s):
+    req = urllib.request.Request(s['url'], headers={'User-Agent': 'unbound-gui'})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        brut = r.read(50_000_001)
+    if len(brut) > 50_000_000:
+        raise Refus('Liste de plus de 50 Mo')
+    d = R.extraire(brut.decode('utf-8', 'replace'))
+    avant = len(cache(s))
+    if not d:
+        raise Refus('Aucun domaine trouvé dans ce fichier')
+    if avant > 1000 and len(d) < avant / 2:
+        raise Refus(f'Liste anormalement courte ({len(d)} au lieu de {avant}), ancienne version gardée')
+    ecrire(f"listes/{s['id']}.txt", '\n'.join(sorted(d)))
+    return len(d)
+
+
+def actualiser(ids=None):
+    src = sources()
+    for s in src:
+        if s['active'] and (ids is None or s['id'] in ids):
+            try:
+                s['nombre'], s['erreur'] = telecharger(s), ''
+                s['date'] = datetime.datetime.now().isoformat(timespec='seconds')
+            except Exception as e:
+                s['erreur'] = str(e)[:200]
+    ecrire_json('sources.json', src)
+    return src
+
+
+def appliquer_listes(action):
+    tous, f = bases()
+    neuf = {**f, 'listes': generer_listes(f, True)}
+    return pousser(tous, neuf, action, avant=f)
+
+
+def planificateur():
+    while True:
+        m = datetime.datetime.now()
+        p = m.replace(hour=HEURE, minute=7, second=0, microsecond=0)
+        if p <= m:
+            p += datetime.timedelta(days=1)
+        time.sleep(max(1, (p - m).total_seconds()))
+        try:
+            with VERROU:
+                if any(s['active'] for s in sources()):
+                    actualiser()
+                    appliquer_listes('Mise à jour quotidienne des listes')
+        except Exception as e:
+            print('Mise à jour des listes :', e, flush=True)
+
+
+# ---------- web ----------
+
+app = Flask(__name__, static_folder=None)
+app.config.update(MAX_CONTENT_LENGTH=2_000_000, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
+                  SESSION_COOKIE_NAME='unbound_gui', SESSION_COOKIE_SECURE=os.environ.get('HTTPS', '').lower() == 'oui',
+                  PERMANENT_SESSION_LIFETIME=datetime.timedelta(hours=12))
+ECHECS = []
+
+
+@app.before_request
+def controle():
+    if not request.path.startswith('/api/') or request.path == '/api/connexion':
+        return
+    if not session.get('ok'):
+        return jsonify(erreur='Connexion nécessaire'), 401
+    if request.method != 'GET' and not hmac.compare_digest(request.headers.get('X-Jeton', ''), session['jeton']):
+        return jsonify(erreur='Session expirée, rechargez la page'), 403
+
+
+@app.after_request
+def entetes(r):
+    r.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    r.headers['X-Content-Type-Options'] = 'nosniff'
+    r.headers['Referrer-Policy'] = 'no-referrer'
+    r.headers['Cache-Control'] = 'no-store' if request.path.startswith('/api/') else 'no-cache'
+    return r
+
+
+@app.errorhandler(Refus)
+def refus(e):
+    return jsonify(erreur=str(e)), 409
+
+
+@app.get('/')
+def page():
+    return send_from_directory('static', 'index.html')
+
+
+@app.get('/<nom>')
+def statique(nom):
+    return send_from_directory('static', nom)
+
+
+def corps():
+    x = request.get_json()
+    if not isinstance(x, dict):
+        raise Refus('Demande invalide')
+    return x
+
+
+@app.post('/api/connexion')
+def connexion():
+    t = time.time()
+    ECHECS[:] = [x for x in ECHECS if t - x < 300]
+    if len(ECHECS) >= 8:
+        return jsonify(erreur='Trop d\'essais, réessayez dans 5 minutes'), 429
+    if not hmac.compare_digest(str(corps().get('mot_de_passe', '')).encode(), MOT_DE_PASSE.encode()):
+        ECHECS.append(t)
+        return jsonify(erreur='Mot de passe incorrect'), 403
+    session.clear()
+    session.permanent = True
+    session['ok'], session['jeton'] = True, secrets.token_hex(16)
+    return jsonify(jeton=session['jeton'])
+
+
+@app.post('/api/deconnexion')
+def deconnexion():
+    session.clear()
+    return jsonify(ok=True)
+
+
+@app.get('/api/tout')
+def tout():
+    tous = lire_tous()
+    ok = {n: x['f'] for n, x in tous.items() if x['ok']}
+    r = {'jeton': session['jeton'], 'sources': sources(), 'heure': HEURE, 'commande': commande(),
+         'serveurs': [{'nom': n, 'adresse': SERVEURS[n]['hote'], 'ok': x['ok'], 'erreur': x.get('erreur', '')} for n, x in tous.items()],
+         'ecart': None, 'noms': [], 'ptr': [], 'fichier': '', 'bloques': [], 'exceptions': [], 'nb_listes': 0}
+    if not ok:
+        return jsonify(r)
+    n0, f = next(iter(ok.items()))
+    r.update(R.analyser(f['a']))
+    r['fichier'] = f['a'].encode('utf-8', 'surrogateescape').decode('utf-8', 'replace')
+    r['fichier_sha'] = hashlib.sha256(f['a'].encode('utf-8', 'surrogateescape')).hexdigest()
+    r['bloques'], r['exceptions'] = R.lire_blocs(f['manuel'])
+    r['nb_listes'] = len(R.lire_blocs(f['listes'])[0])
+    autres = [(n, g) for n, g in ok.items() if g['sha'] != f['sha']]
+    if autres:
+        n1, g = autres[0]
+        lignes = []
+        for k in ('a', 'manuel'):
+            lignes += list(difflib.unified_diff(f[k].splitlines(), g[k].splitlines(), f'{n0} : {FICHIERS[k]}', f'{n1} : {FICHIERS[k]}', lineterm='', n=1))
+        if f['listes'] != g['listes']:
+            lignes.append(f"Listes : {len(R.lire_blocs(f['listes'])[0])} domaines sur {n0}, {len(R.lire_blocs(g['listes'])[0])} sur {n1}")
+        r['ecart'] = {'serveurs': [n0, n1], 'diff': [l.encode('utf-8', 'replace').decode() for l in lignes[:400]]}
+    return jsonify(r)
+
+
+@app.get('/api/etat')
+def etat():
+    def un(nom):
+        try:
+            l = ssh(nom, 'etat').decode(errors='replace').splitlines()
+        except (Injoignable, Rejet) as e:
+            return {'nom': nom, 'erreur': str(e)}
+        v = dict(x.split('=', 1) for x in l if '=' in x and not x.startswith('Version'))
+        q, h = float(v.get('total.num.queries', 0)), float(v.get('total.num.cachehits', 0))
+        return {'nom': nom, 'version': l[0].replace('Version ', '') if l else '?', 'actif': v.get('actif') == 'oui',
+                'requetes': int(q), 'cache': round(100 * h / q, 1) if q else None, 'duree': int(float(v.get('time.up', 0)))}
+    return jsonify(list(POOL.map(un, SERVEURS)))
+
+
+def modifier(action, fonction):
+    with VERROU:
+        tous, f = bases()
+        neuf = {**f, **fonction(f)}
+        neuf['listes'] = generer_listes(neuf)
+        return jsonify(resultats=pousser(tous, neuf, action, avant=f))
+
+
+def verifier_conflit(f):
+    """Un nom local ne doit pas etre aussi dans la blacklist manuelle."""
+    b, e = R.lire_blocs(f['manuel'])
+    b, e = set(b), set(e)
+    for n in R.analyser(f['a'])['noms']:
+        for p in R.parents(n['nom']):
+            if p in b:
+                raise Refus(f"{p} est bloqué à la main, alors que {n['nom']} est un nom local")
+        if R.cle(n['nom']) in e:
+            raise Refus(f"{n['nom']} est un nom local : l'exception est inutile, retirez-la")
+
+
+@app.post('/api/nom')
+def nom():
+    c = corps()
+
+    def f(x):
+        y = {**x, 'a': R.definir_nom(x['a'], c.get('ancien'), c.get('nom'), c.get('a') or [], c.get('aaaa') or [],
+                                     bool(c.get('sous_domaines')), bool(c.get('inverse')))}
+        verifier_conflit(y)
+        return y
+    return modifier(('Modification de ' if c.get('ancien') else 'Ajout de ') + str(c.get('nom')), f)
+
+
+@app.post('/api/nom/supprimer')
+def nom_supprimer():
+    n = str(corps().get('nom'))
+    return modifier(f'Suppression de {n}', lambda x: {'a': R.supprimer_nom(x['a'], n)})
+
+
+@app.post('/api/ptr')
+def ptr():
+    c = corps()
+    a = c.get('ancien')
+    if not a and not c.get('ip'):
+        raise Refus('Adresse IP manquante')
+    action = f"Résolution inverse {c.get('ip')} → {c.get('nom')}" if c.get('ip') else f"Suppression de la résolution inverse {a['ip']}"
+    return modifier(action, lambda x: {'a': R.definir_ptr(x['a'], a, c.get('ip'), c.get('nom'))})
+
+
+@app.post('/api/fichier')
+def fichier():
+    c = corps()
+
+    def f(x):
+        if hashlib.sha256(x['a'].encode('utf-8', 'surrogateescape')).hexdigest() != c.get('sha'):
+            raise Refus('Le fichier a changé depuis son ouverture : rechargez la page')
+        y = {**x, 'a': R.controler_fichier(str(c.get('texte', '')))}
+        verifier_conflit(y)
+        return y
+    return modifier('Édition directe de a-records.conf', f)
+
+
+@app.post('/api/blocage')
+def blocage():
+    """liste : 'bloques' ou 'exceptions' ; ajouter / retirer : domaines."""
+    c = corps()
+    if c.get('liste') not in ('bloques', 'exceptions'):
+        raise Refus('Demande invalide')
+    plus = [R.cle(R.nom_valide(re.sub(r'^(https?://)?(\*\.)?', '', str(d).strip(), flags=re.I).split('/')[0])) for d in c.get('ajouter') or []]
+    moins = {R.cle(str(d)) for d in c.get('retirer') or []}
+    if not plus and not moins:
+        raise Refus('Indiquez au moins un domaine')
+
+    def f(x):
+        l = dict(zip(('bloques', 'exceptions'), map(set, R.lire_blocs(x['manuel']))))
+        autre = 'exceptions' if c['liste'] == 'bloques' else 'bloques'
+        l[autre] -= set(plus)
+        l[c['liste']] = (l[c['liste']] | set(plus)) - moins
+        y = {**x, 'manuel': R.ecrire_blocs(l['bloques'], l['exceptions'])}
+        verifier_conflit(y)
+        return y
+    quoi = 'Blocage' if c['liste'] == 'bloques' else 'Exception'
+    noms = plus or sorted(moins)
+    action = (f'{quoi} : ' if plus else f'{quoi} retiré{"e" if quoi == "Exception" else ""} : ') + ', '.join(noms[:3]) + (f' et {len(noms) - 3} autres' if len(noms) > 3 else '')
+    return modifier(action, f)
+
+
+@app.post('/api/sources')
+def source():
+    c = corps()
+    with VERROU:
+        src = sources()
+        if c.get('url'):
+            url = str(c['url']).strip()
+            if not re.fullmatch(r'https?://[^\s"\']{3,500}', url):
+                raise Refus('Adresse invalide : elle doit commencer par https://')
+            if any(s['url'] == url for s in src):
+                raise Refus('Cette liste est déjà présente')
+            s = {'id': secrets.token_hex(6), 'nom': str(c.get('nom') or '').strip()[:60] or url.split('/')[2], 'url': url,
+                 'active': True, 'nombre': 0, 'date': '', 'erreur': ''}
+            bases()
+            try:
+                s['nombre'] = telecharger(s)
+            except Refus:
+                raise
+            except Exception as e:
+                raise Refus(f'Téléchargement impossible : {e}')
+            s['date'] = datetime.datetime.now().isoformat(timespec='seconds')
+            src.append(s)
+            action = f"Ajout de la liste {s['nom']}"
+        else:
+            s = next((s for s in src if s['id'] == c.get('id')), None)
+            if not s:
+                raise Refus('Liste introuvable')
+            bases()
+            if c.get('supprimer'):
+                src.remove(s)
+                action = f"Suppression de la liste {s['nom']}"
+            else:
+                s['active'] = bool(c.get('active'))
+                action = f"Liste {s['nom']} {'activée' if s['active'] else 'désactivée'}"
+        avant = sources()
+        ecrire_json('sources.json', src)
+        try:
+            res = appliquer_listes(action)
+        except Refus:
+            ecrire_json('sources.json', avant)
+            raise
+        if c.get('supprimer'):
+            (DATA / 'listes' / (s['id'] + '.txt')).unlink(missing_ok=True)
+        return jsonify(resultats=res)
+
+
+@app.post('/api/sources/actualiser')
+def sources_actualiser():
+    with VERROU:
+        bases()
+        src = actualiser()
+        res = appliquer_listes('Mise à jour des listes')
+        res += [{'serveur': s['nom'], 'ok': False, 'message': s['erreur']} for s in src if s['active'] and s['erreur']]
+        return jsonify(resultats=res)
+
+
+@app.post('/api/synchroniser')
+def synchroniser():
+    n = corps().get('source')
+    with VERROU:
+        tous = lire_tous()
+        if n not in tous or not tous[n]['ok']:
+            raise Refus('Serveur source injoignable')
+        for m, x in tous.items():
+            if m != n and x['ok'] and x['f']['sha'] != tous[n]['f']['sha']:
+                historiser(f'Version de {m} avant synchronisation', x['f'], [])
+        return jsonify(resultats=pousser(tous, tous[n]['f'], f'Synchronisation depuis {n}', [m for m in SERVEURS if m != n]))
+
+
+@app.get('/api/tester')
+def tester():
+    q = request.args.get('nom', '').strip()
+    try:
+        ip = R.ip_valide(q)
+        demandes = [(dns.reversename.from_address(ip), 'PTR')]
+        q = ip
+    except Refus:
+        ip = None
+        q = R.nom_valide(q, point=False)
+        demandes = [(q, 'A'), (q, 'AAAA')]
+
+    def un(a):
+        nom, (d, t) = a
+        try:
+            r = dns.query.udp_with_fallback(dns.message.make_query(d, t, use_edns=0, payload=1232), SERVEURS[nom]['hote'], 4, PORT_DNS)[0]
+            return {'type': t, 'code': dns.rcode.to_text(r.rcode()), 'valeurs': [x.to_text() for s in r.answer for x in s]}
+        except (dns.exception.DNSException, OSError) as e:
+            return {'type': t, 'code': 'PAS DE RÉPONSE', 'valeurs': [], 'erreur': type(e).__name__}
+    paires = [(n, d) for n in SERVEURS for d in demandes]
+    rep = list(POOL.map(un, paires))
+    origine = {'genre': 'public', 'texte': 'Résolu normalement (ni local, ni bloqué)'}
+    ok = [x['f'] for x in lire_tous().values() if x['ok']]
+    if ok and not ip:
+        f = ok[0]
+        locaux = {R.cle(n['nom']): n for n in R.analyser(f['a'])['noms']}
+        b, e = map(set, R.lire_blocs(f['manuel']))
+        l = set(R.lire_blocs(f['listes'])[0])
+        for p in R.parents(q):          # la zone la plus precise l'emporte
+            if p in locaux and (p == R.cle(q) or locaux[p]['type'] == 'redirect'):
+                origine = {'genre': 'local', 'texte': f'Nom local ({p})'}
+            elif p in e:
+                origine = {'genre': 'exception', 'texte': f'Jamais bloqué, grâce à l\'exception {p}'}
+            elif p in b:
+                origine = {'genre': 'bloque', 'texte': f'Bloqué à la main ({p})'}
+            elif p in l:
+                src = [s['nom'] for s in sources() if s['active'] and set(R.parents(p)) & cache(s)]
+                origine = {'genre': 'bloque', 'texte': f"Bloqué par la liste {', '.join(src) or 'automatique'} ({p})"}
+            else:
+                continue
+            break
+    elif ip:
+        origine = {'genre': 'local' if any(x['valeurs'] for x in rep) else 'public', 'texte': 'Résolution inverse'}
+    return jsonify(nom=q, origine=origine, serveurs=[{'nom': n, 'reponses': [r for (m, _), r in zip(paires, rep) if m == n]} for n in SERVEURS])
+
+
+@app.get('/api/historique')
+def historique():
+    r = []
+    for f in sorted((DATA / 'historique').glob('*.json'), reverse=True)[:100]:
+        x = json.loads(f.read_text())
+        r.append({'id': f.stem, 'date': x['date'], 'action': x['action'], 'resultat': x['resultat']})
+    return jsonify(r)
+
+
+def version(i):
+    if not re.fullmatch(r'\d{8}-\d{6}-\d{6}', str(i)) or not (DATA / 'historique' / f'{i}.json').exists():
+        raise Refus('Version introuvable')
+    return json.loads((DATA / 'historique' / f'{i}.json').read_text())
+
+
+@app.get('/api/historique/<i>')
+def historique_diff(i):
+    v = version(i)
+    f = next(iter(reference(lire_tous()).values()))
+    d = []
+    for k in ('a', 'manuel'):
+        d += list(difflib.unified_diff(f[k].splitlines(), v[k].splitlines(), f'actuel : {FICHIERS[k]}', f'version choisie : {FICHIERS[k]}', lineterm='', n=1))
+    return jsonify(diff=[l.encode('utf-8', 'replace').decode() for l in d])
+
+
+@app.post('/api/historique/<i>')
+def historique_restaurer(i):
+    v = version(i)
+    return modifier(f"Retour à la version du {v['date'].replace('T', ' à ')}", lambda x: {'a': v['a'], 'manuel': v['manuel']})
+
+
+def commande():
+    """Commande a coller, en root, sur chaque serveur Unbound."""
+    cle = CLE.with_suffix('.pub').read_text().strip()
+    return f'curl -fsSL {SETUP} | bash -s -- "{cle}" {IP_DOCKER}'.strip()
+
+
+def preparer():
+    if len(MOT_DE_PASSE) < 12:
+        sys.exit('MOT_DE_PASSE absent ou trop court : 12 caractères minimum dans .env')
+    if not SERVEURS:
+        sys.exit('SERVEURS absent dans .env')
+    CLE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not CLE.exists():
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'unbound-gui', '-f', str(CLE)], check=True)
+    s = DATA / 'secret'
+    if not s.exists():
+        s.touch(mode=0o600)
+        s.write_text(secrets.token_hex(32))
+    # Changer le mot de passe ferme aussi les sessions ouvertes
+    app.secret_key = hashlib.sha256((s.read_text() + MOT_DE_PASSE).encode()).digest()
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['commande']:
+        print(commande())
+        sys.exit()
+    from waitress import serve
+    preparer()
+    threading.Thread(target=planificateur, daemon=True).start()
+    print('À lancer en root sur chaque serveur Unbound :\n' + commande(), flush=True)
+    serve(app, host='0.0.0.0', port=int(os.environ.get('PORT', 8080)), threads=8)

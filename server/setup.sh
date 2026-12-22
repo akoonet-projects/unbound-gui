@@ -1,0 +1,104 @@
+#!/bin/bash
+# Relie un serveur Unbound a unbound-gui. En root :
+#   setup.sh "ssh-ed25519 AAAA... unbound-gui" [IP du serveur Docker]
+#   setup.sh --uninstall
+# La commande exacte est affichee dans l'interface, onglet Serveurs.
+# Peut etre relance sans danger (mise a jour de l'agent).
+set -euo pipefail
+umask 022
+
+BRUT=https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server
+CONF=/etc/unbound/unbound.conf
+AGENT=/usr/local/sbin/unbound-gui-agent
+MAISON=/var/lib/unbound-gui
+
+stop() { echo "ERREUR : $1" >&2; exit 1; }
+
+desinstaller() {
+  rm -f /etc/sudoers.d/unbound-gui "$AGENT"
+  if id unboundgui >/dev/null 2>&1; then userdel unboundgui; fi
+  rm -rf "$MAISON" || true
+  echo "Agent et cle retires. La configuration d'Unbound et les blocages restent en place."
+}
+
+ajouter_a_la_conf() {   # $1 = texte ; remet le fichier en etat si Unbound le refuse
+  local copie
+  copie=$(mktemp); cp -p "$CONF" "$copie"
+  [ -f "$CONF.avant-gui" ] || cp -p "$CONF" "$CONF.avant-gui"
+  printf '\n# Ajoute par unbound-gui\n%s\n' "$1" >> "$CONF"
+  if ! unbound-checkconf >/dev/null; then
+    cp -p "$copie" "$CONF"; rm -f "$copie"; stop "ajout refuse par Unbound, unbound.conf remis en etat"
+  fi
+  rm -f "$copie"
+}
+
+installer() {
+  local cle="$1" source="$2" ici tmp opt f
+  [[ "$cle" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9._@-]+)?$ ]] || stop "cle publique attendue : copiez la commande affichee dans l'interface, onglet Serveurs"
+  [[ -z "$source" || "$source" =~ ^[0-9a-fA-F.:]+$ ]] || stop "adresse IP du serveur Docker invalide"
+
+  command -v unbound-checkconf >/dev/null || stop "Unbound n'est pas installe"
+  unbound-checkconf >/dev/null || stop "la configuration actuelle d'Unbound est invalide : corrigez-la d'abord"
+  unbound-control status >/dev/null 2>&1 || stop "unbound-control ne repond pas. Ajoutez a $CONF puis redemarrez Unbound :
+remote-control:
+  control-enable: yes
+  control-interface: 127.0.0.1
+  control-use-cert: no"
+  command -v sshd >/dev/null || [ -x /usr/sbin/sshd ] || stop "le serveur SSH n'est pas installe (apt install openssh-server)"
+  if ! command -v sudo >/dev/null; then apt-get update -q && apt-get install -y -q sudo; fi
+
+  # Agent : a cote de ce script (depot clone), sinon telecharge
+  tmp=$(mktemp)
+  ici="$(cd "$(dirname "${BASH_SOURCE[0]:-/}")" 2>/dev/null && pwd || true)"
+  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "$ici/unbound-gui-agent" ]; then
+    cp "$ici/unbound-gui-agent" "$tmp"
+  elif command -v curl >/dev/null; then
+    curl -fsSL "$BRUT/unbound-gui-agent" -o "$tmp" || stop "telechargement de l'agent impossible"
+  else
+    wget -qO "$tmp" "$BRUT/unbound-gui-agent" || stop "telechargement de l'agent impossible"
+  fi
+  if [ "$(head -1 "$tmp")" != '#!/bin/bash' ] || ! bash -n "$tmp"; then rm -f "$tmp"; stop "agent telecharge illisible"; fi
+  install -m 755 -o root -g root "$tmp" "$AGENT"; rm -f "$tmp"
+
+  # Compte sans mot de passe, limite a l'agent
+  id unboundgui >/dev/null 2>&1 || useradd --system --home-dir "$MAISON" --shell /bin/sh unboundgui
+  usermod -p '*' unboundgui
+  install -d -m 755 -o root -g root "$MAISON" "$MAISON/.ssh"
+  # shellcheck disable=SC2016  # SSH_ORIGINAL_COMMAND doit rester tel quel
+  opt='restrict,command="sudo -n /usr/local/sbin/unbound-gui-agent \"$SSH_ORIGINAL_COMMAND\""'
+  [ -z "$source" ] || opt="from=\"$source\",$opt"
+  printf '%s %s\n' "$opt" "$cle" > "$MAISON/.ssh/authorized_keys"
+  chmod 644 "$MAISON/.ssh/authorized_keys"
+  echo "unboundgui ALL=(root) NOPASSWD: $AGENT" > /etc/sudoers.d/unbound-gui
+  chmod 440 /etc/sudoers.d/unbound-gui
+  visudo -cf /etc/sudoers.d/unbound-gui >/dev/null || { rm -f /etc/sudoers.d/unbound-gui; stop "regle sudo refusee"; }
+
+  # Fichiers geres
+  install -d -m 755 /etc/unbound/blacklist
+  [ -f /etc/unbound/a-records.conf ] || install -m 644 /dev/null /etc/unbound/a-records.conf
+  for f in gestion-manuel gestion-listes; do
+    [ -f "/etc/unbound/blacklist/$f.conf" ] || printf 'server:\n' > "/etc/unbound/blacklist/$f.conf"
+  done
+  if ! grep -rqsE '^[[:space:]]*include(-toplevel)?:.*a-records\.conf' "$CONF" /etc/unbound/unbound.conf.d/; then
+    ajouter_a_la_conf $'server:\n  include: "/etc/unbound/a-records.conf"'
+  fi
+  if ! grep -qE '^[[:space:]]*include(-toplevel)?:.*gestion-\*\.conf' "$CONF"; then
+    ajouter_a_la_conf 'include: "/etc/unbound/blacklist/gestion-*.conf"'
+  fi
+  unbound-control reload >/dev/null
+
+  # Ancienne version de l'outil (unbound-ui)
+  rm -f /etc/sudoers.d/unbound-ui /usr/local/sbin/unbound-ui-agent
+  if id unboundui >/dev/null 2>&1; then userdel unboundui; rm -rf /var/lib/unbound-ui || true; fi
+
+  if grep -qi '^allow\(users\|groups\) ' <<<"$(/usr/sbin/sshd -T 2>/dev/null || true)"; then
+    echo "ATTENTION : SSH limite les comptes autorises (AllowUsers ou AllowGroups). Ajoutez-y unboundgui."
+  fi
+  echo "OK : $(hostname) est relie. Cliquez sur « Relire les serveurs » dans l'interface."
+}
+
+[ "$(id -u)" = 0 ] || stop "a lancer en root"
+case "${1:-}" in
+  --uninstall) desinstaller ;;
+  *) installer "${1:-}" "${2:-}" ;;
+esac

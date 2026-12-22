@@ -1,0 +1,95 @@
+#!/bin/bash
+# Agent installe sur chaque serveur Unbound, lance en root via sudo par la
+# cle SSH de l'interface. Il n'accepte que trois commandes :
+#   lire                 -> tar des fichiers geres
+#   etat                 -> version, etat et statistiques
+#   appliquer <sha256>   <- tar sur l'entree standard ; <sha256> = empreinte
+#                           des fichiers lus, pour ne pas ecraser une
+#                           modification faite entre-temps a la main
+set -uo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 022
+
+BASE=/etc/unbound
+FICHIERS=(a-records.conf blacklist/gestion-manuel.conf blacklist/gestion-listes.conf)
+SAUVE=/var/backups/unbound-gui
+GARDER=20
+TAILLE_MAX=67108864
+
+erreur() { echo "$1" >&2; exit "${2:-1}"; }
+empreinte() { ( cd "$BASE" && cat "${FICHIERS[@]}" ) | sha256sum | cut -d' ' -f1; }
+recharger() { unbound-control reload_keep_cache >/dev/null 2>&1 || unbound-control reload >/dev/null 2>&1; }
+vivant() { for _ in 1 2 3 4 5 6 7 8 9 10; do unbound-control status >/dev/null 2>&1 && return 0; sleep 0.5; done; return 1; }
+
+# Refuse toute directive autre que celles attendues (pas d'include, de
+# forward-zone, etc.), pour que l'interface ne puisse rien changer d'autre.
+controler() {
+  local mauvais
+  mauvais=$(grep -nvE '^[[:space:]]*(#.*)?$|^[[:space:]]*local-zone:[[:space:]]*"[^"]+"[[:space:]]+[a-z_]+[[:space:]]*(#.*)?$|^[[:space:]]*local-data(-ptr)?:[[:space:]]*("[^"]*"|'"'[^']*'"')[[:space:]]*(#.*)?$' "$1/a-records.conf" | head -3)
+  [ -z "$mauvais" ] || erreur "Ligne non autorisee dans a-records.conf : $mauvais" 3
+  local f
+  for f in blacklist/gestion-manuel.conf blacklist/gestion-listes.conf; do
+    mauvais=$(grep -nvE '^(#.*)?$|^server:$|^local-zone: "[A-Za-z0-9._-]+" always_(nxdomain|transparent)$' "$1/$f" | head -3)
+    [ -z "$mauvais" ] || erreur "Ligne non autorisee dans $f : $mauvais" 3
+  done
+}
+
+lire() {
+  local f
+  for f in "${FICHIERS[@]}"; do [ -f "$BASE/$f" ] || erreur "Fichier absent : $BASE/$f (relancer setup.sh)"; done
+  tar -C "$BASE" -cf - "${FICHIERS[@]}"
+}
+
+etat() {
+  unbound -V 2>/dev/null | head -1
+  if unbound-control status >/dev/null 2>&1; then echo "actif=oui"; else echo "actif=non"; fi
+  unbound-control stats_noreset 2>/dev/null | grep -E '^(total\.num\.queries|total\.num\.cachehits|time\.up)='
+  return 0
+}
+
+appliquer() {
+  [[ "$1" =~ ^[0-9a-f]{64}$ ]] || erreur "Empreinte invalide"
+  exec 9>/run/unbound-gui.lock; flock -w 20 9 || erreur "Une autre modification est en cours"
+  TMP=$(mktemp -d) || erreur "Dossier temporaire impossible"
+  trap 'rm -rf "$TMP"' EXIT
+  mkdir "$TMP/neuf"
+  head -c "$TAILLE_MAX" > "$TMP/recu.tar"
+  tar -C "$TMP/neuf" --no-same-owner --no-same-permissions -xf "$TMP/recu.tar" "${FICHIERS[@]}" 2>/dev/null || erreur "Envoi incomplet ou illisible"
+  local f
+  for f in "${FICHIERS[@]}"; do [ -f "$TMP/neuf/$f" ] && [ ! -L "$TMP/neuf/$f" ] || erreur "Fichier manquant : $f"; done
+  [ ! -L "$TMP/neuf/blacklist" ] || erreur "Envoi refuse"
+  controler "$TMP/neuf"
+  [ "$(empreinte)" = "$1" ] || erreur "Les fichiers du serveur ont change depuis leur lecture" 4
+
+  local dest
+  dest="$SAUVE/$(date +%Y%m%d-%H%M%S-%N)"
+  if ! mkdir -p "$dest/blacklist" || ! chmod 700 "$SAUVE"; then erreur "Sauvegarde impossible"; fi
+  for f in "${FICHIERS[@]}"; do cp -p "$BASE/$f" "$dest/$f" || erreur "Sauvegarde impossible"; done
+
+  remettre() { local g; for g in "${FICHIERS[@]}"; do cp -p "$dest/$g" "$BASE/$g"; done; }
+  for f in "${FICHIERS[@]}"; do
+    if ! install -m 644 "$TMP/neuf/$f" "$BASE/$f.nouveau" || ! mv -f "$BASE/$f.nouveau" "$BASE/$f"; then
+      remettre; erreur "Ecriture impossible, ancienne version remise"
+    fi
+  done
+  local sortie
+  if ! sortie=$(unbound-checkconf 2>&1); then
+    remettre; erreur "Refuse par unbound-checkconf, ancienne version remise : $(tail -2 <<<"$sortie" | tr '\n' ' ')" 3
+  fi
+  if ! recharger || ! vivant; then
+    remettre; systemctl restart unbound >/dev/null 2>&1
+    erreur "Le rechargement d'Unbound a echoue, ancienne version remise" 5
+  fi
+  # shellcheck disable=SC2012  # noms formes par date, sans caractere special
+  ls -1d "$SAUVE"/2* 2>/dev/null | head -n -"$GARDER" | xargs -r rm -rf --
+  empreinte
+}
+
+read -r cmd arg reste <<<"${1:-}"
+[ -z "${reste:-}" ] || erreur "Commande refusee"
+case "${cmd:-}" in
+  lire) lire ;;
+  etat) etat ;;
+  appliquer) appliquer "${arg:-}" ;;
+  *) erreur "Commande refusee" ;;
+esac

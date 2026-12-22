@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unbound</title>
+<link rel="icon" href="icone.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<form id="connexion" hidden>
+  <h1>Unbound</h1>
+  <label for="mdp">Mot de passe</label>
+  <input id="mdp" type="password" autocomplete="current-password" required>
+  <button class="principal">Se connecter</button>
+  <p id="cx-erreur" class="erreur" role="alert"></p>
+</form>
+<div id="appli" hidden>
+  <header>
+    <h1>Unbound</h1>
+    <div id="etat-serveurs"></div>
+    <button id="recharger">Relire les serveurs</button>
+    <button id="sortir">Se déconnecter</button>
+  </header>
+  <nav id="onglets" role="tablist"></nav>
+  <div id="ecart"></div>
+  <main id="vue"></main>
+</div>
+<div id="avis" role="status" aria-live="polite"></div>
+<dialog id="boite"></dialog>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+services:
+  unbound-gui:
+    build: .
+    image: unbound-gui
+    container_name: unbound-gui
+    restart: unless-stopped
+    ports:
+      - "${PORT_WEB:-8053}:8080"
+    env_file: .env
+    volumes:
+      - donnees:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  donnees:
