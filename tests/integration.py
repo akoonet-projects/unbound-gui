@@ -139,6 +139,24 @@ post('journal', 409, mode='sites', jours=99)
 post('journal', mode='non', jours=7)
 assert c.get('/api/sites').json['demandes'] == []
 
+# Gestion des serveurs
+for faux in ({'nom': 'dns1', 'adresse': '192.0.2.1'}, {'nom': 'x', 'adresse': HOTE}, {'nom': 'x', 'adresse': '-oProxyCommand=id'}, {'nom': 'x y', 'adresse': '192.0.2.1'},
+             {'nom': 'x', 'adresse': '192.0.2.1', 'port': '0'}, {'nom': '-x', 'adresse': '192.0.2.1'}):
+    post('serveur', 409, **faux)
+post('serveur/supprimer', 409, nom='dns1')
+post('serveur', nom='dns2', adresse='127.0.0.1', port='1')
+x = c.get('/api/tout').json['serveurs']
+assert [(s['nom'], s['ok']) for s in x] == [('dns1', True), ('dns2', False)], x
+r = c.post('/api/nom', json={'nom': 'partiel.fr', 'a': ['192.168.1.77']}, headers={'X-Jeton': JETON}).json['resultats']
+assert [i['ok'] for i in r] == [True, False], r
+post('serveur/supprimer', nom='dns2')
+post('serveur', ancien='dns1', nom='principal', adresse=HOTE)
+assert c.get('/api/stats?periode=24h').json['serveurs'][0]['total']['requetes'] >= 20
+A.SERVEURS = {}
+A.preparer()                              # relu au demarrage, sans tenir compte de .env
+assert list(A.SERVEURS) == ['principal'] and c.get('/api/tout').json['serveurs'][0]['ok']
+post('serveur', ancien='principal', nom='dns1', adresse=HOTE)
+
 # La cle ne permet rien d'autre
 for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x', 'journal tout -', 'journal sites - x', 'etat x y'):
     p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui@{HOTE}', *([abus] if abus else [])],

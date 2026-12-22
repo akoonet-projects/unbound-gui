@@ -31,7 +31,7 @@ from werkzeug.exceptions import HTTPException
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.1'
+VERSION = '2026.12.2'
 DATA = Path(os.environ.get('DATA', '/data'))
 MOT_DE_PASSE = os.environ.get('MOT_DE_PASSE', '')
 HEURE = os.environ.get('HEURE_LISTES') or '4'
@@ -50,19 +50,31 @@ VERROU = threading.RLock()
 POOL = ThreadPoolExecutor(16)
 
 
-def serveurs():
+def serveur_valide(nom, hote, port=''):
+    """-> {'hote', 'port'} ; refuse ce qui ne peut pas etre passe sans risque a ssh."""
+    nom, hote, port = str(nom or '').strip(), str(hote or '').strip(), str(port or '22').strip()
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,29}', nom):
+        raise Refus('Nom de serveur invalide : lettres, chiffres, point et tiret, 30 caractères au plus')
+    if not R.est_ip(hote) and not re.fullmatch(r'[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?', hote):
+        raise Refus(f'Adresse invalide : « {hote[:60]} »')
+    if not port.isascii() or not port.isdigit() or not 0 < int(port) < 65536:
+        raise Refus('Port SSH invalide')
+    return nom, {'hote': hote, 'port': int(port)}
+
+
+def serveurs_env():
+    """Liste de depart, lue dans .env. Ensuite, c'est serveurs.json qui compte."""
     s = {}
     for x in os.environ.get('SERVEURS', '').split(','):
         nom, _, adresse = x.strip().partition('=')
-        hote, _, port = adresse.partition('@')
-        if nom and hote:
-            if nom in s or not re.fullmatch(r'[\w.-]+', nom) or not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z.:-]*', hote) or not (port or '22').isdigit():
-                sys.exit(f'SERVEURS invalide : {x}')
-            s[nom] = {'hote': hote, 'port': int(port or 22)}
+        if nom and adresse:
+            hote, _, port = adresse.partition('@')
+            nom, v = serveur_valide(nom, hote, port)
+            s[nom] = v
     return s
 
 
-SERVEURS = serveurs()
+SERVEURS = {}                             # remplace en bloc, jamais modifie sur place
 
 
 # ---------- stockage local ----------
@@ -99,7 +111,9 @@ class Rejet(Exception):
 
 
 def ssh(nom, commande, entree=b''):
-    s = SERVEURS[nom]
+    s = SERVEURS.get(nom)
+    if not s:
+        raise Injoignable('Serveur retiré')
     try:
         p = subprocess.run(
             ['ssh', '-i', str(CLE), '-p', str(s['port']), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
@@ -114,7 +128,7 @@ def ssh(nom, commande, entree=b''):
         if 'Permission denied' in err:
             err = 'Clé SSH refusée : lancez sur ce serveur la commande de l\'onglet Serveurs'
         elif 'HOST KEY' in err or 'Host key verification' in err:
-            err = 'La clé SSH du serveur a changé. Si c\'est normal (réinstallation), supprimez known_hosts dans le volume'
+            err = 'La clé SSH du serveur a changé. Si c\'est normal (réinstallation), retirez ce serveur puis ajoutez-le à nouveau'
         raise Injoignable(err.splitlines()[-1] if err else 'Connexion SSH impossible')
     if p.returncode:
         raise Rejet(err or 'Erreur inconnue', p.returncode)
@@ -147,7 +161,8 @@ def lire_tous():
             return {'ok': True, 'f': lire(nom)}
         except (Injoignable, Rejet, KeyError, OSError, EOFError, tarfile.TarError) as e:
             return {'ok': False, 'erreur': str(e)}
-    return dict(zip(SERVEURS, POOL.map(un, SERVEURS)))
+    noms = list(SERVEURS)
+    return dict(zip(noms, POOL.map(un, noms)))
 
 
 def reference(tous):
@@ -173,6 +188,10 @@ def historiser(action, f, resultat):
         vieux.unlink()
 
 
+def autorise(f):
+    return any(r['action'].startswith('allow') for r in R.lire_reseaux(f['reseaux']))
+
+
 def pousser(tous, neuf, action, cibles=None, avant=None):
     """Applique 'neuf' a chaque serveur joignable. S'arrete au premier refus."""
     if avant:
@@ -180,9 +199,11 @@ def pousser(tous, neuf, action, cibles=None, avant=None):
         dernier = json.loads(liste[-1].read_text()) if liste else None
         if not dernier or any(dernier.get(k) != avant[k] for k in SUIVIS):
             historiser('Modifié hors de l\'interface' if dernier else 'État initial', avant, [])
+    if not autorise(neuf) and any(x['ok'] and autorise(x['f']) for x in tous.values()):
+        raise Refus('Cette version n\'autorise aucun réseau : l\'appliquer couperait le DNS à vos appareils')
     donnees, res, refus = paquet(neuf), [], False
     sha = hashlib.sha256(b''.join(neuf[k].encode('utf-8', 'surrogateescape') for k in FICHIERS)).hexdigest()
-    for nom in cibles or SERVEURS:
+    for nom in cibles or tous:
         x = tous[nom]
         if refus:
             res.append({'serveur': nom, 'ok': False, 'message': 'Non modifié'})
@@ -369,7 +390,7 @@ def tout():
     tous = lire_tous()
     ok = {n: x['f'] for n, x in tous.items() if x['ok']}
     r = {'jeton': session['jeton'], 'sources': sources(), 'heure': HEURE, 'version': VERSION, 'commande': commande(),
-         'serveurs': [{'nom': n, 'adresse': SERVEURS[n]['hote'], 'ok': x['ok'], 'erreur': x.get('erreur', '')} for n, x in tous.items()],
+         'serveurs': [{'nom': n, 'adresse': s['hote'], 'port': s['port'], 'ok': x['ok'], 'erreur': x.get('erreur', '')} for n, x in tous.items() if (s := SERVEURS.get(n))],
          'ecart': None, 'zones': [], 'reseaux': [], 'docker': '', 'noms': [], 'ptr': [], 'fichier': '', 'bloques': [], 'exceptions': [], 'nb_listes': 0}
     if not ok:
         return jsonify(r)
@@ -390,7 +411,9 @@ def tout():
             lignes += list(difflib.unified_diff(f[k].splitlines(), g[k].splitlines(), f'{n0} : {FICHIERS[k]}', f'{n1} : {FICHIERS[k]}', lineterm='', n=1))
         if f['listes'] != g['listes']:
             lignes.append(f"Listes : {len(R.lire_blocs(f['listes'])[0])} domaines sur {n0}, {len(R.lire_blocs(g['listes'])[0])} sur {n1}")
-        r['ecart'] = {'serveurs': [n0, n1], 'diff': [l.encode('utf-8', 'replace').decode() for l in lignes[:400]]}
+        def resume(f):
+            return [len(R.analyser(f['a'])['noms']), len(R.lire_blocs(f['manuel'])[0]), len(R.lire_zones(f['zones'])), len(R.lire_reseaux(f['reseaux']))]
+        r['ecart'] = {'contenu': [resume(f), resume(g)], 'serveurs': [n0, n1], 'diff': [l.encode('utf-8', 'replace').decode() for l in lignes[:400]]}
     return jsonify(r)
 
 
@@ -408,7 +431,7 @@ def etat():
         return {'nom': nom, 'version': l[0].replace('Version ', '') if l else '?', 'actif': v.get('actif') == 'oui',
                 'requetes': int(q), 'cache': round(100 * h / q, 1) if q else None, 'duree': int(float(v.get('time.up', 0))),
                 'acl': sorted(acl), 'redirections': [{'nom': R.cle(m[0]), 'adresses': [a for a in m[1:] if R.ADRESSE.match(a.split('#')[0])]} for m in red if m]}
-    return jsonify(list(POOL.map(un, SERVEURS)))
+    return jsonify(list(POOL.map(un, list(SERVEURS))))
 
 
 def modifier(action, fonction):
@@ -600,7 +623,7 @@ def synchroniser():
         for m, x in tous.items():
             if m != n and x['ok'] and x['f']['sha'] != tous[n]['f']['sha']:
                 historiser(f'Version de {m} avant synchronisation', x['f'], [])
-        return jsonify(resultats=pousser(tous, tous[n]['f'], f'Synchronisation depuis {n}', [m for m in SERVEURS if m != n]))
+        return jsonify(resultats=pousser(tous, tous[n]['f'], f'Synchronisation depuis {n}', [m for m in tous if m != n]))
 
 
 @app.get('/api/tester')
@@ -614,18 +637,19 @@ def tester():
         ip = None
         q = R.nom_valide(q, point=False)
         demandes = [(q, 'A'), (q, 'AAAA')]
+    srv = SERVEURS
 
     def un(a):
         nom, (d, t) = a
         try:
-            hote = SERVEURS[nom]['hote']
+            hote = srv[nom]['hote']
             if not R.est_ip(hote):
                 hote = socket.getaddrinfo(hote, None)[0][4][0]
             r = dns.query.udp_with_fallback(dns.message.make_query(d, t, use_edns=0, payload=1232), hote, 4, PORT_DNS)[0]
             return {'type': t, 'code': dns.rcode.to_text(r.rcode()), 'valeurs': [x.to_text() for s in r.answer for x in s]}
         except (dns.exception.DNSException, OSError) as e:
             return {'type': t, 'code': 'PAS DE RÉPONSE', 'valeurs': [], 'erreur': type(e).__name__}
-    paires = [(n, d) for n in SERVEURS for d in demandes]
+    paires = [(n, d) for n in srv for d in demandes]
     rep = list(POOL.map(un, paires))
     origine = {'genre': 'public', 'texte': 'Résolu normalement (ni local, ni bloqué)'}
     ok = [x['f'] for x in lire_tous().values() if x['ok']]
@@ -653,7 +677,7 @@ def tester():
     elif ip:
         z = next((zones[p] for p in R.parents(demandes[0][0].to_text()) if p in zones), None)
         origine = {'genre': 'inverse', 'texte': 'Résolution inverse' + (f", demandée à {', '.join(z['adresses'])}" if z else '')}
-    return jsonify(nom=q, origine=origine, serveurs=[{'nom': n, 'reponses': [r for (m, _), r in zip(paires, rep) if m == n]} for n in SERVEURS])
+    return jsonify(nom=q, origine=origine, serveurs=[{'nom': n, 'reponses': [r for (m, _), r in zip(paires, rep) if m == n]} for n in srv])
 
 
 @app.get('/api/historique')
@@ -727,8 +751,8 @@ def mesurer():
             return {k: float(x) for k, _, x in (i.partition('=') for i in l)}
         except (Injoignable, Rejet, ValueError):
             return {}
-    ts, lignes = int(time.time()), []
-    for nom, v in zip(SERVEURS, POOL.map(un, SERVEURS)):
+    ts, lignes, noms = int(time.time()), [], list(SERVEURS)
+    for nom, v in zip(noms, POOL.map(un, noms)):
         if 'total.num.queries' not in v:
             DERNIERES.pop(nom, None)
             continue
@@ -766,9 +790,9 @@ def relever_sites():
                 return ssh(nom, f"journal {r['mode']} {curseurs.get(nom, '-')}").decode('ascii', 'replace').splitlines()
             except (Injoignable, Rejet) as e:
                 return ['etat=' + ('ancien' if 'Commande refusee' in str(e) else 'injoignable')]
-        heure = int(time.time()) // 3600 * 3600
+        heure, noms = int(time.time()) // 3600 * 3600, list(SERVEURS)
         with contextlib.closing(base()) as b, b:
-            for nom, l in zip(SERVEURS, POOL.map(un, SERVEURS)):
+            for nom, l in zip(noms, POOL.map(un, noms)):
                 v = dict(x.split('=', 1) for x in l[:2] if '=' in x and '\t' not in x)
                 ETATS[nom] = v.get('etat', 'injoignable')
                 if ETATS[nom] != 'ok' or not v.get('curseur'):
@@ -876,21 +900,93 @@ def metriques():
     if not JETON_METRIQUES or not hmac.compare_digest(donne.encode(), JETON_METRIQUES.encode()):
         return Response('Jeton absent ou incorrect\n', 401 if JETON_METRIQUES else 404, mimetype='text/plain')
     l = ['# TYPE unbound_up gauge'] + [f'unbound_up{{server="{n}"}} {int(n in DERNIERES)}' for n in SERVEURS]
+    der = {n: x for n, x in list(DERNIERES.items()) if n in SERVEURS}
     for nom, aide, c in (('queries', 'Requetes recues', 'total.num.queries'), ('cache_hits', 'Reponses du cache', 'total.num.cachehits'),
                          ('cache_misses', 'Requetes a resoudre', 'total.num.cachemiss')):
         l += [f'# HELP unbound_{nom}_total {aide}', f'# TYPE unbound_{nom}_total counter']
-        l += [f'unbound_{nom}_total{{server="{n}"}} {v.get(c, 0):.0f}' for n, (_, v) in DERNIERES.items()]
+        l += [f'unbound_{nom}_total{{server="{n}"}} {v.get(c, 0):.0f}' for n, (_, v) in der.items()]
     l += ['# TYPE unbound_recursion_time_avg_seconds gauge']
-    l += [f'unbound_recursion_time_avg_seconds{{server="{n}"}} {v.get("total.recursion.time.avg", 0)}' for n, (_, v) in DERNIERES.items()]
+    l += [f'unbound_recursion_time_avg_seconds{{server="{n}"}} {v.get("total.recursion.time.avg", 0)}' for n, (_, v) in der.items()]
     for nom, etiquette, p in (('answers', 'rcode', 'num.answer.rcode.'), ('query_types', 'type', 'num.query.type.')):
         l += [f'# TYPE unbound_{nom}_total counter']
-        l += [f'unbound_{nom}_total{{server="{n}",{etiquette}="{c[len(p):]}"}} {x:.0f}' for n, (_, v) in DERNIERES.items() for c, x in v.items() if c.startswith(p)]
+        l += [f'unbound_{nom}_total{{server="{n}",{etiquette}="{c[len(p):]}"}} {x:.0f}' for n, (_, v) in der.items() for c, x in v.items() if c.startswith(p)]
     return Response('\n'.join(l) + '\n', mimetype='text/plain')
 
 
+# ---------- gestion des serveurs ----------
+
+def oublier_cle(s):
+    """Retire l'empreinte SSH memorisee, pour un serveur retire, deplace ou reinstalle."""
+    f = DATA / 'ssh' / 'known_hosts'
+    if f.exists():
+        subprocess.run(['ssh-keygen', '-R', s['hote'] if s['port'] == 22 else f"[{s['hote']}]:{s['port']}", '-f', str(f)], capture_output=True)
+
+
+def changer_serveurs(neufs):
+    global SERVEURS
+    ecrire_json('serveurs.json', neufs)
+    SERVEURS = neufs
+
+
+@app.post('/api/serveur')
+def serveur():
+    c = corps()
+    nom, v = serveur_valide(c.get('nom'), c.get('adresse'), c.get('port'))
+    ancien = c.get('ancien')
+    with VERROU, VERROU_SITES:
+        if ancien and ancien not in SERVEURS:
+            raise Refus(f'{ancien} n\'est plus dans la liste')
+        if any(n.lower() == nom.lower() for n in SERVEURS if n != ancien):
+            raise Refus(f'Le nom {nom} est déjà pris')
+        if any(s['hote'].lower() == v['hote'].lower() and s['port'] == v['port'] for n, s in SERVEURS.items() if n != ancien):
+            raise Refus('Un serveur a déjà cette adresse')
+        if ancien:
+            avant = SERVEURS[ancien]
+            if avant != v:
+                oublier_cle(avant)
+                DERNIERES.pop(ancien, None)
+            if ancien != nom:             # les statistiques suivent le nouveau nom
+                with contextlib.closing(base()) as b, b:
+                    b.execute('DELETE FROM mesures WHERE serveur = ?', (nom,))
+                    b.execute('UPDATE mesures SET serveur = ? WHERE serveur = ?', (nom, ancien))
+                DERNIERES.pop(ancien, None)
+                ETATS.pop(ancien, None)
+            if ancien != nom or avant != v:
+                with contextlib.closing(base()) as b, b:
+                    b.execute('DELETE FROM curseurs WHERE serveur IN (?, ?)', (ancien, nom))
+            changer_serveurs({(nom if n == ancien else n): (v if n == ancien else s) for n, s in SERVEURS.items()})
+        else:
+            oublier_cle(v)
+            changer_serveurs({**SERVEURS, nom: v})
+    return jsonify(ok=True)
+
+
+@app.post('/api/serveur/supprimer')
+def serveur_supprimer():
+    nom = corps().get('nom')
+    with VERROU, VERROU_SITES:
+        if nom not in SERVEURS:
+            raise Refus(f'{nom} n\'est plus dans la liste')
+        if len(SERVEURS) == 1:
+            raise Refus('Il faut garder au moins un serveur')
+        oublier_cle(SERVEURS[nom])
+        changer_serveurs({n: s for n, s in SERVEURS.items() if n != nom})
+        DERNIERES.pop(nom, None)
+        ETATS.pop(nom, None)
+        with contextlib.closing(base()) as b, b:
+            b.execute('DELETE FROM mesures WHERE serveur = ?', (nom,))
+            b.execute('DELETE FROM curseurs WHERE serveur = ?', (nom,))
+    return jsonify(ok=True)
+
+
 def preparer():
+    global SERVEURS
     if len(MOT_DE_PASSE) < 12:
         sys.exit('MOT_DE_PASSE absent ou trop court : 12 caractères minimum dans .env')
+    try:
+        SERVEURS = lire_json('serveurs.json', None) or serveurs_env()
+    except Refus as e:
+        sys.exit(f'SERVEURS dans .env : {e}')
     if not SERVEURS:
         sys.exit('SERVEURS absent dans .env')
     CLE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

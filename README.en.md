@@ -57,6 +57,12 @@ If that server cannot reach GitHub, copy the `server/` folder to it and run `bas
 
 **3. Open the interface**: `http://DOCKER_SERVER_IP:8053`
 
+## Adding a server
+
+1. Install Unbound and SSH on the new server, with its own settings in `unbound.conf` (cache, listening addresses). The interface does not copy them.
+2. In the Serveurs tab, click « Ajouter un serveur », then run the command shown on the new server.
+3. Click « Relire les serveurs », then keep the version of an **existing** server: it is sent to the new one.
+
 ## Updating
 
 ```bash
@@ -73,7 +79,7 @@ In `.env`, then `docker compose up -d` to apply them:
 
 | Setting | Purpose |
 |---|---|
-| `SERVEURS` | `name=address`, separated by commas (`name=address@port` if SSH is not on port 22) |
+| `SERVEURS` | servers at first start; afterwards they are managed in the Serveurs tab. `name=address`, separated by commas (`name=address@port` if SSH is not on port 22) |
 | `MOT_DE_PASSE` | password, at least 12 characters, in single quotes |
 | `PORT_WEB` | port of the interface, 8053 by default |
 | `IP_DOCKER` | address of the Docker server, the only one allowed to use the SSH key |

@@ -133,6 +133,14 @@ function vueSites() {
   return z;
 }
 
+async function serveurChange(chemin, corps, ok) { await api(chemin, corps); await charger(); avis(ok); }
+function editerServeur(s) {
+  boite(s ? 'Modifier ' + s.nom : 'Ajouter un serveur', [
+    champ('v-nom', 'Nom', s ? s.nom : 'dns' + (D.serveurs.length + 1)), champ('v-ip', 'Adresse IP', s && s.adresse, null, true), champ('v-port', 'Port SSH', String(s ? s.port : 22), null, true),
+    !s && h('p', { class: 'aide espace' }, 'Lancez ensuite sur ce serveur la commande de la rubrique « Relier un serveur ». Unbound doit déjà y être installé.')
+  ], s ? 'Enregistrer' : 'Ajouter', () => serveurChange('serveur', { ancien: s && s.nom, nom: $('#v-nom').value.trim(), adresse: $('#v-ip').value.trim(), port: $('#v-port').value.trim() }, s ? 'Serveur modifié' : 'Serveur ajouté : lancez maintenant la commande sur ce serveur'));
+}
+
 /* ---------- graphiques ---------- */
 const COULEURS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
 function s(tag, attrs, ...enfants) {
@@ -341,15 +349,24 @@ const VUES = {
     return s;
   },
   serveurs() {
-    const z = h('div', { class: 'deux' }, D.serveurs.map(s => h('section', { class: 'carte' }, h('h2', {}, s.nom), h('p', { class: 'aide' }, 'Lecture…'))));
-    api('etat').then(l => z.replaceChildren(...l.map((e, i) => h('section', { class: 'carte' }, h('h2', {}, e.nom), h('dl', {}, h('dt', {}, 'Adresse'), h('dd', { class: 'mono' }, D.serveurs[i].adresse),
-      e.erreur ? [h('dt', {}, 'Erreur'), h('dd', { class: 'erreur' }, e.erreur)] : [h('dt', {}, 'Unbound'), h('dd', {}, `${e.version}, ${e.actif ? 'en marche' : 'arrêté'}`),
-        h('dt', {}, 'Requêtes depuis le rechargement'), h('dd', {}, nb(e.requetes)), h('dt', {}, 'Servies par le cache'), h('dd', {}, e.cache == null ? 'pas encore de requête' : e.cache.toLocaleString('fr-FR') + ' %')]))))).catch(e => avis(e.message, true));
-    return [z, h('section', { class: 'carte' }, h('h2', {}, 'Relier un serveur'), h('p', { class: 'aide' }, 'À lancer en root sur chaque serveur Unbound. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
+    const etats = D.serveurs.map(() => h('dl', {}, h('dt', {}, 'Lecture…')));
+    api('etat').then(l => l.forEach((e, i) => {
+      if (!etats[i] || D.serveurs[i].nom !== e.nom) return;
+      const s = D.serveurs[i];
+      etats[i].replaceChildren(h('dt', {}, 'Adresse'), h('dd', { class: 'mono' }, s.adresse + (s.port === 22 ? '' : `, port SSH ${s.port}`)),
+        ...(e.erreur ? [h('dt', {}, 'Erreur'), h('dd', { class: 'erreur' }, e.erreur)] : [h('dt', {}, 'Unbound'), h('dd', {}, `${e.version}, ${e.actif ? 'en marche' : 'arrêté'}`),
+          h('dt', {}, 'Requêtes depuis le rechargement'), h('dd', {}, nb(e.requetes)), h('dt', {}, 'Servies par le cache'), h('dd', {}, e.cache == null ? 'pas encore de requête' : e.cache.toLocaleString('fr-FR') + ' %')]));
+    })).catch(e => avis(e.message, true));
+    const retirer = s => boite(`Retirer ${s.nom} ?`, h('p', {}, 'L\'interface ne le gérera plus et ses statistiques seront effacées. Unbound continue de fonctionner sur ce serveur, avec sa configuration actuelle.'), 'Retirer', () => serveurChange('serveur/supprimer', { nom: s.nom }, s.nom + ' retiré'), true);
+    return [h('div', { class: 'barre' }, h('h2', {}, pl(D.serveurs.length, 'serveur', 'serveurs')), h('button', { class: 'principal fin', onclick: () => editerServeur() }, 'Ajouter un serveur')),
+      h('div', { class: 'deux' }, D.serveurs.map((s, i) => h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, s.nom), h('span', { class: 'fin' }, h('button', { class: 'lien', 'aria-label': 'Modifier ' + s.nom, onclick: () => editerServeur(s) }, 'Modifier'),
+        D.serveurs.length > 1 && h('button', { class: 'lien danger', 'aria-label': 'Retirer ' + s.nom, onclick: () => retirer(s) }, 'Retirer'))), etats[i]))),
+      h('section', { class: 'carte' }, h('h2', {}, 'Relier un serveur'), h('p', { class: 'aide' }, 'À lancer en root sur chaque serveur Unbound. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
       h('button', { onclick: copier }, 'Copier la commande')), h('p', { class: 'aide' }, 'unbound-gui ' + D.version)];
   }
 };
 
+const contenu = c => `${pl(c[0], 'nom', 'noms')}, ${pl(c[1], 'blocage', 'blocages')}, ${pl(c[2], 'redirection', 'redirections')} et ${pl(c[3], 'réseau', 'réseaux')}`;
 function dessiner() {
   $('#etat-serveurs').replaceChildren(...D.serveurs.map(s => h('span', { class: 'serveur' + (!s.ok ? ' ko' : D.ecart ? ' ecart' : ''), title: s.erreur }, h('b', {}, s.nom), s.ok ? (D.ecart ? 'différent' : 'à jour') : 'injoignable')));
   // Barre construite une seule fois, pour ne pas perdre le focus du clavier
@@ -358,8 +375,8 @@ function dessiner() {
   const ko = D.serveurs.filter(s => !s.ok), e = D.ecart;
   $('#ecart').replaceChildren(
     ...ko.map(s => h('div', { class: 'bandeau carte' }, h('h2', {}, `${s.nom} est injoignable`), h('span', {}, s.erreur + '. Les modifications s\'appliqueront seulement aux autres serveurs.'))),
-    ...(e ? [h('div', { class: 'bandeau carte' }, h('h2', {}, `${e.serveurs[0]} et ${e.serveurs[1]} n'ont pas le même contenu`), h('p', {}, `Choisissez la version à garder avant toute modification. En vert, ce qui n'est que sur ${e.serveurs[1]}. En rouge, ce qui n'est que sur ${e.serveurs[0]}.`), diff(e.diff),
-      h('div', { class: 'barre' }, e.serveurs.map(n => h('button', { onclick: () => confirmer(`Garder la version de ${n} ?`, `Elle remplacera celle des autres serveurs. Leur version actuelle reste dans l'historique.`, `Garder ${n}`, 'synchroniser', { source: n }, 'Serveurs synchronisés') }, `Garder la version de ${n}`))))] : []));
+    ...(e ? [h('div', { class: 'bandeau carte' }, h('h2', {}, `${e.serveurs[0]} et ${e.serveurs[1]} n'ont pas le même contenu`), h('p', {}, `Choisissez la version à garder avant toute modification. ${e.serveurs[0]} contient ${contenu(e.contenu[0])} ; ${e.serveurs[1]}, ${contenu(e.contenu[1])}. En vert, ce qui n'est que sur ${e.serveurs[1]}. En rouge, ce qui n'est que sur ${e.serveurs[0]}.`), diff(e.diff),
+      h('div', { class: 'barre' }, e.serveurs.map((n, i) => h('button', { onclick: () => confirmer(`Garder la version de ${n} ?`, `${n} contient ${contenu(e.contenu[i])}. Cette version remplacera celle des autres serveurs, qui reste dans l'historique.`, `Garder ${n}`, 'synchroniser', { source: n }, 'Serveurs synchronisés') }, `Garder la version de ${n}`))))] : []));
   const lisible = D.serveurs.some(s => s.ok) || onglet === 'serveurs' || onglet === 'historique';
   $('#vue').replaceChildren(...[lisible ? VUES[onglet]() : h('p', { class: 'vide' }, 'Aucun serveur joignable. L\'onglet Serveurs donne la commande à lancer sur chacun.')].flat());
 }

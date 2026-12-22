@@ -61,3 +61,5 @@ h3{font-size:14px;margin:0 0 4px}fieldset{border:0;padding:0;margin:0}legend{fon
 .colonnes{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:22px}td.nombre{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}td button.lien{padding:0}
 label.ligne{margin:0}select.court{width:auto;max-width:100%}.espace{margin:14px 0 0}
 .colonnes td.actions{padding-top:8px}
+.barre.serre{margin-bottom:0}
+dd.erreur{margin:0}
