@@ -1,6 +1,7 @@
 #!/bin/bash
 # Relie un serveur Unbound a unbound-gui. En root :
 #   setup.sh "ssh-ed25519 AAAA... unbound-gui" [IP du serveur Docker]
+#            [adresse du modele, empreinte, adresse de ce serveur]
 #   setup.sh --uninstall
 # La commande exacte est affichee dans l'interface, onglet Serveurs.
 # Peut etre relance sans danger (mise a jour de l'agent).
@@ -76,12 +77,97 @@ importer() {
   echo "Redirections et reseaux de unbound.conf laisses en place : leur reprise aurait change le comportement d'Unbound."
 }
 
+# ---------- reprise des reglages d'un autre serveur (facultatif) ----------
+
+relancer() {
+  if [ -d /run/systemd/system ]; then
+    systemctl restart unbound || return 1
+  else
+    if [ -s /run/unbound.pid ]; then kill "$(cat /run/unbound.pid)" 2>/dev/null || true; else pkill -x unbound || true; fi
+    sleep 1; unbound -c "$CONF" || return 1
+  fi
+  for _ in 1 2 3 4 5 6 7 8 9 10; do unbound-control status >/dev/null 2>&1 && return 0; sleep 0.5; done
+  return 1
+}
+
+# Adresse de ce serveur dans le meme reseau que $1 ; vide s'il n'y en a pas
+adresse_locale() {
+  local r src dev
+  r=$(ip -o route get "$1" 2>/dev/null | head -1) || return 0
+  case "$r" in
+    local\ *) echo "$1"; return 0 ;;
+    *\ via\ *|"") return 0 ;;
+  esac
+  src=$(sed -n 's/.* src \([^ ]*\).*/\1/p' <<<"$r"); dev=$(sed -n 's/.* dev \([^ ]*\).*/\1/p' <<<"$r")
+  # IPv6 : pas d'adresse temporaire, elle change regulierement
+  if [[ "$src" == *:* ]] && [[ "$(ip -6 -o addr show dev "$dev" temporary 2>/dev/null)" == *" $src/"* ]]; then
+    src=$(ip -6 -o addr show dev "$dev" scope global -temporary 2>/dev/null | sed -n 's/.* inet6 \([^/]*\).*/\1/p' | head -1)
+  fi
+  echo "$src"
+}
+
+# Remplace les adresses d'ecoute de l'autre serveur par celles de celui-ci
+adapter_adresses() {
+  local principale="$1" a n motif avant apres f
+  local -a fichiers; mapfile -t fichiers < <(find /etc/unbound -type f -name '*.conf')
+  ecoutes() { grep -hoE '^[[:space:]]*(outgoing-)?interface:[[:space:]]*"?[0-9A-Fa-f.:]*[.:][0-9A-Fa-f.:]*' "${fichiers[@]}" | sed 's/.*interface:[[:space:]]*"*//' | sort -u | grep -vE '^(127\..*|::1|0\.0\.0\.0|::0?)$' || true; }
+  avant=$(ecoutes)
+  for a in $avant; do
+    n=$(adresse_locale "$a")
+    if [ -z "$n" ] && [ -n "$principale" ] && { [[ "$a" == *:* && "$principale" == *:* ]] || [[ "$a" != *:* && "$principale" != *:* ]]; } && [ "$(adresse_locale "$principale")" = "$principale" ]; then n=$principale; fi
+    motif=${a//./\\.}
+    if [ -n "$n" ]; then
+      [ "$n" = "$a" ] || echo "  Ecoute : $a remplacee par $n"
+      sed -i -E "s/^([[:space:]]*(outgoing-)?interface:[[:space:]]*\"?)$motif([\"@[:space:]]|\$)/\\1$n\\3/" "${fichiers[@]}"
+    else
+      echo "  Ecoute : $a retiree, ce serveur n'a pas d'adresse dans ce reseau"
+      sed -i -E "s/^([[:space:]]*(outgoing-)?interface:[[:space:]]*\"?$motif([\"@[:space:]].*)?)\$/#unbound-gui# \\1/" "${fichiers[@]}"
+    fi
+  done
+  for f in "${fichiers[@]}"; do         # deux adresses peuvent etre devenues la meme
+    n=$(awk '/^[ \t]*(outgoing-)?interface:/ { k = $1 $2; if (k in vu) next; vu[k] = 1 } { print }' "$f"; echo x); printf '%s' "${n%x}" > "$f"
+  done
+  apres=$(ecoutes)
+  [ -z "$avant" ] || [ -n "$apres" ]
+}
+
+copier_modele() {
+  local url="$1" somme="$2" adresse="$3" tmp liste sauvegarde motif=""
+  [[ "$url" =~ ^http://[][A-Za-z0-9.:-]+/modele/[A-Za-z0-9_-]+$ ]] || stop "adresse du modele invalide"
+  [[ "$somme" =~ ^[0-9a-f]{64}$ ]] || stop "empreinte du modele invalide"
+  [[ -z "$adresse" || "$adresse" =~ ^[0-9a-fA-F.:]+$ ]] || adresse=""
+  tmp=$(mktemp)
+  if command -v curl >/dev/null; then curl -fsS --max-time 60 "$url" -o "$tmp" || true; else wget -qO "$tmp" -T 60 "$url" || true; fi
+  [ -s "$tmp" ] || { rm -f "$tmp"; stop "reglages non recus : la commande est valable 30 minutes, et ce serveur doit joindre l'interface ($url)"; }
+  [ "$(sha256sum < "$tmp" | cut -d' ' -f1)" = "$somme" ] || { rm -f "$tmp"; stop "les reglages recus ne correspondent pas a l'empreinte : rien n'a ete change"; }
+  liste=$(tar -tzf "$tmp" 2>/dev/null || true)
+  if grep -qvE '^[A-Za-z0-9_./-]+\.(conf|hints)$' <<<"$liste" || grep -qE '(^|/)\.\.(/|$)|^/' <<<"$liste" || ! grep -qx 'unbound.conf' <<<"$liste"; then
+    rm -f "$tmp"; stop "contenu du modele inattendu : rien n'a ete change"
+  fi
+  sauvegarde="/root/unbound.avant-gui-$(date +%Y%m%d-%H%M%S)"
+  cp -a /etc/unbound "$sauvegarde"
+  echo "Configuration actuelle sauvegardee dans $sauvegarde"
+  find /etc/unbound \( -type f -o -type l \) -name '*.conf' -delete
+  tar -C /etc/unbound --no-same-owner --no-same-permissions -xzf "$tmp"; rm -f "$tmp"
+  if ! adapter_adresses "$adresse"; then motif="ce serveur n'a aucune adresse pour remplacer celles du modele"
+  elif ! motif=$(unbound-checkconf 2>&1); then motif="Unbound refuse ces reglages : $(tail -2 <<<"$motif" | tr '\n' ' ')"
+  elif ! relancer; then motif="Unbound ne demarre pas avec ces reglages (port 53 deja utilise ?)"
+  else motif=""; fi
+  if [ -n "$motif" ]; then
+    find /etc/unbound -mindepth 1 -delete; cp -a "$sauvegarde/." /etc/unbound/
+    relancer || true
+    stop "$motif. Configuration d'origine remise en place"
+  fi
+  echo "Reglages copies."
+}
+
 installer() {
-  local cle="$1" source="$2" ici tmp import opt f
+  local cle="${1:-}" source="${2:-}" ici tmp import opt f
   [[ "$cle" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9._@-]+)?$ ]] || stop "cle publique attendue : copiez la commande affichee dans l'interface, onglet Serveurs"
   [[ -z "$source" || "$source" =~ ^[0-9a-fA-F.:]+$ ]] || stop "adresse IP du serveur Docker invalide"
 
   command -v unbound-checkconf >/dev/null || stop "Unbound n'est pas installe"
+  [ -z "${3:-}" ] || copier_modele "$3" "${4:-}" "${5:-}"
   unbound-checkconf >/dev/null || stop "la configuration actuelle d'Unbound est invalide : corrigez-la d'abord"
   unbound-control status >/dev/null 2>&1 || stop "unbound-control ne repond pas. Ajoutez a $CONF puis redemarrez Unbound :
 remote-control:
@@ -145,5 +231,5 @@ remote-control:
 [ "$(id -u)" = 0 ] || stop "a lancer en root"
 case "${1:-}" in
   --uninstall) desinstaller ;;
-  *) installer "${1:-}" "${2:-}" ;;
+  *) installer "${@:1:5}" ;;
 esac

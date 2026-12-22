@@ -1,11 +1,13 @@
 #!/bin/bash
 # Agent installe sur chaque serveur Unbound, lance en root via sudo par la
-# cle SSH de l'interface. Il n'accepte que cinq commandes :
+# cle SSH de l'interface. Il n'accepte que six commandes :
 #   lire                 -> tar des fichiers geres
 #   etat                 -> version, statistiques, reseaux et redirections en vigueur
 #   stats                -> statistiques seules
 #   journal <mode> <curseur> -> sites demandes depuis le curseur, deja comptes ;
 #                           mode « sites » : sans l'adresse des appareils
+#   modele               -> tar des reglages (*.conf, *.hints), pour preparer un nouveau
+#                           serveur ; jamais les cles
 #   appliquer <sha256>   <- tar sur l'entree standard ; <sha256> = empreinte
 #                           des fichiers lus, pour ne pas ecraser une
 #                           modification faite entre-temps a la main
@@ -65,6 +67,12 @@ etat() {
 stats() {
   unbound-control stats_noreset 2>/dev/null | grep -E '^(total\.num\.|total\.recursion\.time\.avg|time\.up|num\.query\.type\.|num\.answer\.rcode\.)'
   return 0
+}
+
+modele() {
+  cd "$BASE" || erreur "Dossier $BASE absent"
+  find -L . -type f \( -name '*.conf' -o -name '*.hints' \) -printf '%P\0' | grep -zE '^[A-Za-z0-9_./-]+$' |
+    tar --null --no-recursion -T - -chzf -
 }
 
 # Compte les lignes « log-replies » : nombre, bloquees, site, appareil.
@@ -186,6 +194,7 @@ case "${cmd:-}" in
   lire) lire ;;
   etat) etat ;;
   stats) stats ;;
+  modele) modele ;;
   journal) journal "${arg:-}" "${arg2:-}" ;;
   appliquer) appliquer "${arg:-}" ;;
   *) erreur "Commande refusee" ;;

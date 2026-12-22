@@ -153,11 +153,35 @@ function changerMdp() {
     });
 }
 async function serveurChange(chemin, corps, ok) { await api(chemin, corps); await charger(); avis(ok); }
+/* Commande a lancer sur un serveur pas encore relie, avec ou sans les reglages d'un autre */
+function relier(s) {
+  const sources = D.serveurs.filter(x => x.ok && x.nom !== s.nom), d = $('#boite');
+  const cmd = h('span', { class: 'retour' }), err = h('p', { class: 'erreur', role: 'alert' }), aide = h('p', { class: 'aide' }), bouton = h('button', { type: 'button', class: 'principal', onclick: copier }, 'Copier la commande');
+  const choix = h('select', { id: 'l-src', onchange: () => preparer() }, sources.map(x => h('option', { value: x.nom }, `Copier ceux de ${x.nom} (serveur neuf)`)), h('option', { value: '' }, 'Garder ceux de ce serveur'));
+  const preparer = async () => {
+    const source = choix.value;
+    err.textContent = ''; cmd.textContent = source ? 'Préparation…' : D.commande; bouton.disabled = Boolean(source);
+    aide.textContent = source ? `Tous les réglages de ${source} remplacent ceux de ${s.nom}, avec les adresses d'écoute adaptées. L'ancienne configuration est sauvegardée dans /root. Commande valable 30 minutes.` : `${s.nom} garde son unbound.conf. Vous choisirez ensuite quels noms, blocages, redirections et réseaux garder.`;
+    if (!source) return;
+    try { const x = await api('modele', { source, cible: s.nom }); if (choix.value === source) { cmd.textContent = x.commande; bouton.disabled = false; } }
+    catch (e) { if (choix.value === source) { cmd.textContent = ''; err.textContent = e.message; } }
+  };
+  d.replaceChildren(h('div', {}, h('h2', {}, 'Relier ' + s.nom), h('p', { class: 'aide' }, 'Unbound et SSH doivent déjà être installés sur ce serveur.'), h('label', { for: 'l-src' }, 'Réglages d\'Unbound'), choix, aide, h('p', {}, 'Lancez en root sur ce serveur :'), h('pre', { tabindex: 0 }, cmd), err,
+    h('div', { class: 'pied' }, h('button', { type: 'button', onclick: async () => { d.close(); try { await charger(); } catch (e) { avis(e.message, true); } } }, 'C\'est fait, relire les serveurs'))));
+  d.querySelector('pre').after(bouton);
+  if (!d.open) d.showModal();
+  preparer();
+}
 function editerServeur(s) {
   boite(s ? 'Modifier ' + s.nom : 'Ajouter un serveur', [
     champ('v-nom', 'Nom', s ? s.nom : 'dns' + (D.serveurs.length + 1)), champ('v-ip', 'Adresse IP', s && s.adresse, null, true), champ('v-port', 'Port SSH', String(s ? s.port : 22), null, true),
-    !s && h('p', { class: 'aide espace' }, 'Lancez ensuite sur ce serveur la commande de la rubrique « Relier un serveur ». Unbound doit déjà y être installé.')
-  ], s ? 'Enregistrer' : 'Ajouter', () => serveurChange('serveur', { ancien: s && s.nom, nom: $('#v-nom').value.trim(), adresse: $('#v-ip').value.trim(), port: $('#v-port').value.trim() }, s ? 'Serveur modifié' : 'Serveur ajouté : lancez maintenant la commande sur ce serveur'));
+    !s && h('p', { class: 'aide espace' }, 'À l\'étape suivante, vous pourrez lui donner les réglages d\'un serveur existant.')
+  ], s ? 'Enregistrer' : 'Ajouter', async () => {
+    const nom = $('#v-nom').value.trim();
+    await serveurChange('serveur', { ancien: s && s.nom, nom, adresse: $('#v-ip').value.trim(), port: $('#v-port').value.trim() }, s ? 'Serveur modifié' : 'Serveur ajouté');
+    const neuf = D.serveurs.find(x => x.nom === nom);
+    if (!s && neuf && !neuf.ok) setTimeout(() => relier(neuf));
+  });
 }
 
 /* ---------- graphiques ---------- */
@@ -212,9 +236,10 @@ function courbes(x) {
 const pastille = k => { const e = h('i', { class: 'pastille' }); e.style.background = COULEURS[k % 8]; return e; };
 
 /* ---------- vues ---------- */
-async function copier() {
-  try { await navigator.clipboard.writeText(D.commande); avis('Commande copiée'); }
-  catch { getSelection().selectAllChildren($('.retour')); avis('Commande sélectionnée : faites Ctrl+C'); } // presse-papiers absent sans HTTPS
+async function copier(e) {
+  const texte = e.target.parentElement.querySelector('.retour');
+  try { await navigator.clipboard.writeText(texte.textContent); avis('Commande copiée'); }
+  catch { getSelection().selectAllChildren(texte); avis('Commande sélectionnée : faites Ctrl+C'); } // presse-papiers absent sans HTTPS
 }
 const recherche = (texte, maj) => h('input', { type: 'search', placeholder: texte, 'aria-label': texte, value: filtre, oninput: e => { filtre = e.target.value; maj(); } });
 const garde = (...t) => t.join(' ').toLowerCase().includes(filtre.trim().toLowerCase());
@@ -393,9 +418,9 @@ const VUES = {
     const retirer = s => boite(`Retirer ${s.nom} ?`, h('p', {}, 'L\'interface ne le gérera plus et ses statistiques seront effacées. Unbound continue de fonctionner sur ce serveur, avec sa configuration actuelle.'), 'Retirer', () => serveurChange('serveur/supprimer', { nom: s.nom }, s.nom + ' retiré'), true);
     return [D.mdp_env && h('div', { class: 'bandeau carte' }, 'L\'ancien mot de passe est encore en clair dans .env, où il ne sert plus. Sur le serveur Docker, lancez ./install.sh pour le retirer.'),
       h('div', { class: 'barre' }, h('h2', {}, pl(D.serveurs.length, 'serveur', 'serveurs')), h('button', { class: 'principal fin', onclick: () => editerServeur() }, 'Ajouter un serveur')),
-      h('div', { class: 'deux' }, D.serveurs.map((s, i) => h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, s.nom), h('span', { class: 'fin' }, h('button', { class: 'lien', 'aria-label': 'Modifier ' + s.nom, onclick: () => editerServeur(s) }, 'Modifier'),
+      h('div', { class: 'deux' }, D.serveurs.map((s, i) => h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, s.nom), h('span', { class: 'fin' }, !s.ok && h('button', { class: 'lien', 'aria-label': 'Relier ' + s.nom, onclick: () => relier(s) }, 'Relier'), h('button', { class: 'lien', 'aria-label': 'Modifier ' + s.nom, onclick: () => editerServeur(s) }, 'Modifier'),
         D.serveurs.length > 1 && h('button', { class: 'lien danger', 'aria-label': 'Retirer ' + s.nom, onclick: () => retirer(s) }, 'Retirer'))), etats[i]))),
-      h('section', { class: 'carte' }, h('h2', {}, 'Relier un serveur'), h('p', { class: 'aide' }, 'À lancer en root sur chaque serveur Unbound. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
+      h('section', { class: 'carte' }, h('h2', {}, 'Relier un serveur'), h('p', { class: 'aide' }, 'À lancer en root sur chaque serveur Unbound, pour le relier ou mettre à jour son agent. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
       h('button', { onclick: copier }, 'Copier la commande')), h('div', { class: 'barre' }, h('span', { class: 'aide' }, 'unbound-gui ' + D.version), h('button', { class: 'fin', onclick: changerMdp }, 'Changer le mot de passe'))];
   }
 };

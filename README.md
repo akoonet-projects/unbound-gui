@@ -59,9 +59,21 @@ Sans accès à GitHub depuis ce serveur, copiez-y le dossier `server/` et lancez
 
 ## Ajouter un serveur
 
-1. Installez Unbound et SSH sur le nouveau serveur, avec ses propres réglages dans `unbound.conf` (cache, adresses d'écoute). L'interface ne les copie pas.
-2. Dans l'onglet Serveurs, cliquez sur « Ajouter un serveur », puis lancez sur le nouveau serveur la commande affichée.
-3. Cliquez sur « Relire les serveurs », puis gardez la version d'un serveur **existant** : elle est envoyée au nouveau.
+1. Installez Unbound et SSH sur le nouveau serveur : `apt install unbound openssh-server curl`.
+2. Dans l'onglet Serveurs, cliquez sur « Ajouter un serveur ».
+3. Choisissez ses réglages, puis lancez en root la commande affichée :
+
+| Choix | Résultat |
+|---|---|
+| **Copier ceux d'un serveur existant** | Pour un serveur neuf. Il reçoit tout : `unbound.conf`, fichiers inclus, noms, blocages, redirections et réseaux. Les adresses d'écoute sont remplacées par les siennes. |
+| **Garder ceux de ce serveur** | Pour un serveur déjà configuré. Gardez ensuite la version d'un serveur **existant** pour lui envoyer noms, blocages, redirections et réseaux. |
+
+Pour la copie :
+
+- L'ancienne configuration est sauvegardée dans `/root/unbound.avant-gui-DATE`. Si Unbound refuse les nouveaux réglages, elle est remise en place.
+- La commande est valable 30 minutes et contient une empreinte qui garantit le contenu reçu. Le nouveau serveur doit pouvoir joindre l'interface.
+- Les clés et certificats (`*.key`, `*.pem`) ne sont pas copiés. Si vos réglages en utilisent, installez-les d'abord sur le nouveau serveur, hors de `/etc/unbound` ou au même emplacement.
+- L'agent du serveur copié doit être à jour (2026.12.3 ou plus récent).
 
 ## Mise à jour
 
@@ -165,7 +177,7 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 ## Sécurité
 
 - **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Pour du HTTPS, placez-la derrière un proxy.
-- La clé SSH ne permet que trois actions : lire les fichiers gérés, lire l'état, les statistiques et le journal d'Unbound, et appliquer une modification contrôlée.
+- La clé SSH ne permet que trois actions : lire la configuration d'Unbound (sans les clés), lire l'état, les statistiques et le journal d'Unbound, et appliquer une modification contrôlée.
 - Le volume `donnees` contient la clé SSH privée, et `.env` peut contenir `JETON_METRIQUES` : ne les partagez pas. Qui administre Docker sur ce serveur contrôle aussi l'interface.
 
 ## Dépannage

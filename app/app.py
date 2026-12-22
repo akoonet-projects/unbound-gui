@@ -32,7 +32,7 @@ from werkzeug.exceptions import HTTPException
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.2'
+VERSION = '2026.12.3'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -779,6 +779,44 @@ def historique_diff(i):
 def historique_restaurer(i):
     v = version(i)
     return modifier(f"Retour à la version du {v['date'].replace('T', ' à ')}", lambda x: {k: v[k] for k in SUIVIS if k in v})
+
+
+MODELES = {}                              # jeton -> (expiration, contenu)
+
+
+@app.post('/api/modele')
+def modele():
+    """Prepare la commande qui relie un serveur en lui donnant les reglages d'un autre."""
+    c = corps()
+    source, cible = c.get('source'), SERVEURS.get(c.get('cible'))
+    if not cible or source not in SERVEURS or source == c.get('cible'):
+        raise Refus('Serveur inconnu')
+    try:
+        contenu = ssh(source, 'modele')
+    except Rejet as e:
+        raise Refus(f'Mettez d\'abord à jour l\'agent de {source} : relancez-y la commande de l\'onglet Serveurs' if 'Commande refusee' in str(e) else f'{source} : {e}') from e
+    except Injoignable as e:
+        raise Refus(f'{source} est injoignable : {e}') from e
+    if not 0 < len(contenu) < 20_000_000:
+        raise Refus(f'Réglages de {source} illisibles')
+    t = time.time()
+    for k in [k for k, (fin, _) in list(MODELES.items()) if fin < t] + list(MODELES)[:-9]:
+        MODELES.pop(k, None)
+    jeton = secrets.token_urlsafe(24)
+    MODELES[jeton] = (t + 1800, contenu)
+    hote = f'[{IP_DOCKER}]' if ':' in IP_DOCKER else IP_DOCKER
+    adresse = f"{hote}:{os.environ.get('PORT_WEB') or 8053}" if hote else request.host
+    cible = cible['hote'] if R.est_ip(cible['hote']) else '-'
+    return jsonify(commande=f'{commande() if IP_DOCKER else commande() + " " + chr(34) * 2} http://{adresse}/modele/{jeton} {hashlib.sha256(contenu).hexdigest()} {cible}')
+
+
+@app.get('/modele/<jeton>')
+def modele_telecharger(jeton):
+    """Sans session : lu par setup.sh. Jeton de 192 bits, valable 30 minutes ; setup.sh verifie l'empreinte."""
+    fin, contenu = MODELES.get(jeton, (0, b''))
+    if fin < time.time():
+        return Response('Lien expiré\n', 404, mimetype='text/plain')
+    return Response(contenu, mimetype='application/gzip')
 
 
 def commande():

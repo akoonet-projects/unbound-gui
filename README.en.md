@@ -59,9 +59,21 @@ If that server cannot reach GitHub, copy the `server/` folder to it and run `bas
 
 ## Adding a server
 
-1. Install Unbound and SSH on the new server, with its own settings in `unbound.conf` (cache, listening addresses). The interface does not copy them.
-2. In the Serveurs tab, click « Ajouter un serveur », then run the command shown on the new server.
-3. Click « Relire les serveurs », then keep the version of an **existing** server: it is sent to the new one.
+1. Install Unbound and SSH on the new server: `apt install unbound openssh-server curl`.
+2. In the Serveurs tab, click « Ajouter un serveur ».
+3. Choose its settings, then run the command shown as root:
+
+| Choice | Result |
+|---|---|
+| **Copier ceux de…** (copy those of an existing server) | For a new server. It receives everything: `unbound.conf`, included files, names, blocks, forwards and networks. Listening addresses are replaced with its own. |
+| **Garder ceux de ce serveur** (keep its own) | For a server that is already configured. Then keep the version of an **existing** server to send it names, blocks, forwards and networks. |
+
+About the copy:
+
+- The previous configuration is saved in `/root/unbound.avant-gui-DATE`. If Unbound rejects the new settings, it is put back.
+- The command is valid for 30 minutes and contains a hash that guarantees what is received. The new server must be able to reach the interface.
+- Keys and certificates (`*.key`, `*.pem`) are not copied. If your settings use them, install them on the new server first, outside `/etc/unbound` or in the same place.
+- The agent of the copied server must be up to date (2026.12.3 or later).
 
 ## Updating
 
@@ -165,7 +177,7 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 ## Security
 
 - **Do not expose the interface to the Internet**: whoever gets in controls your DNS. For HTTPS, put it behind a proxy.
-- The SSH key allows only three actions: read the managed files, read the status, statistics and Unbound's log, and apply a checked change.
+- The SSH key allows only three actions: read Unbound's configuration (without keys), read the status, statistics and Unbound's log, and apply a checked change.
 - The `donnees` volume holds the private SSH key, and `.env` may hold `JETON_METRIQUES`: do not share them. Whoever administers Docker on that server also controls the interface.
 
 ## Troubleshooting

@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install pytest && pytest -q
-      - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent tests/integration.sh
+      - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent tests/integration.sh tests/adresses.sh
       - name: Construire et demarrer l'image
         run: |
           docker build -t unbound-gui .
@@ -39,6 +39,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: Adresses d'ecoute d'un nouveau serveur
+        run: sudo bash tests/adresses.sh
       - name: Vrai Unbound avec systemd, journald et AppArmor
         run: sudo CI=1 SYSTEMD=1 bash tests/integration.sh
       - if: failure()

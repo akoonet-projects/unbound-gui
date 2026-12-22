@@ -170,8 +170,59 @@ A.preparer()                              # relu au demarrage, sans tenir compte
 assert list(A.SERVEURS) == ['principal'] and c.get('/api/tout').json['serveurs'][0]['ok']
 post('serveur', ancien='principal', nom='dns1', adresse=HOTE)
 
+# Nouveau serveur : reprise des reglages d'un autre
+import hashlib, io, shlex, shutil, tarfile, threading  # noqa: E401, E402
+
+from werkzeug.serving import make_server  # noqa: E402
+
+A.IP_DOCKER, os.environ['PORT_WEB'] = HOTE, '8099'
+threading.Thread(target=make_server(HOTE, 8099, A.app, threaded=True).serve_forever, daemon=True).start()
+post('nom', nom='copie.exemple.fr', a=['192.168.1.88'], aaaa=[], sous_domaines=False)
+post('serveur', nom='neuf', adresse='127.0.0.1')
+post('modele', 409, source='neuf', cible='dns1')
+post('modele', 409, source='dns1', cible='dns1')
+Path('/etc/unbound/secret.key').write_text('secret')
+cmd = post('modele', source='dns1', cible='neuf')['commande']
+args = shlex.split(cmd.split('bash -s -- ')[1])
+assert len(args) == 5 and c.get('/modele/faux').status_code == 404
+contenu = c.get('/modele/' + args[2].split('/')[-1]).data
+noms = tarfile.open(fileobj=io.BytesIO(contenu)).getnames()
+assert hashlib.sha256(contenu).hexdigest() == args[3] and 'unbound.conf' in noms and not [n for n in noms if n.endswith(('.key', '.pem'))], noms
+
+
+def setup(*a):
+    p = subprocess.run(['bash', 'server/setup.sh', *a], capture_output=True, text=True)
+    return p.returncode, p.stdout + p.stderr
+
+
+original = Path('/etc/unbound/unbound.conf').read_text()
+shutil.copytree('/etc/unbound', '/tmp/original', symlinks=True)
+for f in Path('/etc/unbound').rglob('*.conf'):
+    f.unlink()
+vierge = f'server:\n  interface: {HOTE}\n  access-control: 0.0.0.0/0 allow\nremote-control:\n  control-enable: yes\n  control-interface: 127.0.0.1\n  control-use-cert: no\n'
+Path('/etc/unbound/unbound.conf').write_text(vierge)
+# Empreinte fausse, puis reglages refuses par Unbound : la configuration d'origine reste
+code, s = setup(*args[:3], '0' * 64, args[4])
+assert code and "rien n'a ete change" in s and Path('/etc/unbound/unbound.conf').read_text() == vierge, s
+b = io.BytesIO()
+with tarfile.open(fileobj=b, mode='w:gz') as t:
+    i = tarfile.TarInfo('unbound.conf')
+    i.size = 14
+    t.addfile(i, io.BytesIO(b'server:\n  xx:1\n'))
+A.MODELES['casse'] = (A.time.time() + 60, b.getvalue())
+code, s = setup(*args[:2], args[2].rsplit('/', 1)[0] + '/casse', hashlib.sha256(b.getvalue()).hexdigest(), args[4])
+assert code and "origine remise en place" in s and Path('/etc/unbound/unbound.conf').read_text() == vierge, s
+code, s = setup(*args)
+assert code == 0 and 'Reglages copies' in s, s
+assert Path('/etc/unbound/unbound.conf').read_text() == original
+assert reponse('copie.exemple.fr')[1] == ['192.168.1.88'], s
+A.MODELES.update({k: (0, v) for k, (_, v) in A.MODELES.items()})
+assert c.get('/modele/' + args[2].split('/')[-1]).status_code == 404
+post('serveur/supprimer', nom='neuf')
+assert c.get('/api/tout').json['serveurs'][0]['ok']
+
 # La cle ne permet rien d'autre
-for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x', 'journal tout -', 'journal sites - x', 'etat x y'):
+for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x', 'journal tout -', 'journal sites - x', 'etat x y', 'modele x y'):
     p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui@{HOTE}', *([abus] if abus else [])],
                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert p.returncode and 'uid=' not in p.stdout, abus

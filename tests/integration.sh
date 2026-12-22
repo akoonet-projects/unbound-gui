@@ -7,7 +7,7 @@ set -euo pipefail
 [ -f /.dockerenv ] || [ -n "${CI:-}" ] || { echo "A lancer dans un conteneur jetable" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q >/dev/null
-apt-get install -y -q unbound openssh-server sudo procps python3-flask python3-waitress python3-dnspython >/dev/null
+apt-get install -y -q unbound curl iproute2 openssh-server sudo procps python3-flask python3-waitress python3-dnspython >/dev/null
 unbound -V | head -1
 IP=$(hostname -I | awk '{print $1}')
 cat > /etc/unbound/unbound.conf <<X
