@@ -289,6 +289,19 @@ if Path('/usr/local/sbin/unbound-gui-dhcp-agent').exists():
     assert c.get('/api/dhcp').json['serveur'] is None
     print('DHCP : OK')
 
+# Redemarrage : nouveau processus ; refuse sans rien arreter si la configuration est invalide
+pid = lambda: subprocess.run(['pidof', 'unbound'], capture_output=True, text=True).stdout.split()  # noqa: E731
+avant = pid()
+post('redemarrer', nom='dns1')
+assert avant and pid() and pid() != avant and reponse('copie.exemple.fr')[1] == ['192.168.1.88']
+post('redemarrer', 409, nom='absent')
+avant, conf = pid(), Path('/etc/unbound/unbound.conf').read_text()
+Path('/etc/unbound/unbound.conf').write_text(conf + 'server:\n  xx: 1\n')
+r = c.post('/api/redemarrer', json={}, headers={'X-Jeton': JETON}).json['resultats']
+assert not r[0]['ok'] and 'invalide' in r[0]['message'] and pid() == avant, r
+Path('/etc/unbound/unbound.conf').write_text(conf)
+print('Redemarrage : OK')
+
 # Meme avec la cle, une directive cachee derriere un guillemet echappe est refusee par l'agent
 f = A.lire('dns1')
 for piege in ('local-data: "x.fr TXT a\\" # " identity: "PIRATE"', "local-data: 'x.fr TXT a\\' # ' identity: PIRATE"):
@@ -301,7 +314,7 @@ for piege in ('local-data: "x.fr TXT a\\" # " identity: "PIRATE"', "local-data: 
 assert A.lire('dns1')['sha'] == f['sha']
 
 # La cle ne permet rien d'autre
-for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x', 'journal tout -', 'journal sites - x', 'etat x y', 'modele x y'):
+for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x', 'journal tout -', 'journal sites - x', 'etat x y', 'modele x y', 'redemarrer x'):
     p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui@{HOTE}', *([abus] if abus else [])],
                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert p.returncode and 'uid=' not in p.stdout, abus

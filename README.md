@@ -36,6 +36,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Sites demandés** (désactivé par défaut) : les sites les plus demandés et les plus bloqués, avec ou sans le détail par appareil.
 - **Tester un nom** : voir ce que répond chaque serveur et quelle règle bloque un nom.
 - **Synchronisation** : si les serveurs diffèrent, l'interface montre l'écart et demande quelle version garder.
+- **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration.
 - **Historique** : comparer et restaurer une version précédente.
 
 Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se recharge pas, l'ancienne version est remise.
@@ -215,7 +216,7 @@ Seule une empreinte (scrypt) est gardée, dans le volume `donnees` : le mot de p
 
 | Élément | Rôle |
 |---|---|
-| `/usr/local/sbin/unbound-gui-agent` | lit les statistiques et le journal d'Unbound, lit et applique les cinq fichiers ci-dessous, et met à jour `root.hints` sur demande |
+| `/usr/local/sbin/unbound-gui-agent` | lit les statistiques et le journal d'Unbound, lit et applique les cinq fichiers ci-dessous, met à jour `root.hints` et redémarre Unbound sur demande |
 | compte `unboundgui` | sans mot de passe, limité à l'agent |
 | `/etc/unbound/a-records.conf` | noms locaux et résolution inverse ; gardé tel quel s'il existe |
 | `/etc/unbound/blacklist/gestion-manuel.conf` | blocages manuels et exceptions |
@@ -229,7 +230,7 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 ## Sécurité
 
 - **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Sans HTTPS, le mot de passe circule en clair sur votre réseau : placez l'interface derrière un proxy HTTPS, puis mettez `HTTPS=oui`.
-- La clé SSH ne permet que de lire la configuration d'Unbound (sans les clés), son état, ses statistiques et son journal, de mettre à jour `root.hints` et d'appliquer une modification contrôlée. L'agent refait lui-même le contrôle : il n'accepte que les directives prévues.
+- La clé SSH ne permet que de lire la configuration d'Unbound (sans les clés), son état, ses statistiques et son journal, de mettre à jour `root.hints`, de redémarrer Unbound et d'appliquer une modification contrôlée. L'agent refait lui-même le contrôle : il n'accepte que les directives prévues.
 - Après 8 mots de passe refusés depuis une adresse, il faut attendre 5 minutes. Une session dure 7 jours au plus, et 12 heures sans activité ; « Se déconnecter » la ferme vraiment, même si son cookie a été copié.
 - Les paquets Python sont figés avec leur empreinte (`requirements.txt`), et chaque version est comparée à la base des failles connues. `./install.sh` reprend aussi la dernière image Python : relancez-le de temps en temps, même sans nouvelle version.
 - La clé d'un serveur est mémorisée à la première connexion ; si elle change ensuite, l'interface refuse de s'y connecter.

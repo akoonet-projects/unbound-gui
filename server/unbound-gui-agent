@@ -1,6 +1,6 @@
 #!/bin/bash
 # Agent installe sur chaque serveur Unbound, lance en root via sudo par la
-# cle SSH de l'interface. Il n'accepte que huit commandes :
+# cle SSH de l'interface. Il n'accepte que neuf commandes :
 #   lire                 -> tar des fichiers geres
 #   etat                 -> version, statistiques, reseaux et redirections en vigueur
 #   stats                -> statistiques seules
@@ -10,6 +10,7 @@
 #                           serveur ; jamais les cles
 #   ecoute               -> adresses d'ecoute d'Unbound
 #   racine               <- nouvelle liste des serveurs racine (root.hints)
+#   redemarrer           -> redemarre Unbound, si sa configuration est valide
 #   appliquer <sha256>   <- tar sur l'entree standard ; <sha256> = empreinte
 #                           des fichiers lus, pour ne pas ecraser une
 #                           modification faite entre-temps a la main
@@ -124,6 +125,26 @@ racine() {
     erreur "Liste refusee par Unbound, ancienne version remise"
   fi
   echo ecrit
+}
+
+# Une configuration invalide n'empeche pas Unbound de tourner, mais l'empecherait
+# de redemarrer : on verifie donc avant de l'arreter.
+redemarrer() {
+  local sortie pid
+  verrouiller
+  sortie=$(unbound-checkconf 2>&1) || erreur "Unbound n'a pas ete arrete, car sa configuration est invalide : $(tail -2 <<<"$sortie" | tr '\n' ' ')" 3
+  if [ -d /run/systemd/system ]; then
+    timeout 90 systemctl restart unbound >/dev/null 2>&1 9>&- || erreur "Unbound n'a pas redemarre. Sur ce serveur : journalctl -u unbound -n 30" 5
+  else
+    pid=$(cat "$(unbound-checkconf -o pidfile 2>/dev/null)" 2>/dev/null)
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = unbound ]; then
+      kill "$pid"
+      for _ in {1..40}; do [ -d "/proc/$pid" ] || break; sleep 0.25; done
+    fi
+    unbound -c "$BASE/unbound.conf" >/dev/null 2>&1 9>&- || erreur "Unbound n'a pas redemarre. Consultez son journal sur ce serveur" 5
+  fi
+  vivant || erreur "Unbound ne repond pas apres le redemarrage. Consultez son journal sur ce serveur" 5
+  echo redemarre
 }
 
 modele() {
@@ -255,6 +276,7 @@ case "${cmd:-}" in
   stats) stats ;;
   modele) modele ;;
   racine) racine ;;
+  redemarrer) [ -z "${arg:-}" ] || erreur "Commande refusee"; redemarrer ;;
   ecoute) unbound-checkconf -o interface 2>/dev/null ;;
   journal) journal "${arg:-}" "${arg2:-}" ;;
   appliquer) appliquer "${arg:-}" ;;

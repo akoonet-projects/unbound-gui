@@ -39,7 +39,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.5'
+VERSION = '2026.12.6'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -1345,6 +1345,27 @@ def serveur_supprimer():
             b.execute('DELETE FROM mesures WHERE serveur = ?', (nom,))
             b.execute('DELETE FROM curseurs WHERE serveur = ?', (nom,))
     return jsonify(ok=True)
+
+
+@app.post('/api/redemarrer')
+def redemarrer():
+    """Un serveur, ou tous : l'un apres l'autre, en s'arretant au premier echec, pour ne pas couper tout le DNS."""
+    nom = corps().get('nom')
+    if nom is not None and nom not in SERVEURS:
+        raise Refus(f'{nom} n\'est plus dans la liste')
+    res, echec = [], False
+    with VERROU:
+        for n in list(SERVEURS) if nom is None else [nom]:
+            if echec:
+                res.append({'serveur': n, 'ok': False, 'message': 'non redémarré, par précaution'})
+                continue
+            try:
+                ssh(n, 'redemarrer')
+                res.append({'serveur': n, 'ok': True, 'message': 'Unbound redémarré'})
+            except (Injoignable, Rejet) as e:
+                echec = True
+                res.append({'serveur': n, 'ok': False, 'message': 'agent à mettre à jour avec la commande ci-dessous' if 'Commande refusee' in str(e) else str(e)})
+    return jsonify(resultats=res)
 
 
 # ---------- serveur DHCP (lecture seule) ----------

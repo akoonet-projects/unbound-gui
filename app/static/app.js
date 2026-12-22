@@ -486,9 +486,19 @@ const VUES = {
           ...racineDe(e.racine), h('dt', {}, 'Requêtes depuis le rechargement'), h('dd', {}, nb(e.requetes)), h('dt', {}, 'Servies par le cache'), h('dd', {}, e.cache == null ? 'pas encore de requête' : e.cache.toLocaleString('fr-FR') + ' %')]));
     })).catch(e => avis(e.message, true));
     const retirer = s => boite(`Retirer ${s.nom} ?`, h('p', {}, 'L\'interface ne le gérera plus et ses statistiques seront effacées. Unbound continue de fonctionner sur ce serveur, avec sa configuration actuelle.'), 'Retirer', () => serveurChange('serveur/supprimer', { nom: s.nom }, s.nom + ' retiré'), true);
+    const redemarrer = s => boite(s ? `Redémarrer Unbound sur ${s.nom} ?` : 'Redémarrer Unbound sur tous les serveurs ?',
+      [h('p', {}, s ? 'Ce serveur ne répond plus aux demandes DNS pendant quelques secondes, et son cache est vidé.' : 'Les serveurs redémarrent l\'un après l\'autre, pour que le DNS reste disponible. Si l\'un échoue, les suivants ne sont pas touchés. Leur cache est vidé.'),
+        h('p', { class: 'aide' }, 'La configuration est vérifiée avant l\'arrêt. La machine elle-même ne redémarre pas.')],
+      'Redémarrer', async b => {
+        b.disabled = true; b.textContent = 'Redémarrage…';
+        try {
+          const x = await api('redemarrer', s ? { nom: s.nom } : {});
+          await charger(); avis(x.resultats.map(r => `${r.serveur} : ${r.message}`).join(' ; '), x.resultats.some(r => !r.ok));
+        } finally { b.disabled = false; b.textContent = 'Redémarrer'; }
+      });
     return [D.mdp_env && h('div', { class: 'bandeau carte' }, 'L\'ancien mot de passe est encore en clair dans .env, où il ne sert plus. Sur le serveur Docker, lancez ./install.sh pour le retirer.'),
-      h('div', { class: 'barre' }, h('h2', {}, pl(D.serveurs.length, 'serveur', 'serveurs')), h('button', { class: 'principal fin', onclick: () => editerServeur() }, 'Ajouter un serveur')),
-      h('div', { class: 'deux' }, D.serveurs.map((s, i) => h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, s.nom), h('span', { class: 'fin' }, !s.ok && h('button', { class: 'lien', 'aria-label': 'Relier ' + s.nom, onclick: () => relier(s) }, 'Relier'), h('button', { class: 'lien', 'aria-label': 'Modifier ' + s.nom, onclick: () => editerServeur(s) }, 'Modifier'),
+      h('div', { class: 'barre' }, h('h2', {}, pl(D.serveurs.length, 'serveur', 'serveurs')), h('span', { class: 'fin' }, D.serveurs.length > 1 && h('button', { onclick: () => redemarrer() }, 'Tout redémarrer'), ' ', h('button', { class: 'principal', onclick: () => editerServeur() }, 'Ajouter un serveur'))),
+      h('div', { class: 'deux' }, D.serveurs.map((s, i) => h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, s.nom), h('span', { class: 'fin' }, !s.ok && h('button', { class: 'lien', 'aria-label': 'Relier ' + s.nom, onclick: () => relier(s) }, 'Relier'), s.ok && h('button', { class: 'lien', 'aria-label': 'Redémarrer Unbound sur ' + s.nom, onclick: () => redemarrer(s) }, 'Redémarrer'), h('button', { class: 'lien', 'aria-label': 'Modifier ' + s.nom, onclick: () => editerServeur(s) }, 'Modifier'),
         D.serveurs.length > 1 && h('button', { class: 'lien danger', 'aria-label': 'Retirer ' + s.nom, onclick: () => retirer(s) }, 'Retirer'))), etats[i]))),
       h('section', { class: 'carte' }, h('h2', {}, 'Relier un serveur'), h('p', { class: 'aide' }, 'À lancer en root sur chaque serveur Unbound, pour le relier ou mettre à jour son agent. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
       h('button', { onclick: copier }, 'Copier la commande')), carteRacine(), h('div', { class: 'barre' }, h('span', { class: 'aide' }, 'unbound-gui ' + D.version), h('button', { class: 'fin', onclick: changerMdp }, 'Changer le mot de passe'))];

@@ -290,3 +290,20 @@ def test_hote_falsifie(monkeypatch):
     for hote in ('x$(id)', 'a;id', 'a b'):
         r = c.get('/api/tout', headers={'Host': hote})
         assert r.status_code >= 400 or hote not in r.json['commande']
+
+
+# ---------- redemarrage ----------
+
+def test_redemarrage_un_par_un(monkeypatch):
+    c, jeton = ouvrir()
+    vus = []
+
+    def ssh(nom, commande, *a):
+        vus.append((nom, commande))
+        if nom == 'dns1':
+            raise A.Rejet('configuration invalide', 3)
+    monkeypatch.setattr(A, 'ssh', ssh)
+    r = c.post('/api/redemarrer', json={}, headers={'X-Jeton': jeton}).json['resultats']
+    assert vus == [('dns1', 'redemarrer')] and [x['ok'] for x in r] == [False, False]      # dns2 continue de repondre
+    r = c.post('/api/redemarrer', json={'nom': 'dns2'}, headers={'X-Jeton': jeton}).json['resultats']
+    assert r == [{'serveur': 'dns2', 'ok': True, 'message': 'Unbound redémarré'}]
