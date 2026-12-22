@@ -14,6 +14,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
 - **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
 - **Statistiques** : requêtes, cache, échecs et types de demandes sur 24 heures, 7 ou 30 jours, avec un accès pour Prometheus ou Zabbix.
+- **Sites demandés** (désactivé par défaut) : les sites les plus demandés et les plus bloqués, avec ou sans le détail par appareil.
 - **Tester un nom** : voir ce que répond chaque serveur et quelle règle bloque un nom.
 - **Synchronisation** : si les serveurs diffèrent, l'interface montre l'écart et demande quelle version garder.
 - **Historique** : comparer et restaurer une version précédente.
@@ -81,6 +82,30 @@ Dans `.env`, puis `docker compose up -d` pour les appliquer :
 | `JETON_METRIQUES` | active `/metrics` et le protège ; vide par défaut |
 | `HTTPS` | `oui` si l'accès se fait uniquement en HTTPS, derrière un proxy |
 
+## Sites demandés et vie privée
+
+Cette fonction se règle en bas de l'onglet Statistiques :
+
+| Mode | Ce qui est enregistré |
+|---|---|
+| Désactivé (par défaut) | Rien. Choisir ce mode efface ce qui l'a été. |
+| Sites seulement | Les sites demandés, sans l'adresse des appareils : elle ne quitte pas le serveur Unbound. |
+| Sites et appareils | Les sites demandés par chaque adresse IP. |
+
+Les données sont comptées par heure et gardées 7 jours, réglables de 1 à 30. Rien de ce qui précède l'activation n'est lu.
+
+La fonction s'appuie sur le journal d'Unbound, qui doit contenir les réponses. Dans la section `server:` de `unbound.conf` :
+
+```
+log-replies: yes
+```
+
+Ce journal existe sur chaque serveur indépendamment de l'interface : la désactiver ici ne l'arrête pas.
+
+**Ces données montrent la navigation des utilisateurs.** Informez-les et, dans un cadre professionnel, vérifiez vos obligations (RGPD).
+
+![Sites demandés](docs/screenshots/sites.png)
+
 ## Prometheus, Grafana et Zabbix
 
 Mettez une longue valeur au hasard dans `JETON_METRIQUES`, puis dans Prometheus :
@@ -111,7 +136,7 @@ Dans Zabbix, utilisez un agent HTTP sur `/metrics` avec l'en-tête `Authorizatio
 
 | Élément | Rôle |
 |---|---|
-| `/usr/local/sbin/unbound-gui-agent` | lit les statistiques, lit et applique les cinq fichiers ci-dessous, rien d'autre |
+| `/usr/local/sbin/unbound-gui-agent` | lit les statistiques et le journal d'Unbound, lit et applique les cinq fichiers ci-dessous, rien d'autre |
 | compte `unboundgui` | sans mot de passe, limité à l'agent |
 | `/etc/unbound/a-records.conf` | noms locaux et résolution inverse ; gardé tel quel s'il existe |
 | `/etc/unbound/blacklist/gestion-manuel.conf` | blocages manuels et exceptions |
@@ -125,7 +150,7 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 ## Sécurité
 
 - **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Pour du HTTPS, placez-la derrière un proxy.
-- La clé SSH ne permet que trois actions : lire les fichiers gérés, lire l'état et les statistiques, et appliquer une modification contrôlée.
+- La clé SSH ne permet que trois actions : lire les fichiers gérés, lire l'état, les statistiques et le journal d'Unbound, et appliquer une modification contrôlée.
 - Le fichier `.env` et le volume `donnees` contiennent le mot de passe et la clé SSH : ne les partagez pas.
 
 ## Dépannage

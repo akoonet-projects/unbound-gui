@@ -14,6 +14,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
 - **Statistics**: queries, cache, failures and query types over 24 hours, 7 or 30 days, with an endpoint for Prometheus or Zabbix.
+- **Requested sites** (off by default): the most requested and most blocked sites, with or without per-device detail.
 - **Test a name**: see what each server answers and which rule blocks a name.
 - **Synchronisation**: if the servers differ, the interface shows the difference and asks which version to keep.
 - **History**: compare and restore an earlier version.
@@ -81,6 +82,30 @@ In `.env`, then `docker compose up -d` to apply them:
 | `JETON_METRIQUES` | token that enables and protects `/metrics`; empty by default |
 | `HTTPS` | `oui` if access is only over HTTPS, behind a proxy |
 
+## Requested sites and privacy
+
+This feature is set at the bottom of the Statistiques tab:
+
+| Mode | What is recorded |
+|---|---|
+| Désactivé (default) | Nothing. Choosing this mode erases what was recorded. |
+| Sites seulement | Requested sites, without device addresses: these never leave the Unbound server. |
+| Sites et appareils | Sites requested by each IP address. |
+
+Data is counted per hour and kept for 7 days, adjustable from 1 to 30. Nothing from before activation is read.
+
+The feature relies on Unbound's log, which must contain replies. In the `server:` section of `unbound.conf`:
+
+```
+log-replies: yes
+```
+
+That log exists on each server independently of the interface: turning the feature off here does not stop it.
+
+**This data shows what people browse.** Tell them and, at work, check your legal obligations (GDPR).
+
+![Requested sites](docs/screenshots/sites.png)
+
 ## Prometheus, Grafana and Zabbix
 
 Put a long random value in `JETON_METRIQUES`, then in Prometheus:
@@ -111,7 +136,7 @@ In Zabbix, use an HTTP agent item on `/metrics` with the header `Authorization: 
 
 | Item | Purpose |
 |---|---|
-| `/usr/local/sbin/unbound-gui-agent` | reads the statistics, reads and applies the five files below, nothing else |
+| `/usr/local/sbin/unbound-gui-agent` | reads the statistics and Unbound's log, reads and applies the five files below, nothing else |
 | `unboundgui` account | no password, restricted to the agent |
 | `/etc/unbound/a-records.conf` | local names and reverse lookups; left as is if it exists |
 | `/etc/unbound/blacklist/gestion-manuel.conf` | manual blocks and exceptions |
@@ -125,7 +150,7 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 ## Security
 
 - **Do not expose the interface to the Internet**: whoever gets in controls your DNS. For HTTPS, put it behind a proxy.
-- The SSH key allows only three actions: read the managed files, read the status and statistics, and apply a checked change.
+- The SSH key allows only three actions: read the managed files, read the status, statistics and Unbound's log, and apply a checked change.
 - The `.env` file and the `donnees` volume hold the password and the SSH key: do not share them.
 
 ## Troubleshooting
