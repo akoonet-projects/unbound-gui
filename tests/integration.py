@@ -221,6 +221,24 @@ assert c.get('/modele/' + args[2].split('/')[-1]).status_code == 404
 post('serveur/supprimer', nom='neuf')
 assert c.get('/api/tout').json['serveurs'][0]['ok']
 
+# Serveur DHCP, en lecture seule
+assert c.get('/api/dhcp').json['serveur'] is None
+if Path('/usr/local/sbin/unbound-gui-dhcp-agent').exists():
+    post('dhcp', 409, adresse='-oProxyCommand=id')
+    post('dhcp', adresse=HOTE)
+    x = c.get('/api/dhcp').json
+    assert not x['erreur'] and [a['nom'] for a in x['appareils'] if a['reserve']] == ['nas', 'tablette-salon'], x
+    assert 'portable-neuf' in [a['nom'] for a in x['appareils']] and any('9.9.9.9' in a for a in x['alertes']), x
+    for abus in ('id', 'lire; id', 'lire x', ''):
+        p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui-dhcp@{HOTE}', *([abus] if abus else [])],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        assert p.returncode and 'uid=' not in p.stdout, abus
+    p = subprocess.run(['/usr/local/sbin/unbound-gui-dhcp-agent', 'lire'], capture_output=True, text=True).stdout
+    assert 'secret masque;' in p and 'VHJlc1NlY3JldA' not in p
+    post('dhcp', supprimer=True)
+    assert c.get('/api/dhcp').json['serveur'] is None
+    print('DHCP : OK')
+
 # La cle ne permet rien d'autre
 for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x', 'journal tout -', 'journal sites - x', 'etat x y', 'modele x y'):
     p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui@{HOTE}', *([abus] if abus else [])],

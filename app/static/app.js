@@ -1,7 +1,7 @@
 'use strict';
 const $ = s => document.querySelector(s);
 let D = null, jeton = '', onglet = 'noms', filtre = '', brouillon = null, essai = '', periode = '24h', appareil = '';
-const ONGLETS = [['noms', 'Noms locaux'], ['inverse', 'Résolution inverse'], ['blacklist', 'Blacklist'], ['zones', 'Redirections'], ['reseaux', 'Réseaux autorisés'], ['tester', 'Tester un nom'], ['stats', 'Statistiques'], ['fichier', 'Fichier'], ['historique', 'Historique'], ['serveurs', 'Serveurs']];
+const ONGLETS = [['noms', 'Noms locaux'], ['inverse', 'Résolution inverse'], ['appareils', 'Appareils'], ['blacklist', 'Blacklist'], ['zones', 'Redirections'], ['reseaux', 'Réseaux autorisés'], ['tester', 'Tester un nom'], ['stats', 'Statistiques'], ['historique', 'Historique'], ['serveurs', 'Serveurs']];
 
 function h(tag, attrs = {}, ...enfants) {
   const e = document.createElement(tag);
@@ -70,14 +70,15 @@ function domaineDe(nom) {
 const replies = new Set((() => { try { return JSON.parse(localStorage.getItem('replies')) || []; } catch { return []; } })());
 const garderReplies = () => { try { localStorage.setItem('replies', JSON.stringify([...replies])); } catch { /* sans stockage : oublie au rechargement */ } };
 
-function editerNom(n, domaine) {
-  const v = n || { nom: domaine ? '.' + domaine : '', a: [], aaaa: [], type: 'redirect', inverse: true };
+function editerNom(n, domaine, appareil) {
+  const v = n || { nom: (appareil ? appareil.etiquette : '') + (domaine ? '.' + domaine : ''), a: appareil ? [appareil.ip] : [], aaaa: [], type: 'redirect', inverse: true };
   boite(n ? 'Modifier ' + n.nom : 'Ajouter un nom', [
     champ('f-nom', 'Nom complet', v.nom, 'Exemple : nas.exemple.fr', true),
     champ('f-a', 'Adresse IPv4', v.a.join(' '), null, true),
     champ('f-aaaa', 'Adresse IPv6', v.aaaa.join(' '), 'Pour plusieurs adresses, séparez-les par un espace.', true),
     caseC('f-sous', 'Répondre aussi pour les sous-domaines', !v.type || v.type === 'redirect', 'Type redirect. Décochez pour ne répondre qu\'au nom exact.'),
-    caseC('f-inv', 'Créer la résolution inverse', v.inverse, 'Retrouver le nom court à partir de l\'adresse IP.')
+    caseC('f-inv', 'Créer la résolution inverse', v.inverse, 'Retrouver le nom court à partir de l\'adresse IP.'),
+    appareil && !appareil.reserve && h('p', { class: 'note espace' }, 'Cette adresse n\'est pas réservée dans le DHCP : elle peut passer à un autre appareil. Réservez-la d\'abord, hors de la plage dynamique.')
   ], 'Enregistrer', b => agir(b, 'nom', { ancien: n && n.nom, nom: $('#f-nom').value.trim(), a: mots($('#f-a').value), aaaa: mots($('#f-aaaa').value), sous_domaines: $('#f-sous').checked, inverse: $('#f-inv').checked }, 'Nom enregistré'));
 }
 function confirmer(titre, texte, valider, chemin, corps, ok) {
@@ -126,7 +127,7 @@ function vueSites() {
   const z = h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture…'));
   const RAISONS = { 'sans-reponses': 'Unbound n\'écrit pas les réponses dans son journal. Ajoutez « log-replies: yes » dans la section server de unbound.conf.', introuvable: 'journal d\'Unbound introuvable.', ancien: 'agent à mettre à jour avec la commande de l\'onglet Serveurs.', injoignable: 'serveur injoignable au dernier relevé.' };
   const lire = () => api(`sites?periode=${periode}&appareil=${encodeURIComponent(appareil)}`).then(x => {
-    const nomDe = ip => (D.ptr.find(p => p.ip === ip) || {}).nom;
+    const nomDe = ip => (D.ptr.find(p => p.ip === ip) || {}).nom || (((baux && baux.appareils) || []).find(a => a.ip === ip) || {}).nom;
     const titre = h('div', { class: 'barre' }, h('div', {}, h('h2', {}, 'Sites demandés'), h('span', { class: 'aide' }, x.mode === 'non' ? 'Désactivé : aucun site n\'est enregistré.' : `${JOURNAL[x.mode][0]}, ${pl(x.jours, 'jour conservé', 'jours conservés')}.`)), h('button', { class: 'fin', onclick: () => reglerJournal(x) }, x.mode === 'non' ? 'Activer' : 'Régler'));
     if (x.mode === 'non') return z.replaceChildren(titre);
     const ko = Object.entries(x.etats).filter(([, e]) => e !== 'ok').map(([n, e]) => h('p', { class: 'erreur' }, `${n} : ${RAISONS[e] || e}`));
@@ -140,6 +141,7 @@ function vueSites() {
         x.mode === 'appareils' && !appareil && table('Appareils les plus actifs', x.appareils.slice(0, 20).map(([ip, n, q]) => h('tr', {}, h('td', {}, h('button', { class: 'lien', onclick: () => choisir(ip) }, nomDe(ip) || ip), nomDe(ip) && h('span', { class: 'mono aide' }, ip)), h('td', { class: 'nombre' }, nb(n), q ? h('div', { class: 'aide' }, pl(q, 'bloquée', 'bloquées')) : null))), 'Aucun appareil.')));
   }).catch(e => z.replaceChildren(h('p', { class: 'erreur' }, e.message)));
   lire();
+  if (!baux) lireBaux().then(x => { if (x.appareils.length && z.isConnected) lire(); }).catch(() => {});   // noms des appareils, sans retarder l'affichage
   return z;
 }
 
@@ -152,6 +154,23 @@ function changerMdp() {
       avis('Mot de passe changé. Les autres sessions sont fermées.');
     });
 }
+/* ---------- DHCP ---------- */
+let baux = null;                            // derniere lecture, gardee en memoire seulement
+const lireBaux = async () => { baux = await api('dhcp'); return baux; };
+function relierDhcp(s) {
+  boite(s ? 'Serveur DHCP' : 'Relier un serveur DHCP', [
+    h('p', { class: 'aide' }, 'ISC dhcpd uniquement, en IPv4. L\'interface lit sa configuration et ses baux, sans pouvoir les modifier.'),
+    champ('q-ip', 'Adresse IP du serveur DHCP', s && s.hote, null, true), champ('q-port', 'Port SSH', String(s ? s.port : 22), null, true)
+  ], 'Enregistrer', async () => { await api('dhcp', { adresse: $('#q-ip').value.trim(), port: $('#q-port').value.trim() }); dessiner(); });
+}
+/* nom d'appareil -> etiquette DNS : « iPhone de Léa » -> iphone-de-lea */
+const etiquette = nom => nom.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+function domaineCourant() {
+  const n = new Map();
+  for (const x of D.noms) n.set(domaineDe(x.nom), (n.get(domaineDe(x.nom)) || 0) + 1);
+  return ([...n].sort((a, b) => b[1] - a[1])[0] || [''])[0];
+}
+
 async function serveurChange(chemin, corps, ok) { await api(chemin, corps); await charger(); avis(ok); }
 /* Commande a lancer sur un serveur pas encore relie, avec ou sans les reglages d'un autre */
 function relier(s) {
@@ -272,7 +291,7 @@ const VUES = {
     };
     maj();
     const nbDomaines = new Set(D.noms.map(n => domaineDe(n.nom))).size;
-    return h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche('Chercher un nom ou une adresse', maj), h('span', { class: 'aide' }, `${pl(D.noms.length, 'nom', 'noms')}, ${pl(nbDomaines, 'domaine', 'domaines')}`), h('button', { class: 'principal fin', onclick: () => editerNom() }, 'Ajouter un nom')),
+    return h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche('Chercher un nom ou une adresse', maj), h('span', { class: 'aide' }, `${pl(D.noms.length, 'nom', 'noms')}, ${pl(nbDomaines, 'domaine', 'domaines')}`), h('button', { class: 'fin', onclick: () => aller('fichier') }, 'Éditer le fichier'), h('button', { class: 'principal', onclick: () => editerNom() }, 'Ajouter un nom')),
       h('div', { class: 'table' }, table));
   },
   inverse() {
@@ -287,6 +306,33 @@ const VUES = {
     maj();
     return h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche('Chercher une adresse ou un nom', maj), h('button', { class: 'principal fin', onclick: () => editerPtr() }, 'Ajouter')),
       h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, ['Adresse IP', 'Nom renvoyé', ''].map(t => h('th', {}, t)))), corps)));
+  },
+  appareils() {
+    const z = h('div', {}, h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture du serveur DHCP…')));
+    const montrer = x => {
+      if (!x.serveur) return z.replaceChildren(h('section', { class: 'carte' }, h('h2', {}, 'Appareils du réseau'), h('p', {}, 'En reliant votre serveur DHCP, vous verrez ici les appareils connectés et leurs réservations. Ils porteront aussi leur nom dans les statistiques.'), h('button', { class: 'principal', onclick: () => relierDhcp() }, 'Relier un serveur DHCP')));
+      const reglages = h('span', { class: 'fin' }, h('button', { class: 'lien', onclick: () => relierDhcp(x.serveur) }, 'Modifier'), h('button', { class: 'lien danger', onclick: () => boite('Retirer le serveur DHCP ?', h('p', {}, 'Les appareils ne seront plus affichés ici. Le serveur DHCP lui-même n\'est pas modifié.'), 'Retirer', async () => { await api('dhcp', { supprimer: true }); baux = null; dessiner(); }, true) }, 'Retirer'));
+      const pied = h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, 'Serveur DHCP ' + x.serveur.hote), reglages), x.erreur ? h('p', { class: 'erreur' }, x.erreur) : null,
+        h('p', { class: 'aide' }, 'Commande à lancer en root sur ce serveur, pour le relier ou mettre à jour son agent :'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, x.commande)), h('button', { onclick: copier }, 'Copier la commande'));
+      if (x.erreur) return z.replaceChildren(pied);
+      const locaux = new Map();
+      for (const n of D.noms) for (const i of n.a) locaux.set(i, [...(locaux.get(i) || []), n.nom]);
+      const corps = h('tbody');
+      const maj = () => {
+        const l = x.appareils.filter(a => garde(a.nom, a.ip, a.mac, ...(locaux.get(a.ip) || [])));
+        corps.replaceChildren(...l.map(a => h('tr', {}, h('td', {}, a.nom || h('span', { class: 'aide' }, 'Sans nom')), h('td', {}, h('span', { class: 'mono' }, a.ip)), h('td', {}, h('span', { class: 'mono' }, a.mac)),
+          h('td', {}, a.reserve ? h('span', { class: 'note local' }, 'Réservée') : h('span', { class: 'aide' }, a.fin ? 'Bail jusqu\'au ' + quand(a.fin * 1000) : 'Bail sans fin')),
+          h('td', {}, (locaux.get(a.ip) || []).map(n => h('span', { class: 'mono' }, n))),
+          h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': 'Créer un nom local pour ' + (a.nom || a.ip), onclick: () => editerNom(null, domaineCourant(), { ...a, etiquette: etiquette(a.nom) }) }, 'Créer un nom')))));
+        if (!l.length) corps.append(h('tr', {}, h('td', { colspan: 6, class: 'vide' }, x.appareils.length ? 'Aucun appareil ne correspond à cette recherche.' : 'Aucun bail en cours ni réservation.')));
+      };
+      maj();
+      z.replaceChildren(...(x.alertes.length ? [h('section', { class: 'bandeau carte' }, h('h2', {}, pl(x.alertes.length, 'point à vérifier', 'points à vérifier')), h('ul', {}, x.alertes.map(a => h('li', {}, a))))] : []),
+        h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche('Chercher un appareil ou une adresse', maj), h('span', { class: 'aide' }, pl(x.appareils.length, 'appareil', 'appareils'))),
+          h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, ['Appareil', 'Adresse IP', 'Adresse MAC', 'Adresse', 'Noms locaux', ''].map((t, i) => h('th', {}, i === 3 ? 'Attribution' : t)))), corps))), pied);
+    };
+    lireBaux().then(montrer).catch(e => z.replaceChildren(h('section', { class: 'carte' }, h('p', { class: 'erreur' }, e.message))));
+    return z;
   },
   blacklist() {
     const liste = (genre, titre, aide, bouton, vide) => {
@@ -387,7 +433,7 @@ const VUES = {
   fichier() {
     const base = brouillon || { texte: D.fichier, sha: D.fichier_sha };
     const t = h('textarea', { rows: 26, spellcheck: 'false', 'aria-label': 'Contenu de a-records.conf', value: base.texte, oninput: () => { brouillon = { texte: t.value, sha: base.sha }; } });
-    return h('section', { class: 'carte' }, h('h2', {}, 'a-records.conf'), h('p', { class: 'aide' }, 'Pour les modifications en masse. Seules les lignes local-zone, local-data, local-data-ptr et les commentaires sont acceptées.'), t,
+    return h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, 'a-records.conf'), h('button', { class: 'fin', onclick: () => aller('noms') }, 'Retour aux noms locaux')), h('p', { class: 'aide' }, 'Pour les modifications en masse. Seules les lignes local-zone, local-data, local-data-ptr et les commentaires sont acceptées.'), t,
       h('div', { class: 'pied' }, h('button', { onclick: () => { brouillon = null; dessiner(); } }, 'Annuler les modifications'),
         h('button', { class: 'principal', onclick: async e => { try { await agir(e.target, 'fichier', { texte: t.value, sha: base.sha }, 'Fichier enregistré'); brouillon = null; dessiner(); } catch (x) { avis(x.message, true); } } }, 'Enregistrer sur les serveurs')));
   },
@@ -426,11 +472,12 @@ const VUES = {
 };
 
 const contenu = c => `${pl(c[0], 'nom', 'noms')}, ${pl(c[1], 'blocage', 'blocages')}, ${pl(c[2], 'redirection', 'redirections')} et ${pl(c[3], 'réseau', 'réseaux')}`;
+function aller(k) { onglet = k; filtre = ''; history.replaceState(null, '', '#' + k); dessiner(); }
 function dessiner() {
   $('#etat-serveurs').replaceChildren(...D.serveurs.map(s => h('span', { class: 'serveur' + (!s.ok ? ' ko' : D.ecart ? ' ecart' : ''), title: s.erreur }, h('b', {}, s.nom), s.ok ? (D.ecart ? 'différent' : 'à jour') : 'injoignable')));
   // Barre construite une seule fois, pour ne pas perdre le focus du clavier
-  if (!$('#onglets').childElementCount) $('#onglets').append(...ONGLETS.map(([k, t]) => h('button', { 'data-onglet': k, onclick: () => { onglet = k; filtre = ''; history.replaceState(null, '', '#' + k); dessiner(); } }, t)));
-  for (const b of $('#onglets').children) b.dataset.onglet === onglet ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+  if (!$('#onglets').childElementCount) $('#onglets').append(...ONGLETS.map(([k, t]) => h('button', { 'data-onglet': k, onclick: () => aller(k) }, t)));
+  for (const b of $('#onglets').children) b.dataset.onglet === (onglet === 'fichier' ? 'noms' : onglet) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   const ko = D.serveurs.filter(s => !s.ok), e = D.ecart;
   $('#ecart').replaceChildren(
     ...ko.map(s => h('div', { class: 'bandeau carte' }, h('h2', {}, `${s.nom} est injoignable`), h('span', {}, s.erreur + '. Les modifications s\'appliqueront seulement aux autres serveurs.'))),
@@ -452,5 +499,5 @@ $('#connexion').addEventListener('submit', async e => {
 });
 $('#recharger').addEventListener('click', async e => { const b = e.target; b.disabled = true; try { await charger(); avis('Serveurs relus'); } catch (x) { avis(x.message, true); } b.disabled = false; });
 $('#sortir').addEventListener('click', async () => { try { await api('deconnexion', {}); } catch { } montrerConnexion(); });
-if (ONGLETS.some(o => '#' + o[0] === location.hash)) onglet = location.hash.slice(1);
+if (VUES[location.hash.slice(1)]) onglet = location.hash.slice(1);
 charger().catch(e => { if (e.message !== 'Reconnectez-vous') { montrerConnexion(); $('#cx-erreur').textContent = e.message; } });

@@ -1,0 +1,33 @@
+#!/bin/bash
+# Agent installe sur le serveur DHCP (ISC dhcpd), lance en root via sudo par la
+# cle SSH de l'interface. Une seule commande, en lecture seule :
+#   lire -> configuration de dhcpd (secrets masques), puis ses baux
+set -uo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+erreur() { echo "$1" >&2; exit 1; }
+[ "${1:-}" = lire ] || erreur "Commande refusee"
+
+CONF=/etc/dhcp/dhcpd.conf BAUX=/var/lib/dhcp/dhcpd.leases
+# Emplacements reels : ceux du processus dhcpd IPv4 en marche
+for p in $(pgrep -x dhcpd); do
+  mapfile -d '' -t a < "/proc/$p/cmdline" 2>/dev/null || continue
+  [[ " ${a[*]} " != *" -6 "* ]] || continue
+  for ((i = 1; i < ${#a[@]}; i++)); do
+    case "${a[$i]}" in -cf) CONF="${a[$((i + 1))]:-$CONF}" ;; -lf) BAUX="${a[$((i + 1))]:-$BAUX}" ;; esac
+  done
+  break
+done
+[ -f "$CONF" ] || erreur "Configuration de dhcpd introuvable : $CONF"
+
+# Suit les lignes include, sans boucle
+declare -A VUS=()
+montrer() {
+  local f
+  [ -f "$1" ] && [ -z "${VUS[$1]:-}" ] || return 0
+  VUS[$1]=1
+  cat -- "$1"; echo
+  while IFS= read -r f; do montrer "$f"; done < <(sed 's/#.*//' "$1" | grep -oE '(^|[[:space:];{}])include[[:space:]]+"[^"]+"' | sed 's/.*"\(.*\)"/\1/')
+}
+montrer "$CONF" | sed -zE 's/((secret|password)[[:space:]]+)[^;]*;/\1masque;/gI'
+echo "#=baux=#"
+[ ! -f "$BAUX" ] || tail -c 20000000 "$BAUX"

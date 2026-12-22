@@ -10,6 +10,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 
 - **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`, regroupées par domaine. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
 - **Résolution inverse** : retrouver un nom à partir d'une adresse IP.
+- **Appareils** (facultatif) : relier votre serveur DHCP pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses.
 - **Blacklist** : bloquer un domaine à la main, s'abonner à des listes mises à jour chaque nuit, ajouter des exceptions.
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
 - **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
@@ -74,6 +75,29 @@ Pour la copie :
 - La commande est valable 30 minutes et contient une empreinte qui garantit le contenu reçu. Le nouveau serveur doit pouvoir joindre l'interface.
 - Les clés et certificats (`*.key`, `*.pem`) ne sont pas copiés. Si vos réglages en utilisent, installez-les d'abord sur le nouveau serveur, hors de `/etc/unbound` ou au même emplacement.
 - L'agent du serveur copié doit être à jour (2026.12.3 ou plus récent).
+
+## Relier un serveur DHCP
+
+Facultatif, pour **ISC dhcpd** en IPv4. L'interface lit sa configuration et ses baux, **sans pouvoir les modifier** :
+
+1. Dans l'onglet Appareils, cliquez sur « Relier un serveur DHCP » et indiquez son adresse.
+2. Lancez en root, sur le serveur DHCP, la commande affichée.
+
+Vous obtenez :
+
+- la liste des réservations et des baux en cours, avec un bouton pour créer un nom local ;
+- le nom des appareils dans les statistiques ;
+- des alertes : adresse réservée mais aussi donnée dans une plage dynamique, nom local vers une adresse dynamique, serveur DNS annoncé par le DHCP mais non géré ici, ou l'inverse.
+
+La liste des appareils est lue à chaque affichage et n'est pas enregistrée par l'interface. Les secrets de la configuration DHCP sont masqués avant l'envoi. Les appareils en IPv6 n'y figurent pas.
+
+![Appareils](docs/screenshots/appareils.png)
+
+Pour retirer l'agent du serveur DHCP :
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup-dhcp.sh | bash -s -- --uninstall
+```
 
 ## Mise à jour
 

@@ -72,3 +72,5 @@ td.actions button+button,.serre .fin button+button{margin-left:10px}td.actions{p
 .groupe th{color:var(--encre)}.groupe .aide{font-weight:400;margin:0 8px}tbody:has(.groupe)+tbody .groupe th,tbody:has(.groupe)+tbody .groupe td{border-top:1px solid var(--trait)}
 .pli{border:0;background:none;padding:2px 4px;font-weight:600;font-size:15px}.pli::before{content:"";display:inline-block;width:0;height:0;border:5px solid transparent;border-left-color:currentColor;border-right:0;margin-right:9px}.pli[aria-expanded=true]::before{transform:rotate(90deg)}
 @media(max-width:760px){.groupe th{display:block;padding:7px 6px}.noms tr.groupe{padding:0 0 6px;background:#eef4f5}}
+ul{margin:6px 0 0;padding-left:20px}li{margin:4px 0}p.note{display:block;padding:8px 12px}
+.carte>button.principal{margin-top:4px}

@@ -8,6 +8,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q >/dev/null
 apt-get install -y -q unbound curl iproute2 openssh-server sudo procps python3-flask python3-waitress python3-dnspython >/dev/null
+apt-get install -y -q isc-dhcp-server >/dev/null 2>&1 || echo 'isc-dhcp-server indisponible : test DHCP saute'
 unbound -V | head -1
 IP=$(hostname -I | awk '{print $1}')
 cat > /etc/unbound/unbound.conf <<X
@@ -67,7 +68,14 @@ remote-control:
 X
 install -m 755 "$(command -v unbound)" /tmp/faux-dns      # hors du profil AppArmor d'Unbound
 /tmp/faux-dns -c /tmp/entreprise.conf
+if [ -x /usr/sbin/dhcpd ]; then       # exemples valides pour le vrai dhcpd, puis lus par l'agent
+  cp tests/dhcpd.conf /etc/dhcp/dhcpd.conf; cp tests/dhcpd.leases /var/lib/dhcp/dhcpd.leases
+  mkdir -p /tmp/dhcp; cp tests/dhcpd.leases /tmp/dhcp/; cp tests/dhcpd.conf /tmp/dhcp/
+  /usr/sbin/dhcpd -t -cf /etc/dhcp/dhcpd.conf 2>/dev/null
+  bash server/setup-dhcp.sh "$(cat "$DATA/ssh/id_ed25519.pub")" "$IP"
+fi
 python3 tests/integration.py
+if [ -x /usr/sbin/dhcpd ]; then bash server/setup-dhcp.sh --uninstall; fi
 bash server/setup.sh --uninstall
 if id unboundgui 2>/dev/null; then echo 'ERREUR : compte encore present'; exit 1; fi
 unbound-checkconf

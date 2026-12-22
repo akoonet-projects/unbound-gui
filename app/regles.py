@@ -155,7 +155,7 @@ def definir_nom(texte, ancien, nom, a, aaaa, sous_domaines=True, inverse=False):
     if ancien and not avant:
         raise Refus(f'{ancien} n\'existe plus dans le fichier')
     if avant and avant['autres'] and cle(ancien) != cle(nom):
-        raise Refus(f'{ancien} a aussi des données {avant["autres"][0].split()[0]} : renommez-le dans l\'onglet Fichier')
+        raise Refus(f'{ancien} a aussi des données {avant["autres"][0].split()[0]} : renommez-le avec « Éditer le fichier »')
     genre = 'redirect' if sous_domaines else 'transparent'
     if avant and avant['type'] and (avant['type'] == 'redirect') == sous_domaines:
         genre = avant['type']

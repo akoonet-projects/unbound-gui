@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install pytest && pytest -q
-      - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent tests/integration.sh tests/adresses.sh
+      - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent server/setup-dhcp.sh server/unbound-gui-dhcp-agent tests/integration.sh tests/adresses.sh
       - name: Construire et demarrer l'image
         run: |
           docker build -t unbound-gui .

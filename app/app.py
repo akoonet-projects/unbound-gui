@@ -29,15 +29,16 @@ import dns.reversename
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
 
+import dhcp as H
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.3'
+VERSION = '2026.12.4'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
 IP_DOCKER = os.environ.get('IP_DOCKER', '').strip()
-SETUP = 'https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup.sh'
+SETUP = 'https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server'
 PORT_DNS = int(os.environ.get('PORT_DNS') or 53)
 FICHIERS = {'a': 'a-records.conf', 'manuel': 'blacklist/gestion-manuel.conf', 'listes': 'blacklist/gestion-listes.conf',
             'zones': 'gestion/zones.conf', 'reseaux': 'gestion/reseaux.conf'}
@@ -167,19 +168,23 @@ def ssh(nom, commande, entree=b''):
     s = SERVEURS.get(nom)
     if not s:
         raise Injoignable('Serveur retiré')
+    return ssh_vers(s, 'unboundgui', commande, entree)
+
+
+def ssh_vers(s, compte, commande, entree=b''):
     try:
         p = subprocess.run(
             ['ssh', '-i', str(CLE), '-p', str(s['port']), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
              '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3',
              '-o', 'StrictHostKeyChecking=accept-new', '-o', f'UserKnownHostsFile={DATA}/ssh/known_hosts',
-             '-o', 'LogLevel=ERROR', f"unboundgui@{s['hote']}", commande],
+             '-o', 'LogLevel=ERROR', f"{compte}@{s['hote']}", commande],
             input=entree, capture_output=True, timeout=120)
     except subprocess.TimeoutExpired:
         raise Injoignable('Pas de réponse en 2 minutes') from None
     err = p.stderr.decode(errors='replace').strip()
     if p.returncode == 255:
         if 'Permission denied' in err:
-            err = 'Clé SSH refusée : lancez sur ce serveur la commande de l\'onglet Serveurs'
+            err = 'Clé SSH refusée : lancez sur ce serveur la commande de l\'onglet ' + ('Serveurs' if compte == 'unboundgui' else 'Appareils')
         elif 'HOST KEY' in err or 'Host key verification' in err:
             err = 'La clé SSH du serveur a changé. Si c\'est normal (réinstallation), retirez ce serveur puis ajoutez-le à nouveau'
         raise Injoignable(err.splitlines()[-1] if err else 'Connexion SSH impossible')
@@ -819,10 +824,10 @@ def modele_telecharger(jeton):
     return Response(contenu, mimetype='application/gzip')
 
 
-def commande():
-    """Commande a coller, en root, sur chaque serveur Unbound."""
+def commande(script='setup.sh'):
+    """Commande a coller, en root, sur chaque serveur Unbound (ou sur le serveur DHCP)."""
     cle = CLE.with_suffix('.pub').read_text().strip()
-    return f'curl -fsSL {SETUP} | bash -s -- "{cle}" {IP_DOCKER}'.strip()
+    return f'curl -fsSL {SETUP}/{script} | bash -s -- "{cle}" {IP_DOCKER}'.strip()
 
 
 # ---------- statistiques ----------
@@ -1084,6 +1089,47 @@ def serveur_supprimer():
         with contextlib.closing(base()) as b, b:
             b.execute('DELETE FROM mesures WHERE serveur = ?', (nom,))
             b.execute('DELETE FROM curseurs WHERE serveur = ?', (nom,))
+    return jsonify(ok=True)
+
+
+# ---------- serveur DHCP (lecture seule) ----------
+
+@app.get('/api/dhcp')
+def dhcp():
+    """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
+    s = lire_json('dhcp.json', None)
+    r = {'serveur': s, 'commande': commande('setup-dhcp.sh'), 'erreur': '', 'appareils': [], 'alertes': []}
+    if not s:
+        return jsonify(r)
+    try:
+        conf, sep, baux = ssh_vers(s, 'unboundgui-dhcp', 'lire').decode('utf-8', 'replace').partition('\n#=baux=#\n')
+        if not sep:
+            raise ValueError('réponse incomplète')
+        c = H.lire_config(conf)
+        baux = H.lire_baux(baux)
+        r['appareils'] = H.appareils(c, baux)
+        ok = [x['f'] for x in lire_tous().values() if x['ok']]
+        noms = {n['nom']: n['a'] for n in R.analyser(ok[0]['a'])['noms']} if ok else {}
+        r['alertes'] = H.alertes(c, noms, {n: v['hote'] for n, v in SERVEURS.items()}, baux)
+    except (Injoignable, Rejet) as e:
+        r['erreur'] = str(e)
+    except (ValueError, RecursionError, IndexError) as e:
+        r['erreur'] = f'Configuration DHCP illisible : {e}'
+    return jsonify(r)
+
+
+@app.post('/api/dhcp')
+def dhcp_regler():
+    c = corps()
+    with VERROU:
+        ancien = lire_json('dhcp.json', None)
+        if c.get('supprimer'):
+            neuf = None
+        else:
+            neuf = serveur_valide('dhcp', c.get('adresse'), c.get('port'))[1]
+        if ancien and ancien != neuf and ancien not in SERVEURS.values():
+            oublier_cle(ancien)
+        ecrire_json('dhcp.json', neuf)
     return jsonify(ok=True)
 
 

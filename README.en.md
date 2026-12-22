@@ -10,6 +10,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 
 - **Local names**: search, add, edit and delete entries in `a-records.conf`, grouped by domain. Your comments are kept and likely typos are flagged.
 - **Reverse lookups**: find a name from an IP address.
+- **Devices** (optional): connect your DHCP server to see the devices on the network, name them in the statistics and spot address conflicts.
 - **Blacklist**: block a domain by hand, subscribe to lists updated every night, add exceptions.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
@@ -74,6 +75,29 @@ About the copy:
 - The command is valid for 30 minutes and contains a hash that guarantees what is received. The new server must be able to reach the interface.
 - Keys and certificates (`*.key`, `*.pem`) are not copied. If your settings use them, install them on the new server first, outside `/etc/unbound` or in the same place.
 - The agent of the copied server must be up to date (2026.12.3 or later).
+
+## Connecting a DHCP server
+
+Optional, for **ISC dhcpd** over IPv4. The interface reads its configuration and leases, **and cannot change them**:
+
+1. In the Appareils tab, click « Relier un serveur DHCP » and enter its address.
+2. Run the command shown, as root, on the DHCP server.
+
+You get:
+
+- the list of reservations and current leases, with a button to create a local name;
+- device names in the statistics;
+- warnings: a reserved address that is also inside a dynamic range, a local name pointing to a dynamic address, a DNS server announced by DHCP but not managed here, or the reverse.
+
+The device list is read each time it is shown and is not stored by the interface. Secrets in the DHCP configuration are masked before being sent. IPv6 devices are not listed.
+
+![Devices](docs/screenshots/appareils.png)
+
+To remove the agent from the DHCP server:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup-dhcp.sh | bash -s -- --uninstall
+```
 
 ## Updating
 
