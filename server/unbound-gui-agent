@@ -26,6 +26,7 @@ TAILLE_MAX=67108864
 
 erreur() { echo "$1" >&2; exit "${2:-1}"; }
 empreinte() { ( cd "$BASE" && cat "${FICHIERS[@]}" ) | sha256sum | cut -d' ' -f1; }
+verrouiller() { exec 9>/run/unbound-gui.lock; flock -w 20 9 || erreur "Une autre modification est en cours"; }
 # Une redirection modifiee demande un cache neuf : des reponses de l'ancien
 # chemin y restent sinon.
 recharger() {
@@ -38,16 +39,17 @@ vivant() { for _ in 1 2 3 4 5 6 7 8 9 10; do unbound-control status >/dev/null 2
 # forward-zone, etc.), pour que l'interface ne puisse rien changer d'autre.
 controler() {
   local mauvais nom='"[A-Za-z0-9_][A-Za-z0-9._-]*"'
-  mauvais=$(grep -nvE '^[[:space:]]*(#.*)?$|^[[:space:]]*server:[[:space:]]*(#.*)?$|^[[:space:]]*local-zone:[[:space:]]*("[^"]+"|[A-Za-z0-9._-]+)[[:space:]]+[a-z_]+[[:space:]]*(#.*)?$|^[[:space:]]*local-data(-ptr)?:[[:space:]]*("[^"]*"|'"'[^']*'"')[[:space:]]*(#.*)?$' "$1/a-records.conf" | head -3)
+  # Entre guillemets, Unbound lit \" comme un caractere ordinaire : la chaine ne finit pas la
+  mauvais=$(grep -anvE '^[[:space:]]*(#.*)?$|^[[:space:]]*server:[[:space:]]*(#.*)?$|^[[:space:]]*local-zone:[[:space:]]*("[^"\]+"|[A-Za-z0-9._-]+)[[:space:]]+[a-z_]+[[:space:]]*(#.*)?$|^[[:space:]]*local-data(-ptr)?:[[:space:]]*("([^"\]|\\.)*"|'"'([^'\\]|\\\\.)*'"')[[:space:]]*(#.*)?$' "$1/a-records.conf" | head -3)
   [ -z "$mauvais" ] || erreur "Ligne non autorisee dans a-records.conf : $mauvais" 3
   local f
   for f in blacklist/gestion-manuel.conf blacklist/gestion-listes.conf; do
-    mauvais=$(grep -nvE '^(#.*)?$|^server:$|^local-zone: "[A-Za-z0-9._-]+" always_(nxdomain|transparent)$' "$1/$f" | head -3)
+    mauvais=$(grep -anvE '^(#.*)?$|^server:$|^local-zone: "[A-Za-z0-9._-]+" always_(nxdomain|transparent)$' "$1/$f" | head -3)
     [ -z "$mauvais" ] || erreur "Ligne non autorisee dans $f : $mauvais" 3
   done
-  mauvais=$(grep -nvE "^(#.*)?$|^server:$|^forward-zone:$|^  (domain-insecure|private-domain|name): $nom$|^  local-zone: \"[0-9a-f.]+\\.(in-addr|ip6)\\.arpa\" transparent$|^  forward-addr: [0-9A-Fa-f.:]+(@[0-9]+)?$|^  forward-first: (yes|no)$" "$1/gestion/zones.conf" | head -3)
+  mauvais=$(grep -anvE "^(#.*)?$|^server:$|^forward-zone:$|^  (domain-insecure|private-domain|name): $nom$|^  local-zone: \"[0-9a-f.]+\\.(in-addr|ip6)\\.arpa\" transparent$|^  forward-addr: [0-9A-Fa-f.:]+(@[0-9]+)?$|^  forward-first: (yes|no)$" "$1/gestion/zones.conf" | head -3)
   [ -z "$mauvais" ] || erreur "Ligne non autorisee dans zones.conf : $mauvais" 3
-  mauvais=$(grep -nvE '^(#.*)?$|^server:$|^  access-control: [0-9A-Fa-f.:]+(/[0-9]+)? [a-z_]+(  #.*)?$' "$1/gestion/reseaux.conf" | head -3)
+  mauvais=$(grep -anvE '^(#.*)?$|^server:$|^  access-control: [0-9A-Fa-f.:]+(/[0-9]+)? [a-z_]+(  #.*)?$' "$1/gestion/reseaux.conf" | head -3)
   [ -z "$mauvais" ] || erreur "Ligne non autorisee dans reseaux.conf : $mauvais" 3
 }
 
@@ -104,6 +106,7 @@ racine() {
   [ "$ETAT_RACINE" = ok ] || { echo "$ETAT_RACINE"; return 0; }
   TMP=$(mktemp -d) || erreur "Dossier temporaire impossible"
   trap 'rm -rf "$TMP"' EXIT
+  verrouiller
   head -c 20001 > "$TMP/neuf"
   [ "$(stat -c %s "$TMP/neuf")" -le 20000 ] || erreur "Fichier trop long"
   utiles=$(grep -vE '^(;[[:print:]]*)?$' "$TMP/neuf")
@@ -202,7 +205,7 @@ journal() {
 
 appliquer() {
   [[ "$1" =~ ^[0-9a-f]{64}$ ]] || erreur "Empreinte invalide"
-  exec 9>/run/unbound-gui.lock; flock -w 20 9 || erreur "Une autre modification est en cours"
+  verrouiller
   TMP=$(mktemp -d) || erreur "Dossier temporaire impossible"
   trap 'rm -rf "$TMP"' EXIT
   mkdir "$TMP/neuf"
@@ -210,7 +213,7 @@ appliquer() {
   # Compresse ou non ; 200 Mo au plus par fichier une fois decompresse
   ( ulimit -f 204800; tar -C "$TMP/neuf" --no-same-owner --no-same-permissions -xf "$TMP/recu.tar" "${FICHIERS[@]}" ) 2>/dev/null || erreur "Envoi incomplet ou illisible"
   local f
-  for f in "${FICHIERS[@]}"; do [ -f "$TMP/neuf/$f" ] && [ ! -L "$TMP/neuf/$f" ] || erreur "Fichier manquant : $f"; done
+  for f in "${FICHIERS[@]}"; do [ -f "$TMP/neuf/$f" ] && [ ! -L "$TMP/neuf/$f" ] && [ "$(stat -c %h "$TMP/neuf/$f")" = 1 ] || erreur "Fichier manquant : $f"; done
   [ ! -L "$TMP/neuf/blacklist" ] && [ ! -L "$TMP/neuf/gestion" ] || erreur "Envoi refuse"
   controler "$TMP/neuf"
   [ "$(empreinte)" = "$1" ] || erreur "Les fichiers du serveur ont change depuis leur lecture" 4

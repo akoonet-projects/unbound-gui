@@ -6,6 +6,24 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 
 ![Local names](docs/screenshots/noms-locaux.png)
 
+## Contents
+
+- [Features](#features)
+- [Installation](#installation)
+- [Adding a server](#adding-a-server)
+- [Connecting a DHCP server](#connecting-a-dhcp-server)
+- [Updating](#updating)
+- [Settings](#settings)
+- [Requested sites and privacy](#requested-sites-and-privacy)
+- [Root servers](#root-servers)
+- [Prometheus, Grafana and Zabbix](#prometheus-grafana-and-zabbix)
+- [Password](#password)
+- [Screenshots](#screenshots)
+- [What is installed on the Unbound servers](#what-is-installed-on-the-unbound-servers)
+- [Security](#security)
+- [Troubleshooting](#troubleshooting)
+- [Uninstalling](#uninstalling)
+
 ## Features
 
 - **Local names**: search, add, edit and delete entries in `a-records.conf`, grouped by domain. Your comments are kept and likely typos are flagged.
@@ -49,12 +67,14 @@ cp -a /etc/unbound /root/unbound.backup
 Then paste the command printed by `install.sh`, also shown in the Serveurs tab. It looks like this:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup.sh | bash -s -- "ssh-ed25519 AAAA... unbound-gui" 192.168.1.10
+d=$(mktemp -d) && curl -fsSo $d/l.tar http://192.168.1.10:8053/liaison.tar && echo "CHECKSUM  $d/l.tar" | sha256sum -c --quiet && tar -xf $d/l.tar -C $d && bash $d/setup.sh "ssh-ed25519 AAAA... unbound-gui" 192.168.1.10
 ```
+
+It fetches the scripts from your interface, in the version you installed, and verifies their checksum before running them.
 
 Forwards and networks already in `unbound.conf` are taken over by the interface. The script checks that Unbound applies exactly the same rules before and after; otherwise it puts everything back. Special cases, such as an encrypted (TLS) forward, stay in `unbound.conf`.
 
-If that server cannot reach GitHub, copy the `server/` folder to it and run `bash server/setup.sh` with the same two arguments.
+If that server cannot reach the interface on port 8053, copy the `server/` folder to it and run `bash server/setup.sh` with the same two arguments.
 
 **3. Open the interface**: `http://DOCKER_SERVER_IP:8053`
 
@@ -96,7 +116,9 @@ The device list is read each time it is shown and is not stored by the interface
 To remove the agent from the DHCP server:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup-dhcp.sh | bash -s -- --uninstall
+rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent
+userdel unboundgui-dhcp
+rm -rf /var/lib/unbound-gui-dhcp
 ```
 
 ## Updating
@@ -206,8 +228,11 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 
 ## Security
 
-- **Do not expose the interface to the Internet**: whoever gets in controls your DNS. For HTTPS, put it behind a proxy.
-- The SSH key allows only three actions: read Unbound's configuration (without keys), read the status, statistics and Unbound's log, and apply a checked change.
+- **Do not expose the interface to the Internet**: whoever gets in controls your DNS. Without HTTPS, the password travels in clear text on your network: put the interface behind an HTTPS proxy, then set `HTTPS=oui`.
+- The SSH key only allows reading Unbound's configuration (without keys), status, statistics and log, updating `root.hints`, and applying a checked change. The agent repeats the check itself: it only accepts the expected directives.
+- After 8 rejected passwords from one address, you have to wait 5 minutes. A session lasts 7 days at most, and 12 hours without activity; « Se déconnecter » (log out) really closes it, even if its cookie was copied.
+- Python packages are pinned with their hashes (`requirements.txt`), and each version is checked against known vulnerabilities. `./install.sh` also pulls the latest Python image: run it again from time to time, even without a new version.
+- A server's key is remembered on first connection; if it changes later, the interface refuses to connect.
 - The `donnees` volume holds the private SSH key, and `.env` may hold `JETON_METRIQUES`: do not share them. Whoever administers Docker on that server also controls the interface.
 
 ## Troubleshooting
@@ -228,7 +253,9 @@ For other errors: `docker compose logs`.
 On each Unbound server, as root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup.sh | bash -s -- --uninstall
+rm -f /etc/sudoers.d/unbound-gui /usr/local/sbin/unbound-gui-agent
+userdel unboundgui
+rm -rf /var/lib/unbound-gui
 ```
 
 Your names, blocks, forwards and networks stay active. On the Docker server: `docker compose down -v` (also deletes the history and the key).

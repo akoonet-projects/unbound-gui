@@ -522,6 +522,6 @@ $('#connexion').addEventListener('submit', async e => {
   try { await api('connexion', { mot_de_passe: $('#mdp').value }); $('#mdp').value = ''; await charger(); } catch (x) { $('#cx-erreur').textContent = x.message; }
 });
 $('#recharger').addEventListener('click', async e => { const b = e.target; b.disabled = true; try { await charger(); avis('Serveurs relus'); } catch (x) { avis(x.message, true); } b.disabled = false; });
-$('#sortir').addEventListener('click', async () => { try { await api('deconnexion', {}); } catch { } montrerConnexion(); });
+$('#sortir').addEventListener('click', async () => { try { await api('deconnexion', {}); } catch { } location.reload(); });
 if (VUES[location.hash.slice(1)]) onglet = location.hash.slice(1);
 charger().catch(e => { if (e.message !== 'Reconnectez-vous') { montrerConnexion(); $('#cx-erreur').textContent = e.message; } });

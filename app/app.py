@@ -2,11 +2,13 @@
 import contextlib
 import datetime
 import difflib
+import functools
 import getpass
 import hashlib
 import hmac
 import io
 import json
+import math
 import os
 import re
 import secrets
@@ -15,9 +17,11 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.request
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -26,7 +30,7 @@ import dns.message
 import dns.query
 import dns.rcode
 import dns.reversename
-from flask import Flask, Response, jsonify, request, send_from_directory, session
+from flask import Flask, Response, has_request_context, jsonify, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
 
 import dhcp as H
@@ -35,12 +39,13 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.4'
+VERSION = '2026.12.5'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
 IP_DOCKER = os.environ.get('IP_DOCKER', '').strip()
-SETUP = 'https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server'
+PORT_WEB = os.environ.get('PORT_WEB') or '8053'
+AGENTS = Path(__file__).resolve().parent.parent / 'server'
 PORT_DNS = int(os.environ.get('PORT_DNS') or 53)
 FICHIERS = {'a': 'a-records.conf', 'manuel': 'blacklist/gestion-manuel.conf', 'listes': 'blacklist/gestion-listes.conf',
             'zones': 'gestion/zones.conf', 'reseaux': 'gestion/reseaux.conf'}
@@ -51,6 +56,8 @@ JETON_METRIQUES = os.environ.get('JETON_METRIQUES', '').strip()
 CLE = DATA / 'ssh' / 'id_ed25519'
 VERROU = threading.RLock()
 POOL = ThreadPoolExecutor(16)
+POOL_LENT = ThreadPoolExecutor(8)         # telechargements et pays : ne doivent jamais retarder le reste
+TAILLE_MAX = 200_000_000                  # d'un fichier recu d'un serveur, une fois decompresse
 
 
 def serveur_valide(nom, hote, port=''):
@@ -92,9 +99,16 @@ def lire_json(nom, defaut):
 def ecrire(nom, contenu):
     f = DATA / nom
     f.parent.mkdir(parents=True, exist_ok=True)
-    t = f.with_name(f.name + '.tmp')
-    t.write_text(contenu)
-    t.replace(f)
+    d, t = tempfile.mkstemp(dir=f.parent, prefix='.tmp-')      # lisible par nous seuls
+    try:
+        with os.fdopen(d, 'w') as s:
+            s.write(contenu)
+            s.flush()
+            os.fsync(s.fileno())
+        os.replace(t, f)
+    except BaseException:
+        Path(t).unlink(missing_ok=True)
+        raise
 
 
 def ecrire_json(nom, x):
@@ -114,8 +128,11 @@ def bon_mdp(mdp):
     e = empreinte_mdp()
     if not e:
         return False
-    methode, sel, _ = e.split('$')
-    return hmac.compare_digest(scrypt(mdp[:200], sel, *map(int, methode.split(':')[1:])), e)
+    try:
+        methode, sel, _ = e.split('$')
+        return hmac.compare_digest(scrypt(mdp[:200], sel, *map(int, methode.split(':')[1:])), e)
+    except ValueError:                    # empreinte abimee, ou texte impossible a encoder
+        return False
 
 
 def empreinte_mdp():
@@ -131,7 +148,6 @@ def definir_mdp(mdp):
     if len(mdp) > 200:
         raise Refus('Mot de passe trop long : 200 caractères au plus')
     ecrire('motdepasse', scrypt(mdp, secrets.token_urlsafe(16)))
-    (DATA / 'motdepasse').chmod(0o600)
 
 
 def marque_mdp():
@@ -176,7 +192,7 @@ def ssh(nom, commande, entree=b''):
 def ssh_vers(s, compte, commande, entree=b''):
     try:
         p = subprocess.run(
-            ['ssh', '-i', str(CLE), '-p', str(s['port']), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+            ['ssh', '-F', 'none', '-T', '-o', 'ClearAllForwardings=yes', '-i', str(CLE), '-p', str(s['port']), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
              '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3',
              '-o', 'StrictHostKeyChecking=accept-new', '-o', f'UserKnownHostsFile={DATA}/ssh/known_hosts',
              '-o', 'LogLevel=ERROR', f"{compte}@{s['hote']}", commande],
@@ -199,6 +215,8 @@ def lire(nom):
     with tarfile.open(fileobj=io.BytesIO(ssh(nom, 'lire'))) as t:
         if len(set(t.getnames()) & set(FICHIERS.values())) < len(FICHIERS):
             raise Injoignable('Agent à mettre à jour : relancez sur ce serveur la commande de l\'onglet Serveurs')
+        if any(not (m := t.getmember(f)).isreg() or m.size > TAILLE_MAX for f in FICHIERS.values()):
+            raise Injoignable('Réponse anormale de ce serveur')
         brut = {k: t.extractfile(f).read() for k, f in FICHIERS.items()}
     return {**{k: v.decode('utf-8', 'surrogateescape') for k, v in brut.items()},
             'sha': hashlib.sha256(b''.join(brut.values())).hexdigest()}
@@ -219,7 +237,7 @@ def lire_tous():
     def un(nom):
         try:
             return {'ok': True, 'f': lire(nom)}
-        except (Injoignable, Rejet, KeyError, OSError, EOFError, tarfile.TarError) as e:
+        except (Injoignable, Rejet, KeyError, ValueError, OSError, EOFError, zlib.error, tarfile.TarError) as e:
             return {'ok': False, 'erreur': str(e)}
     noms = list(SERVEURS)
     return dict(zip(noms, POOL.map(un, noms)))
@@ -240,6 +258,15 @@ def bases():
     return tous, next(iter(ok.values()))
 
 
+def lire_version(f):
+    """None si le fichier est illisible : un seul fichier abime ne doit pas tout bloquer."""
+    try:
+        x = json.loads(f.read_text())
+        return x if {'date', 'action', 'resultat'} <= set(x) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def historiser(action, f, resultat):
     d = datetime.datetime.now()
     ecrire_json(f"historique/{d:%Y%m%d-%H%M%S-%f}.json",
@@ -256,7 +283,7 @@ def pousser(tous, neuf, action, cibles=None, avant=None):
     """Applique 'neuf' a chaque serveur joignable. S'arrete au premier refus."""
     if avant:
         liste = sorted((DATA / 'historique').glob('*.json'))
-        dernier = json.loads(liste[-1].read_text()) if liste else None
+        dernier = lire_version(liste[-1]) if liste else None
         if not dernier or any(dernier.get(k) != avant[k] for k in SUIVIS):
             historiser('Modifié hors de l\'interface' if dernier else 'État initial', avant, [])
     if not autorise(neuf) and any(x['ok'] and autorise(x['f']) for x in tous.values()):
@@ -313,17 +340,34 @@ def generer_listes(f, regenerer=False):
     return R.ecrire_blocs(R.compacter(d, set(exceptions) | locaux, bloques))
 
 
+class Redirection(urllib.request.HTTPRedirectHandler):
+    """Une adresse https ne doit pas renvoyer vers une adresse http, modifiable en chemin."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.full_url.lower().startswith('https:') and not newurl.lower().startswith('https:'):
+            raise Refus('Ce site renvoie vers une adresse non sécurisée')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def ouvreur():
+    """http et https seulement : ni file:, ni ftp:, ni data:, meme apres une redirection."""
+    o = urllib.request.OpenerDirector()
+    for g in (urllib.request.ProxyHandler, urllib.request.HTTPHandler, urllib.request.HTTPSHandler, Redirection,
+              urllib.request.HTTPDefaultErrorHandler, urllib.request.HTTPErrorProcessor, urllib.request.UnknownHandler):
+        o.add_handler(g())
+    return o
+
+
 def recuperer(url):
     req = urllib.request.Request(url, headers={'User-Agent': 'unbound-gui'})
-    brut, limite = b'', time.monotonic() + 120
-    with urllib.request.urlopen(req, timeout=30) as r:
+    brut, limite = bytearray(), time.monotonic() + 120
+    with ouvreur().open(req, timeout=30) as r:
         while morceau := r.read(1 << 20):
             brut += morceau
             if len(brut) > 50_000_000:
                 raise Refus('Fichier de plus de 50 Mo')
             if time.monotonic() > limite:
                 raise Refus('Téléchargement trop long')
-    return brut
+    return bytes(brut)
 
 
 def telecharger(s):
@@ -344,7 +388,7 @@ def actualiser():
             return s['id'], {'nombre': telecharger(s), 'erreur': '', 'date': datetime.datetime.now().isoformat(timespec='seconds')}
         except Exception as e:
             return s['id'], {'erreur': str(e)[:200]}
-    maj = dict(POOL.map(un, [s for s in sources() if s['active']]))
+    maj = dict(POOL_LENT.map(un, [s for s in sources() if s['active']]))
     with VERROU:
         src = [{**s, **maj.get(s['id'], {})} for s in sources()]
         ecrire_json('sources.json', src)
@@ -424,14 +468,42 @@ app = Flask(__name__, static_folder=None)
 app.config.update(MAX_CONTENT_LENGTH=2_000_000, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
                   SESSION_COOKIE_NAME='unbound_gui', SESSION_COOKIE_SECURE=os.environ.get('HTTPS', '').lower() == 'oui',
                   PERMANENT_SESSION_LIFETIME=datetime.timedelta(hours=12))
-ECHECS = []
+ECHECS = []                               # (heure, adresse) des mots de passe refuses
+VERROU_MDP = threading.Lock()
+SESSION_MAX = 7 * 86400                   # au-dela, il faut se reconnecter, meme sans interruption
+
+
+def fermees():
+    """Sessions fermees par « Se deconnecter » : une copie du cookie ne vaut plus rien."""
+    t = time.time()
+    return {k: fin for k, fin in lire_json('sessions-fermees.json', {}).items() if fin > t}
+
+
+def session_ouverte():
+    return bool(session.get('ok') and session.get('jeton') and hmac.compare_digest(str(session.get('marque')), marque_mdp())
+                and time.time() - session.get('debut', 0) < SESSION_MAX and hashlib.sha256(session['jeton'].encode()).hexdigest() not in fermees())
+
+
+def essai_mdp(mdp):
+    """-> None si le mot de passe est bon, sinon la reponse a renvoyer. Un essai a la fois : sans
+    ce verrou, des essais simultanes passeraient tous avant d'etre comptes."""
+    with VERROU_MDP:
+        t, qui = time.time(), request.remote_addr
+        ECHECS[:] = [x for x in ECHECS if t - x[0] < 300]
+        if len(ECHECS) >= 40 or sum(x[1] == qui for x in ECHECS) >= 8:
+            return jsonify(erreur='Trop d\'essais, réessayez dans 5 minutes'), 429
+        if bon_mdp(mdp):
+            return None
+        ECHECS.append((t, qui))
+        return jsonify(erreur='Mot de passe incorrect'), 403
 
 
 @app.before_request
 def controle():
     if not request.path.startswith('/api/') or request.path == '/api/connexion':
         return
-    if not session.get('ok') or not hmac.compare_digest(str(session.get('marque')), marque_mdp()):
+    if not session_ouverte():
+        session.clear()                   # sinon la reponse prolongerait le cookie refuse
         return jsonify(erreur='Connexion nécessaire'), 401
     if request.method != 'GET' and not hmac.compare_digest(request.headers.get('X-Jeton', '').encode(), session['jeton'].encode()):
         return jsonify(erreur='Session expirée, rechargez la page'), 403
@@ -442,6 +514,8 @@ def entetes(r):
     r.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     r.headers['X-Content-Type-Options'] = 'nosniff'
     r.headers['Referrer-Policy'] = 'no-referrer'
+    r.headers['Cross-Origin-Opener-Policy'] = r.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
+    r.headers['Permissions-Policy'] = 'camera=(), geolocation=(), microphone=()'
     r.headers['Cache-Control'] = 'no-store' if request.path.startswith('/api/') else 'no-cache'
     return r
 
@@ -470,22 +544,22 @@ def corps():
     x = request.get_json()
     if not isinstance(x, dict):
         raise Refus('Demande invalide')
+    try:
+        json.dumps(x, ensure_ascii=False).encode()
+    except (UnicodeError, RecursionError):
+        raise Refus('Demande invalide') from None
     return x
 
 
 @app.post('/api/connexion')
 def connexion():
-    t = time.time()
-    ECHECS[:] = [x for x in ECHECS if t - x < 300]
-    if len(ECHECS) >= 8:
-        return jsonify(erreur='Trop d\'essais, réessayez dans 5 minutes'), 429
     if not empreinte_mdp():
         return jsonify(erreur='Aucun mot de passe défini. Sur le serveur Docker : docker compose exec unbound-gui python app.py motdepasse'), 403
-    if not bon_mdp(str(corps().get('mot_de_passe', ''))):
-        ECHECS.append(t)
-        return jsonify(erreur='Mot de passe incorrect'), 403
+    if non := essai_mdp(str(corps().get('mot_de_passe', ''))):
+        return non
     session.clear()
     session.permanent = True
+    session['debut'] = int(time.time())
     session['ok'], session['jeton'], session['marque'] = True, secrets.token_hex(16), marque_mdp()
     return jsonify(jeton=session['jeton'])
 
@@ -493,13 +567,8 @@ def connexion():
 @app.post('/api/motdepasse')
 def changer_mdp():
     c = corps()
-    t = time.time()
-    ECHECS[:] = [x for x in ECHECS if t - x < 300]
-    if len(ECHECS) >= 8:
-        return jsonify(erreur='Trop d\'essais, réessayez dans 5 minutes'), 429
-    if not bon_mdp(str(c.get('actuel', ''))):
-        ECHECS.append(t)
-        raise Refus('Mot de passe actuel incorrect')
+    if non := essai_mdp(str(c.get('actuel', ''))):
+        return non
     definir_mdp(str(c.get('nouveau', '')))
     session['marque'] = marque_mdp()      # cette session reste ouverte, les autres se ferment
     return jsonify(ok=True)
@@ -507,6 +576,8 @@ def changer_mdp():
 
 @app.post('/api/deconnexion')
 def deconnexion():
+    with VERROU_MDP:
+        ecrire_json('sessions-fermees.json', {**fermees(), hashlib.sha256(session['jeton'].encode()).hexdigest(): int(time.time()) + SESSION_MAX})
     session.clear()
     return jsonify(ok=True)
 
@@ -547,9 +618,13 @@ def tout():
 def etat():
     def un(nom):
         try:
-            l = ssh(nom, 'etat').decode(errors='replace').splitlines()
+            return lire_etat(nom, ssh(nom, 'etat').decode(errors='replace').splitlines())
         except (Injoignable, Rejet) as e:
             return {'nom': nom, 'erreur': str(e)}
+        except (ValueError, OverflowError):   # un serveur qui repond mal ne masque pas les autres
+            return {'nom': nom, 'erreur': 'Réponse illisible de l\'agent'}
+
+    def lire_etat(nom, l):
         v = dict(x.split('=', 1) for x in l if '=' in x and not x.startswith(('Version', 'acl=', 'forward=')))
         acl = {(R.reseau_valide(m[0]), m[1]) for x in l if x.startswith('acl=') and len(m := x[4:].split()) == 2}
         red = [x[8:].split() for x in l if x.startswith('forward=')]
@@ -811,15 +886,17 @@ def tester():
 def historique():
     r = []
     for f in sorted((DATA / 'historique').glob('*.json'), reverse=True)[:100]:
-        x = json.loads(f.read_text())
-        r.append({'id': f.stem, 'date': x['date'], 'action': x['action'], 'resultat': x['resultat']})
+        x = lire_version(f)
+        if x:
+            r.append({'id': f.stem, 'date': x['date'], 'action': x['action'], 'resultat': x['resultat']})
     return jsonify(r)
 
 
 def version(i):
-    if not re.fullmatch(r'\d{8}-\d{6}-\d{6}', str(i)) or not (DATA / 'historique' / f'{i}.json').exists():
+    v = lire_version(DATA / 'historique' / f'{i}.json') if re.fullmatch(r'\d{8}-\d{6}-\d{6}', str(i)) else None
+    if not v:
         raise Refus('Version introuvable')
-    return json.loads((DATA / 'historique' / f'{i}.json').read_text())
+    return v
 
 
 @app.get('/api/historique/<i>')
@@ -861,10 +938,8 @@ def modele():
         MODELES.pop(k, None)
     jeton = secrets.token_urlsafe(24)
     MODELES[jeton] = (t + 1800, contenu)
-    hote = f'[{IP_DOCKER}]' if ':' in IP_DOCKER else IP_DOCKER
-    adresse = f"{hote}:{os.environ.get('PORT_WEB') or 8053}" if hote else request.host
     cible = cible['hote'] if R.est_ip(cible['hote']) else '-'
-    return jsonify(commande=f'{commande() if IP_DOCKER else commande() + " " + chr(34) * 2} http://{adresse}/modele/{jeton} {hashlib.sha256(contenu).hexdigest()} {cible}')
+    return jsonify(commande=f'{commande() if IP_DOCKER else commande() + " " + chr(34) * 2} http://{adresse_web()}/modele/{jeton} {hashlib.sha256(contenu).hexdigest()} {cible}')
 
 
 @app.get('/modele/<jeton>')
@@ -876,10 +951,40 @@ def modele_telecharger(jeton):
     return Response(contenu, mimetype='application/gzip')
 
 
+@functools.cache
+def liaison():
+    """Archive des scripts a lancer sur les serveurs : ceux de cette version, et toujours la meme
+    au bit pres, pour que l'empreinte de la commande affichee reste valable."""
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode='w', format=tarfile.USTAR_FORMAT) as t:
+        for nom in ('importer.awk', 'setup-dhcp.sh', 'setup.sh', 'unbound-gui-agent', 'unbound-gui-dhcp-agent'):
+            c = (AGENTS / nom).read_bytes()
+            i = tarfile.TarInfo(nom)
+            i.size = len(c)
+            t.addfile(i, io.BytesIO(c))
+    return b.getvalue()
+
+
+@app.get('/liaison.tar')
+def liaison_telecharger():
+    """Sans session : scripts publics, lus par la commande affichee, qui en verifie l'empreinte."""
+    return Response(liaison(), mimetype='application/x-tar')
+
+
+def adresse_web():
+    """Adresse de l'interface, vue des serveurs. Elle finit dans une commande : rien d'autre qu'un hote et un port."""
+    if IP_DOCKER:
+        return f"{f'[{IP_DOCKER}]' if ':' in IP_DOCKER else IP_DOCKER}:{PORT_WEB}"
+    if has_request_context() and re.fullmatch(r'[A-Za-z0-9.-]+(:\d+)?|\[[0-9A-Fa-f:.]+\](:\d+)?', request.host):
+        return request.host
+    return f'ADRESSE_DU_SERVEUR_DOCKER:{PORT_WEB}'
+
+
 def commande(script='setup.sh'):
     """Commande a coller, en root, sur chaque serveur Unbound (ou sur le serveur DHCP)."""
     cle = CLE.with_suffix('.pub').read_text().strip()
-    return f'curl -fsSL {SETUP}/{script} | bash -s -- "{cle}" {IP_DOCKER}'.strip()
+    return (f'd=$(mktemp -d) && curl -fsSo $d/l.tar http://{adresse_web()}/liaison.tar && echo "{hashlib.sha256(liaison()).hexdigest()}  $d/l.tar" | sha256sum -c --quiet '
+            f'&& tar -xf $d/l.tar -C $d && bash $d/{script} "{cle}" {IP_DOCKER}').strip()
 
 
 # ---------- statistiques ----------
@@ -914,7 +1019,7 @@ def mesurer():
     def un(nom):
         try:
             l = ssh(nom, 'stats').decode(errors='replace').splitlines()
-            return {k: float(x) for k, _, x in (i.partition('=') for i in l)}
+            return {k: float(x) for k, _, x in (i.partition('=') for i in l) if re.fullmatch(r'[\w.-]+', k) and math.isfinite(float(x))}
         except (Injoignable, Rejet, ValueError):
             return {}
     ts, lignes, noms = int(time.time()), [], list(SERVEURS)
@@ -966,7 +1071,7 @@ def relever_sites():
                 lignes = [x.split('\t') for x in l[2:]]
                 b.executemany('INSERT INTO sites VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET n = n + excluded.n, bloques = bloques + excluded.bloques',
                               [(heure, s[:253], a if r['mode'] == 'appareils' and R.est_ip(a) else '', int(n), int(q))
-                               for n, q, s, a in (x for x in lignes if len(x) == 4)])
+                               for n, q, s, a in (x for x in lignes if len(x) == 4 and re.fullmatch(r'\d{1,15}\t\d{1,15}', f'{x[0]}\t{x[1]}'))])
                 b.execute('INSERT OR REPLACE INTO curseurs VALUES (?, ?)', (nom, v['curseur']))
             b.execute('DELETE FROM sites WHERE heure < ?', (heure - r['jours'] * 86400,))
 
@@ -1022,7 +1127,7 @@ def relever_pays():
         ERREUR_PAYS['texte'] = 'Vos serveurs DNS ne répondent pas à l\'interface : autorisez l\'adresse du serveur Docker dans l\'onglet Réseaux autorisés.'
         return
     # Sans reponse ou sans adresse : nouvel essai le lendemain
-    lignes = [(s, c or 'ZZ', t if ok else t - 29 * 86400) for s, (c, ok) in zip(sites, POOL.map(demander, sites))]
+    lignes = [(s, c or 'ZZ', t if ok else t - 29 * 86400) for s, (c, ok) in zip(sites, POOL_LENT.map(demander, sites))]
     with VERROU_SITES, contextlib.closing(base()) as b, b:
         if reglages()['pays']:
             b.executemany('INSERT OR REPLACE INTO pays VALUES (?, ?, ?)', lignes)
@@ -1311,13 +1416,16 @@ def preparer():
         sys.exit(f'SERVEURS dans .env : {e}')
     if not SERVEURS:
         sys.exit('SERVEURS absent dans .env')
+    if IP_DOCKER and not R.est_ip(IP_DOCKER) or not PORT_WEB.isdigit():
+        sys.exit('IP_DOCKER ou PORT_WEB invalide dans .env')
+    with contextlib.suppress(OSError):    # mot de passe, cle SSH et sites demandes : a nous seuls
+        DATA.chmod(0o700)
     CLE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not CLE.exists():
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'unbound-gui', '-f', str(CLE)], check=True)
     s = DATA / 'secret'
-    if not s.exists():
-        s.touch(mode=0o600)
-        s.write_text(secrets.token_hex(32))
+    if not s.exists() or len(s.read_bytes()) < 64:      # vide apres une coupure : la cle serait devinable
+        ecrire('secret', secrets.token_hex(32))
     app.secret_key = hashlib.sha256(s.read_bytes()).digest()
     # Versions precedentes : mot de passe en clair dans .env. Il est repris une fois, puis ignore.
     if os.environ.get('MOT_DE_PASSE'):
@@ -1332,6 +1440,7 @@ def preparer():
 
 
 if __name__ == '__main__':
+    os.umask(0o077)
     if sys.argv[1:] == ['motdepasse']:
         commande_mdp()
         sys.exit()
@@ -1346,4 +1455,5 @@ if __name__ == '__main__':
     if MESURE:
         threading.Thread(target=releveur, daemon=True).start()
     print('À lancer en root sur chaque serveur Unbound :\n' + commande(), flush=True)
-    serve(app, host='0.0.0.0', port=int(os.environ.get('PORT', 8080)), threads=8, ident=None)
+    serve(app, host='0.0.0.0', port=int(os.environ.get('PORT', 8080)), threads=8, ident=None,
+          max_request_body_size=2_000_000)   # sans cela, waitress garde jusqu'a 1 Go par demande, meme sans connexion

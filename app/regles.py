@@ -4,10 +4,12 @@ import functools
 import ipaddress
 import re
 
-ZONE = re.compile(r'^\s*local-zone:\s*(?:"([^"]+)"|([A-Za-z0-9._-]+))\s+([a-z_]+)\s*(?:#.*)?$')
+# Entre guillemets, Unbound lit \" comme un caractere ordinaire : il faut faire pareil ici, sinon une
+# directive interdite peut se cacher derriere un faux commentaire.
+ZONE = re.compile(r'^\s*local-zone:\s*(?:"([^"\\]+)"|([A-Za-z0-9._-]+))\s+([a-z_]+)\s*(?:#.*)?$')
 ENTETE = re.compile(r'^\s*server:\s*(?:#.*)?$')
-DONNEE = re.compile(r'''^\s*local-data:\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$''')
-PTR = re.compile(r'''^\s*local-data-ptr:\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$''')
+DONNEE = re.compile(r'''^\s*local-data:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\s*(?:#.*)?$''')
+PTR = re.compile(r'''^\s*local-data-ptr:\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*(?:#.*)?$''')
 BLOC = re.compile(r'^local-zone: "([^"]+)" always_(nxdomain|transparent)$')
 ETIQUETTE = re.compile(r'^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$', re.I)
 
@@ -20,9 +22,17 @@ def cle(nom):
     return nom.strip().rstrip('.').lower()
 
 
+def adresse(x):
+    """ipaddress accepte n'importe quel texte apres un « % » (fe80::1%eth0) : refuse ici."""
+    x = str(x).strip()
+    if '%' in x:
+        raise ValueError(x)
+    return ipaddress.ip_address(x)
+
+
 def est_ip(x):
     try:
-        return bool(ipaddress.ip_address(x))
+        return bool(adresse(x))
     except ValueError:
         return False
 
@@ -36,7 +46,7 @@ def nom_valide(nom, point=True):
             nom = nom.lower().encode('idna').decode()
         except UnicodeError:
             raise Refus(f'Nom invalide : « {nom[:80]} »') from None
-    if not nom or len(nom) > 253 or not all(ETIQUETTE.match(x) for x in nom.split('.')):
+    if not nom or len(nom) > 253 or not all(ETIQUETTE.fullmatch(x) for x in nom.split('.')):
         raise Refus(f'Nom invalide : « {nom[:80]} »')
     if point and '.' not in nom:
         raise Refus(f'Nom incomplet : « {nom} » (il manque le domaine)')
@@ -45,7 +55,7 @@ def nom_valide(nom, point=True):
 
 def ip_valide(ip, version=None):
     try:
-        x = ipaddress.ip_address(str(ip).strip())
+        x = adresse(ip)
     except ValueError:
         raise Refus(f'Adresse IP invalide : « {str(ip)[:60]} »') from None
     if version and x.version != version:
@@ -229,11 +239,14 @@ def definir_ptr(texte, ancien, ip, nom):
 
 
 def controler_fichier(texte):
+    texte = texte.replace('\r', '')
+    if m := re.search(r'[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]', texte):     # Unbound et Python n'y coupent pas les lignes pareil
+        raise Refus(f"Ligne {texte.count(chr(10), 0, m.start()) + 1} : caractère invisible non autorisé")
     for i, l in enumerate(texte.splitlines(), 1):
         s = l.strip()
         if s and not s.startswith('#') and not any(r.match(l) for r in (ZONE, DONNEE, PTR, ENTETE)):
             raise Refus(f'Ligne {i} non autorisée : seuls local-zone, local-data et local-data-ptr sont acceptés')
-    return texte.replace('\r', '').rstrip('\n') + '\n'
+    return texte.rstrip('\n') + '\n'
 
 
 # ---------- blacklist ----------
@@ -295,7 +308,7 @@ def extraire(texte):
                 continue
         for c in candidats:
             c = cle(c[2:] if c.startswith('*.') else c)
-            if '.' in c and len(c) <= 253 and not c.replace('.', '').isdigit() and all(ETIQUETTE.match(e) for e in c.split('.')):
+            if '.' in c and len(c) <= 253 and not c.replace('.', '').isdigit() and all(ETIQUETTE.fullmatch(e) for e in c.split('.')):
                 trouves.add(c)
     return trouves - {'localhost.localdomain'}
 
@@ -333,11 +346,7 @@ def reseau_inverse(zone):
 def nom_zone(saisie):
     saisie = str(saisie or '').strip()
     if '/' in saisie:
-        try:
-            ipaddress.ip_network(saisie, strict=False)
-        except ValueError:
-            raise Refus(f'Réseau invalide : « {saisie[:60]} »') from None
-        return zone_inverse(saisie)
+        return zone_inverse(reseau_valide(saisie))
     return cle(nom_valide(saisie, point=False))
 
 
@@ -388,7 +397,7 @@ def definir_zone(texte, ancien, nom, adresses, sans_dnssec=True, prive=True, sec
     nom = nom_zone(nom)
     propres = []
     for a in adresses:
-        m = ADRESSE.match(str(a).strip())
+        m = ADRESSE.fullmatch(str(a).strip())
         if not m or (m[2] and not 0 < int(m[2]) < 65536):
             raise Refus(f'Adresse de serveur DNS invalide : « {str(a)[:60]} »')
         propres.append(ip_valide(m[1]) + (f'@{int(m[2])}' if m[2] else ''))
@@ -422,6 +431,8 @@ BOUCLES = [ipaddress.ip_network('127.0.0.0/8'), ipaddress.ip_network('::1/128')]
 
 def reseau_valide(x):
     try:
+        if '%' in str(x):
+            raise ValueError(x)
         return str(ipaddress.ip_network(str(x or '').strip(), strict=False))
     except ValueError:
         raise Refus(f'Réseau invalide : « {str(x)[:60]} ». Exemple : 192.168.1.0/24') from None

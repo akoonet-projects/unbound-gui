@@ -8,6 +8,7 @@
 set -euo pipefail
 umask 022
 
+# Seulement pour la commande affichee par les versions 2026.12.4 et precedentes
 BRUT=https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server
 CONF=/etc/unbound/unbound.conf
 AGENT=/usr/local/sbin/unbound-gui-agent
@@ -140,6 +141,7 @@ copier_modele() {
   if command -v curl >/dev/null; then curl -fsS --max-time 60 "$url" -o "$tmp" || true; else wget -qO "$tmp" -T 60 "$url" || true; fi
   [ -s "$tmp" ] || { rm -f "$tmp"; stop "reglages non recus : la commande est valable 30 minutes, et ce serveur doit joindre l'interface ($url)"; }
   [ "$(sha256sum < "$tmp" | cut -d' ' -f1)" = "$somme" ] || { rm -f "$tmp"; stop "les reglages recus ne correspondent pas a l'empreinte : rien n'a ete change"; }
+  if grep -qv '^[-h]' <<<"$(tar -tvzf "$tmp" 2>/dev/null || true)"; then rm -f "$tmp"; stop "contenu du modele inattendu : rien n'a ete change"; fi
   liste=$(tar -tzf "$tmp" 2>/dev/null || true)
   if grep -qvE '^[A-Za-z0-9_./-]+\.(conf|hints)$' <<<"$liste" || grep -qE '(^|/)\.\.(/|$)|^/' <<<"$liste" || ! grep -qx 'unbound.conf' <<<"$liste"; then
     rm -f "$tmp"; stop "contenu du modele inattendu : rien n'a ete change"
@@ -172,8 +174,7 @@ installer() {
   unbound-control status >/dev/null 2>&1 || stop "unbound-control ne repond pas. Ajoutez a $CONF puis redemarrez Unbound :
 remote-control:
   control-enable: yes
-  control-interface: 127.0.0.1
-  control-use-cert: no"
+  control-interface: /run/unbound.ctl"
   command -v sshd >/dev/null || [ -x /usr/sbin/sshd ] || stop "le serveur SSH n'est pas installe (apt install openssh-server)"
   if ! command -v sudo >/dev/null; then apt-get update -q && apt-get install -y -q sudo; fi
 
@@ -225,6 +226,7 @@ remote-control:
   if grep -qi '^allow\(users\|groups\) ' <<<"$(/usr/sbin/sshd -T 2>/dev/null || true)"; then
     echo "ATTENTION : SSH limite les comptes autorises (AllowUsers ou AllowGroups). Ajoutez-y unboundgui."
   fi
+  [ -n "$source" ] || echo "ATTENTION : sans adresse IP du serveur Docker, la cle de l'interface est acceptee depuis n'importe quelle machine."
   echo "OK : $(hostname) est relie. Cliquez sur « Relire les serveurs » dans l'interface."
 }
 

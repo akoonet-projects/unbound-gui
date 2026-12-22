@@ -37,7 +37,7 @@ f = A.DATA / 'motdepasse'
 assert os.environ['MOT_DE_PASSE'] not in f.read_text() and f.read_text().startswith('scrypt:') and f.stat().st_mode & 0o77 == 0
 autre = A.app.test_client()
 assert autre.post('/api/connexion', json={'mot_de_passe': os.environ['MOT_DE_PASSE']}).status_code == 200
-post('motdepasse', 409, actuel='faux', nouveau='nouveau-mot-de-passe')
+post('motdepasse', 403, actuel='faux', nouveau='nouveau-mot-de-passe')
 post('motdepasse', 409, actuel=os.environ['MOT_DE_PASSE'], nouveau='court')
 post('motdepasse', actuel=os.environ['MOT_DE_PASSE'], nouveau="nouveau 'mot' $de# passe é")
 assert c.get('/api/etat').status_code == 200 and autre.get('/api/etat').status_code == 401
@@ -218,7 +218,7 @@ import io, shlex, shutil, tarfile, threading  # noqa: E401, E402
 
 from werkzeug.serving import make_server  # noqa: E402
 
-A.IP_DOCKER, os.environ['PORT_WEB'] = HOTE, '8099'
+A.IP_DOCKER, A.PORT_WEB = HOTE, '8099'
 threading.Thread(target=make_server(HOTE, 8099, A.app, threaded=True).serve_forever, daemon=True).start()
 post('nom', nom='copie.exemple.fr', a=['192.168.1.88'], aaaa=[], sous_domaines=False)
 post('serveur', nom='neuf', adresse='127.0.0.1')
@@ -226,7 +226,7 @@ post('modele', 409, source='neuf', cible='dns1')
 post('modele', 409, source='dns1', cible='dns1')
 Path('/etc/unbound/secret.key').write_text('secret')
 cmd = post('modele', source='dns1', cible='neuf')['commande']
-args = shlex.split(cmd.split('bash -s -- ')[1])
+args = shlex.split(cmd.split('/setup.sh ')[1])
 assert len(args) == 5 and c.get('/modele/faux').status_code == 404
 contenu = c.get('/modele/' + args[2].split('/')[-1]).data
 noms = tarfile.open(fileobj=io.BytesIO(contenu)).getnames()
@@ -242,7 +242,7 @@ original = Path('/etc/unbound/unbound.conf').read_text()
 shutil.copytree('/etc/unbound', '/tmp/original', symlinks=True)
 for f in Path('/etc/unbound').rglob('*.conf'):
     f.unlink()
-vierge = f'server:\n  interface: {HOTE}\n  access-control: 0.0.0.0/0 allow\nremote-control:\n  control-enable: yes\n  control-interface: 127.0.0.1\n  control-use-cert: no\n'
+vierge = f'server:\n  interface: {HOTE}\n  access-control: 0.0.0.0/0 allow\nremote-control:\n  control-enable: yes\n  control-interface: /run/unbound.ctl\n'
 Path('/etc/unbound/unbound.conf').write_text(vierge)
 # Empreinte fausse, puis reglages refuses par Unbound : la configuration d'origine reste
 code, s = setup(*args[:3], '0' * 64, args[4])
@@ -255,7 +255,13 @@ with tarfile.open(fileobj=b, mode='w:gz') as t:
 A.MODELES['casse'] = (A.time.time() + 60, b.getvalue())
 code, s = setup(*args[:2], args[2].rsplit('/', 1)[0] + '/casse', hashlib.sha256(b.getvalue()).hexdigest(), args[4])
 assert code and "origine remise en place" in s and Path('/etc/unbound/unbound.conf').read_text() == vierge, s
-code, s = setup(*args)
+subprocess.run(['unbound-control', 'status'], check=True, capture_output=True)      # socket conseillee par setup.sh
+# La commande affichee, telle quelle ; puis avec des scripts modifies en chemin
+faux = cmd.replace(hashlib.sha256(A.liaison()).hexdigest(), '0' * 64)
+p = subprocess.run(['bash', '-c', faux], capture_output=True, text=True)
+assert faux != cmd and p.returncode and 'relie' not in p.stdout and Path('/etc/unbound/unbound.conf').read_text() == vierge, p
+p = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, cwd='/')
+code, s = p.returncode, p.stdout + p.stderr
 assert code == 0 and 'Reglages copies' in s, s
 assert Path('/etc/unbound/unbound.conf').read_text() == original
 assert reponse('copie.exemple.fr')[1] == ['192.168.1.88'], s
@@ -282,6 +288,17 @@ if Path('/usr/local/sbin/unbound-gui-dhcp-agent').exists():
     post('dhcp', supprimer=True)
     assert c.get('/api/dhcp').json['serveur'] is None
     print('DHCP : OK')
+
+# Meme avec la cle, une directive cachee derriere un guillemet echappe est refusee par l'agent
+f = A.lire('dns1')
+for piege in ('local-data: "x.fr TXT a\\" # " identity: "PIRATE"', "local-data: 'x.fr TXT a\\' # ' identity: PIRATE"):
+    try:
+        A.ssh('dns1', 'appliquer ' + f['sha'], A.paquet({**f, 'a': f['a'] + piege + '\n'}))
+    except A.Rejet as e:
+        assert 'Ligne non autorisee' in str(e), e
+    else:
+        raise AssertionError(piege)
+assert A.lire('dns1')['sha'] == f['sha']
 
 # La cle ne permet rien d'autre
 for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x', 'journal tout -', 'journal sites - x', 'etat x y', 'modele x y'):

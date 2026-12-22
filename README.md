@@ -6,6 +6,24 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 
 ![Noms locaux](docs/screenshots/noms-locaux.png)
 
+## Sommaire
+
+- [Fonctions](#fonctions)
+- [Installation](#installation)
+- [Ajouter un serveur](#ajouter-un-serveur)
+- [Relier un serveur DHCP](#relier-un-serveur-dhcp)
+- [Mise à jour](#mise-à-jour)
+- [Réglages](#réglages)
+- [Sites demandés et vie privée](#sites-demandés-et-vie-privée)
+- [Serveurs racine](#serveurs-racine)
+- [Prometheus, Grafana et Zabbix](#prometheus-grafana-et-zabbix)
+- [Mot de passe](#mot-de-passe)
+- [Captures](#captures)
+- [Ce qui est installé sur les serveurs Unbound](#ce-qui-est-installé-sur-les-serveurs-unbound)
+- [Sécurité](#sécurité)
+- [Dépannage](#dépannage)
+- [Désinstallation](#désinstallation)
+
 ## Fonctions
 
 - **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`, regroupées par domaine. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
@@ -49,12 +67,14 @@ cp -a /etc/unbound /root/unbound.sauvegarde
 Collez ensuite la commande affichée par `install.sh`, disponible aussi dans l'onglet Serveurs. Elle ressemble à ceci :
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup.sh | bash -s -- "ssh-ed25519 AAAA... unbound-gui" 192.168.1.10
+d=$(mktemp -d) && curl -fsSo $d/l.tar http://192.168.1.10:8053/liaison.tar && echo "EMPREINTE  $d/l.tar" | sha256sum -c --quiet && tar -xf $d/l.tar -C $d && bash $d/setup.sh "ssh-ed25519 AAAA... unbound-gui" 192.168.1.10
 ```
+
+Elle prend les scripts sur votre interface, dans la version que vous avez installée, et vérifie leur empreinte avant de les lancer.
 
 Les redirections et réseaux déjà présents dans `unbound.conf` sont repris dans l'interface. Le script vérifie qu'Unbound applique exactement les mêmes règles avant et après ; sinon, il remet tout en place. Les cas particuliers, comme une redirection chiffrée (TLS), restent dans `unbound.conf`.
 
-Sans accès à GitHub depuis ce serveur, copiez-y le dossier `server/` et lancez `bash server/setup.sh` avec les deux mêmes paramètres.
+Si ce serveur ne peut pas joindre l'interface sur le port 8053, copiez-y le dossier `server/` et lancez `bash server/setup.sh` avec les deux mêmes paramètres.
 
 **3. Ouvrez l'interface** : `http://IP_DU_SERVEUR_DOCKER:8053`
 
@@ -96,7 +116,9 @@ La liste des appareils est lue à chaque affichage et n'est pas enregistrée par
 Pour retirer l'agent du serveur DHCP :
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup-dhcp.sh | bash -s -- --uninstall
+rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent
+userdel unboundgui-dhcp
+rm -rf /var/lib/unbound-gui-dhcp
 ```
 
 ## Mise à jour
@@ -206,8 +228,11 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 
 ## Sécurité
 
-- **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Pour du HTTPS, placez-la derrière un proxy.
-- La clé SSH ne permet que trois actions : lire la configuration d'Unbound (sans les clés), lire l'état, les statistiques et le journal d'Unbound, et appliquer une modification contrôlée.
+- **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Sans HTTPS, le mot de passe circule en clair sur votre réseau : placez l'interface derrière un proxy HTTPS, puis mettez `HTTPS=oui`.
+- La clé SSH ne permet que de lire la configuration d'Unbound (sans les clés), son état, ses statistiques et son journal, de mettre à jour `root.hints` et d'appliquer une modification contrôlée. L'agent refait lui-même le contrôle : il n'accepte que les directives prévues.
+- Après 8 mots de passe refusés depuis une adresse, il faut attendre 5 minutes. Une session dure 7 jours au plus, et 12 heures sans activité ; « Se déconnecter » la ferme vraiment, même si son cookie a été copié.
+- Les paquets Python sont figés avec leur empreinte (`requirements.txt`), et chaque version est comparée à la base des failles connues. `./install.sh` reprend aussi la dernière image Python : relancez-le de temps en temps, même sans nouvelle version.
+- La clé d'un serveur est mémorisée à la première connexion ; si elle change ensuite, l'interface refuse de s'y connecter.
 - Le volume `donnees` contient la clé SSH privée, et `.env` peut contenir `JETON_METRIQUES` : ne les partagez pas. Qui administre Docker sur ce serveur contrôle aussi l'interface.
 
 ## Dépannage
@@ -228,7 +253,9 @@ Autres erreurs : `docker compose logs`.
 Sur chaque serveur Unbound, en root :
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup.sh | bash -s -- --uninstall
+rm -f /etc/sudoers.d/unbound-gui /usr/local/sbin/unbound-gui-agent
+userdel unboundgui
+rm -rf /var/lib/unbound-gui
 ```
 
 Vos noms, blocages, redirections et réseaux restent actifs. Sur le serveur Docker : `docker compose down -v` (supprime aussi l'historique et la clé).

@@ -9,11 +9,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.13"
-      - run: pip install pytest && pytest -q
+      - run: pip install --require-hashes -r requirements.txt && pip install pytest pip-audit && pytest -q
+      - name: Failles connues dans les dependances
+        run: pip-audit --require-hashes -r requirements.txt
       - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent server/setup-dhcp.sh server/unbound-gui-dhcp-agent tests/integration.sh tests/adresses.sh
       - name: Construire et demarrer l'image
         run: |
@@ -22,6 +26,7 @@ jobs:
           for i in $(seq 15); do curl -fs http://127.0.0.1:8053/ >/dev/null && break; sleep 1; done
           curl -fs http://127.0.0.1:8053/ | grep -q '<title>Unbound'
           docker exec essai python app.py commande | grep -q 'ssh-ed25519'
+          docker exec essai python app.py commande | grep -q "$(curl -fs http://127.0.0.1:8053/liaison.tar | sha256sum | cut -d' ' -f1)"
           echo 'mot-de-passe-de-test' | docker exec -i essai python app.py motdepasse
           curl -fs -H 'Content-Type: application/json' -d '{"mot_de_passe":"mot-de-passe-de-test"}' http://127.0.0.1:8053/api/connexion | grep -q jeton
           if { docker inspect essai; docker logs essai 2>&1; docker exec essai sh -c 'env; cat /data/motdepasse'; } | grep -q 'mot-de-passe-de-test'; then echo 'mot de passe en clair'; exit 1; fi
@@ -32,13 +37,17 @@ jobs:
       matrix:
         image: ["debian:bookworm", "debian:trixie", "ubuntu:24.04"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - name: Vrai Unbound sur ${{ matrix.image }}
         run: docker run --rm --sysctl net.ipv6.conf.all.disable_ipv6=0 -v "$PWD:/src:ro" -w /src ${{ matrix.image }} bash tests/integration.sh
   systemd:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - name: Adresses d'ecoute d'un nouveau serveur
         run: sudo bash tests/adresses.sh
       - name: Vrai Unbound avec systemd, journald et AppArmor

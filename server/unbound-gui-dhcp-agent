@@ -11,6 +11,8 @@ CONF4=/etc/dhcp/dhcpd.conf BAUX4=/var/lib/dhcp/dhcpd.leases
 CONF6=/etc/dhcp/dhcpd6.conf BAUX6=/var/lib/dhcp/dhcpd6.leases
 # Emplacements reels : ceux des processus dhcpd en marche
 for p in $(pgrep -x dhcpd); do
+  # Un utilisateur ordinaire peut nommer son programme « dhcpd » : on ne le croit pas
+  [ "$(stat -c %u "/proc/$p" 2>/dev/null || echo 9999)" -lt 1000 ] || continue
   mapfile -d '' -t a < "/proc/$p/cmdline" 2>/dev/null || continue
   v=4; [[ " ${a[*]} " != *" -6 "* ]] || v=6
   for ((i = 1; i < ${#a[@]}; i++)); do

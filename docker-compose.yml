@@ -11,11 +11,12 @@ services:
       - donnees:/data
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=64m
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    pids_limit: 200
 
 volumes:
   donnees:

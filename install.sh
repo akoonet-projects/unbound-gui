@@ -18,7 +18,7 @@ if [ ! -f .env ]; then
     if [ -z "$ip" ]; then [ $n -gt 1 ] && break; continue; fi
     [[ "$ip" =~ ^[0-9a-fA-F.:]+$ ]] || { echo "  Adresse invalide"; continue; }
     read -rp "  Son nom [dns$n] : " nom; nom=${nom:-dns$n}
-    [[ "$nom" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "  Nom invalide : lettres, chiffres, point et tiret seulement"; continue; }
+    [[ "$nom" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,29}$ ]] || { echo "  Nom invalide : lettres, chiffres, point et tiret, 30 caracteres au plus"; continue; }
     [[ ",$serveurs" != *",$nom="* ]] || { echo "  Ce nom est deja pris"; continue; }
     serveurs="${serveurs:+$serveurs,}$nom=$ip"; premier=${premier:-$ip}; n=$((n + 1))
   done
@@ -39,7 +39,9 @@ X
   )
 fi
 
-docker compose up -d --build
+# --pull : derniere image Python, avec ses correctifs de securite
+docker compose build --pull
+docker compose up -d
 
 echo -n "Demarrage"
 commande=""

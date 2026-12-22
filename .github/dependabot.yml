@@ -1,0 +1,13 @@
+# Signale les mises a jour, en regroupant tout dans une proposition par mois
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }      # laisse le temps de reperer un paquet pirate
+    groups: { python: { patterns: ["*"] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }      # laisse le temps de reperer un paquet pirate
+    groups: { actions: { patterns: ["*"] } }

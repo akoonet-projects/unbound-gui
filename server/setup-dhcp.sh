@@ -6,6 +6,7 @@
 set -euo pipefail
 umask 022
 
+# Seulement pour la commande affichee par les versions 2026.12.4 et precedentes
 BRUT=https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server
 AGENT=/usr/local/sbin/unbound-gui-dhcp-agent
 COMPTE=unboundgui-dhcp
@@ -58,6 +59,7 @@ installer() {
   if grep -qi '^allow\(users\|groups\) ' <<<"$(/usr/sbin/sshd -T 2>/dev/null || true)"; then
     echo "ATTENTION : SSH limite les comptes autorises (AllowUsers ou AllowGroups). Ajoutez-y $COMPTE."
   fi
+  [ -n "$source" ] || echo "ATTENTION : sans adresse IP du serveur Docker, la cle de l'interface est acceptee depuis n'importe quelle machine."
   echo "OK : $(hostname) est relie, en lecture seule."
 }
 
