@@ -28,7 +28,6 @@ import dns.rcode
 import dns.reversename
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
-from werkzeug.security import check_password_hash, generate_password_hash
 
 import regles as R
 from regles import Refus
@@ -103,6 +102,19 @@ def ecrire_json(nom, x):
 # Seule une empreinte scrypt est gardee, dans le volume. On ne peut pas en
 # retrouver le mot de passe.
 
+def scrypt(mdp, sel, n=32768, r=8, p=1):
+    h = hashlib.scrypt(mdp.encode(), salt=sel.encode(), n=n, r=r, p=p, maxmem=132 * n * r * p)
+    return f'scrypt:{n}:{r}:{p}${sel}${h.hex()}'
+
+
+def bon_mdp(mdp):
+    e = empreinte_mdp()
+    if not e:
+        return False
+    methode, sel, _ = e.split('$')
+    return hmac.compare_digest(scrypt(mdp[:200], sel, *map(int, methode.split(':')[1:])), e)
+
+
 def empreinte_mdp():
     try:
         return (DATA / 'motdepasse').read_text().strip()
@@ -115,7 +127,7 @@ def definir_mdp(mdp):
         raise Refus('Mot de passe trop court : 12 caractères au minimum')
     if len(mdp) > 200:
         raise Refus('Mot de passe trop long : 200 caractères au plus')
-    ecrire('motdepasse', generate_password_hash(mdp, 'scrypt'))
+    ecrire('motdepasse', scrypt(mdp, secrets.token_urlsafe(16)))
     (DATA / 'motdepasse').chmod(0o600)
 
 
@@ -411,10 +423,9 @@ def connexion():
     ECHECS[:] = [x for x in ECHECS if t - x < 300]
     if len(ECHECS) >= 8:
         return jsonify(erreur='Trop d\'essais, réessayez dans 5 minutes'), 429
-    empreinte = empreinte_mdp()
-    if not empreinte:
+    if not empreinte_mdp():
         return jsonify(erreur='Aucun mot de passe défini. Sur le serveur Docker : docker compose exec unbound-gui python app.py motdepasse'), 403
-    if not check_password_hash(empreinte, str(corps().get('mot_de_passe', ''))[:200]):
+    if not bon_mdp(str(corps().get('mot_de_passe', ''))):
         ECHECS.append(t)
         return jsonify(erreur='Mot de passe incorrect'), 403
     session.clear()
@@ -430,7 +441,7 @@ def changer_mdp():
     ECHECS[:] = [x for x in ECHECS if t - x < 300]
     if len(ECHECS) >= 8:
         return jsonify(erreur='Trop d\'essais, réessayez dans 5 minutes'), 429
-    if not check_password_hash(empreinte_mdp(), str(c.get('actuel', ''))[:200]):
+    if not bon_mdp(str(c.get('actuel', ''))):
         ECHECS.append(t)
         raise Refus('Mot de passe actuel incorrect')
     definir_mdp(str(c.get('nouveau', '')))
