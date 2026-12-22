@@ -148,6 +148,49 @@ assert x['demandes'] == [['tv.exemple.fr', 1, 0]] and [a[:2] for a in x['apparei
 post('journal', mode='sites', jours=7)
 x = c.get('/api/sites').json
 assert x['appareils'] == [] and ['tv.exemple.fr', 4, 0] in x['demandes'], x
+
+# Pays des serveurs : base simulee, questions de l'interface absentes des statistiques
+import hashlib  # noqa: E402
+
+vrai = A.recuperer
+base_test = ('1.0.0.0,1.0.0.255,AU\n' + ''.join(f'2.{i // 256}.{i % 256}.0,2.{i // 256}.{i % 256}.255,FR\n' for i in range(1200))).encode()
+A.recuperer = lambda u: base_test if u == A.P.URL else b'mauvaise'
+post('journal', 409, mode='sites', jours=7, pays=True)
+A.recuperer = lambda u: base_test if u == A.P.URL else hashlib.sha256(base_test).hexdigest().encode()
+post('nom', nom='loin.exemple.fr', a=['1.0.0.7'], aaaa=[], sous_domaines=False)
+post('journal', mode='sites', jours=7, pays=True)
+for _ in range(2):
+    reponse('loin.exemple.fr')
+A.time.sleep(1.2)
+A.relever_sites()
+A.relever_pays()
+x = c.get('/api/sites').json
+assert not x['erreur_pays'] and ['AU', 2, 1, ['loin.exemple.fr']] in x['parpays'] and 'LAN' in [i[0] for i in x['parpays']], x
+A.time.sleep(1.2)
+A.relever_sites()
+assert ['loin.exemple.fr', 2, 0] in c.get('/api/sites').json['demandes'], 'questions de l\'interface comptees'
+
+# Serveurs racine
+avant = Path('/etc/unbound/root.hints').read_text()
+liste = avant.replace('199.9.14.201', '170.247.170.2').replace('October 01, 2020', 'December 22, 2026')
+assert c.get('/api/etat').json[0]['racine']['date'] == 'October 01, 2020'
+A.recuperer = lambda u: b'<html>erreur</html>'
+post('racine', 409)
+assert Path('/etc/unbound/root.hints').read_text() == avant
+A.recuperer = lambda u: liste.encode()
+assert post('racine')['resultats'][0]['message'] == 'Mis à jour' and '170.247.170.2' in Path('/etc/unbound/root.hints').read_text()
+assert post('racine')['resultats'][0]['message'] == 'Déjà à jour'
+e = c.get('/api/etat').json[0]['racine']
+assert e['date'] == 'December 22, 2026' and e['empreinte'] == c.get('/api/racine').json['empreinte'], e
+p = subprocess.run(['/usr/local/sbin/unbound-gui-agent', 'racine'], input=b'. 1 NS evil.fr.\n', capture_output=True)
+assert p.returncode and '170.247.170.2' in Path('/etc/unbound/root.hints').read_text()
+# Vrais telechargements : signales, sans faire echouer le test si le reseau manque
+A.recuperer = vrai
+for nom, f in (('root.hints', A.maj_racine), ('base des pays', A.maj_pays), ('red.flag.domains', lambda: A.telecharger({'id': 'reel', 'url': 'https://dl.red.flag.domains/pihole/red.flag.domains.txt'}))):
+    try:
+        print('Telechargement reel', nom, ': OK', f() or '')
+    except Exception as err:
+        print('Telechargement reel', nom, ': ECHEC', err)
 post('journal', 409, mode='sites', jours=99)
 post('journal', mode='non', jours=7)
 assert c.get('/api/sites').json['demandes'] == []
@@ -171,7 +214,7 @@ assert list(A.SERVEURS) == ['principal'] and c.get('/api/tout').json['serveurs']
 post('serveur', ancien='principal', nom='dns1', adresse=HOTE)
 
 # Nouveau serveur : reprise des reglages d'un autre
-import hashlib, io, shlex, shutil, tarfile, threading  # noqa: E401, E402
+import io, shlex, shutil, tarfile, threading  # noqa: E401, E402
 
 from werkzeug.serving import make_server  # noqa: E402
 
@@ -227,7 +270,8 @@ if Path('/usr/local/sbin/unbound-gui-dhcp-agent').exists():
     post('dhcp', 409, adresse='-oProxyCommand=id')
     post('dhcp', adresse=HOTE)
     x = c.get('/api/dhcp').json
-    assert not x['erreur'] and [a['nom'] for a in x['appareils'] if a['reserve']] == ['nas', 'tablette-salon'], x
+    assert not x['erreur'] and [a['nom'] for a in x['appareils'] if a['reserve']] == ['nas', 'tablette-salon', 'cam'], x
+    assert ['2001:db8:1::20'] == [i['ip'] for i in x['appareils'][0]['ip6']], x
     assert 'portable-neuf' in [a['nom'] for a in x['appareils']] and any('9.9.9.9' in a for a in x['alertes']), x
     for abus in ('id', 'lire; id', 'lire x', ''):
         p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui-dhcp@{HOTE}', *([abus] if abus else [])],

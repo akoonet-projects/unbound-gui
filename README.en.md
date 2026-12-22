@@ -78,7 +78,7 @@ About the copy:
 
 ## Connecting a DHCP server
 
-Optional, for **ISC dhcpd** over IPv4. The interface reads its configuration and leases, **and cannot change them**:
+Optional, for **ISC dhcpd**, IPv4 and IPv6 (`dhcpd.conf` and `dhcpd6.conf`). The interface reads its configuration and leases, **and cannot change them**:
 
 1. In the Appareils tab, click « Relier un serveur DHCP » and enter its address.
 2. Run the command shown, as root, on the DHCP server.
@@ -89,7 +89,7 @@ You get:
 - device names in the statistics;
 - warnings: a reserved address that is also inside a dynamic range, a local name pointing to a dynamic address, a DNS server announced by DHCP but not managed here, or the reverse.
 
-The device list is read each time it is shown and is not stored by the interface. Secrets in the DHCP configuration are masked before being sent. IPv6 devices are not listed.
+The device list is read each time it is shown and is not stored by the interface. Secrets in the DHCP configuration are masked before being sent. A device's IPv6 addresses are attached to its IPv4 address through its MAC address, when its DHCPv6 identifier contains it. Devices that pick their own IPv6 address (SLAAC) are not listed.
 
 ![Devices](docs/screenshots/appareils.png)
 
@@ -133,6 +133,8 @@ This feature is set at the bottom of the Statistiques tab:
 | Sites seulement | Requested sites, without device addresses: these never leave the Unbound server. |
 | Sites et appareils | Sites requested by each IP address. |
 
+An option adds the **country of the servers**: the interface asks your DNS for the IPv4 address of each site, then looks up its country in a database downloaded every month ([ip-location-db](https://github.com/sapics/ip-location-db), public domain). No site is sent to a geolocation service. It is the country where the address is registered: large global services often show as the United States even when they answer from elsewhere.
+
 Data is counted per hour and kept for 7 days, adjustable from 1 to 30. Nothing from before activation is read.
 
 The feature relies on Unbound's log, which must contain replies. In the `server:` section of `unbound.conf`:
@@ -146,6 +148,10 @@ That log exists on each server independently of the interface: turning the featu
 **This data shows what people browse.** Tell them and, at work, check your legal obligations (GDPR).
 
 ![Requested sites](docs/screenshots/sites.png)
+
+## Root servers
+
+The Serveurs tab shows the date of each server's root server list (`root.hints`) and can update it, on demand or every month. It comes from [InterNIC](https://www.internic.net/domain/named.root), is checked, then loaded by Unbound; if rejected, the previous one is put back. If `root-hints` is not set, Unbound uses its built-in list and there is nothing to do.
 
 ## Prometheus, Grafana and Zabbix
 
@@ -187,7 +193,7 @@ Only a hash (scrypt) is kept, in the `donnees` volume: the password is neither i
 
 | Item | Purpose |
 |---|---|
-| `/usr/local/sbin/unbound-gui-agent` | reads the statistics and Unbound's log, reads and applies the five files below, nothing else |
+| `/usr/local/sbin/unbound-gui-agent` | reads the statistics and Unbound's log, reads and applies the five files below, and updates `root.hints` on request |
 | `unboundgui` account | no password, restricted to the agent |
 | `/etc/unbound/a-records.conf` | local names and reverse lookups; left as is if it exists |
 | `/etc/unbound/blacklist/gestion-manuel.conf` | manual blocks and exceptions |

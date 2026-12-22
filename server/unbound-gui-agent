@@ -1,6 +1,6 @@
 #!/bin/bash
 # Agent installe sur chaque serveur Unbound, lance en root via sudo par la
-# cle SSH de l'interface. Il n'accepte que six commandes :
+# cle SSH de l'interface. Il n'accepte que huit commandes :
 #   lire                 -> tar des fichiers geres
 #   etat                 -> version, statistiques, reseaux et redirections en vigueur
 #   stats                -> statistiques seules
@@ -8,6 +8,8 @@
 #                           mode « sites » : sans l'adresse des appareils
 #   modele               -> tar des reglages (*.conf, *.hints), pour preparer un nouveau
 #                           serveur ; jamais les cles
+#   ecoute               -> adresses d'ecoute d'Unbound
+#   racine               <- nouvelle liste des serveurs racine (root.hints)
 #   appliquer <sha256>   <- tar sur l'entree standard ; <sha256> = empreinte
 #                           des fichiers lus, pour ne pas ecraser une
 #                           modification faite entre-temps a la main
@@ -59,6 +61,7 @@ etat() {
   unbound -V 2>/dev/null | head -1
   if unbound-control status >/dev/null 2>&1; then echo "actif=oui"; else echo "actif=non"; fi
   stats
+  etat_racine
   unbound-checkconf -o access-control 2>/dev/null | sed 's/^/acl=/'
   unbound-control list_forwards 2>/dev/null | sed 's/^/forward=/'
   return 0
@@ -67,6 +70,57 @@ etat() {
 stats() {
   unbound-control stats_noreset 2>/dev/null | grep -E '^(total\.num\.|total\.recursion\.time\.avg|time\.up|num\.query\.type\.|num\.answer\.rcode\.)'
   return 0
+}
+
+# Fichier root.hints utilise par Unbound, et s'il nous revient de le modifier
+chemin_racine() {
+  RACINE=$(unbound-checkconf -o root-hints 2>/dev/null | tr -d '"' | head -1)
+  case "$RACINE" in
+    "") ETAT_RACINE=integre ;;
+    /usr/*) ETAT_RACINE=paquet ;;
+    /etc/unbound/*|/var/lib/unbound/*) ETAT_RACINE=ok ;;
+    *) ETAT_RACINE=ailleurs ;;
+  esac
+  [[ "$RACINE" != *..* ]] || ETAT_RACINE=ailleurs
+}
+
+# Empreinte des adresses seules, sans les commentaires ni la date
+empreinte_racine() { sed 's/\r//' "$1" | grep -vE '^[[:space:]]*(;.*)?$' | awk '{ $1 = $1; print toupper($0) }' | sort | sha256sum | cut -d' ' -f1; }
+
+etat_racine() {
+  local date=""
+  chemin_racine
+  if [ -n "$RACINE" ] && [ -f "$RACINE" ]; then
+    date=$(sed -nE 's/^;.*last update:[[:space:]]+([A-Z][a-z]+ [0-9]{1,2}, [0-9]{4}).*/\1/p' "$RACINE" | head -1)
+    echo "racine=$ETAT_RACINE|$date|$(empreinte_racine "$RACINE")"
+  else
+    echo "racine=$ETAT_RACINE||"
+  fi
+}
+
+racine() {
+  local utiles cible
+  chemin_racine
+  [ "$ETAT_RACINE" = ok ] || { echo "$ETAT_RACINE"; return 0; }
+  TMP=$(mktemp -d) || erreur "Dossier temporaire impossible"
+  trap 'rm -rf "$TMP"' EXIT
+  head -c 20001 > "$TMP/neuf"
+  [ "$(stat -c %s "$TMP/neuf")" -le 20000 ] || erreur "Fichier trop long"
+  utiles=$(grep -vE '^(;[[:print:]]*)?$' "$TMP/neuf")
+  if grep -qvE '^\.[[:space:]]+[0-9]+[[:space:]]+NS[[:space:]]+[A-M]\.ROOT-SERVERS\.NET\.$|^[A-M]\.ROOT-SERVERS\.NET\.[[:space:]]+[0-9]+[[:space:]]+(A[[:space:]]+[0-9.]+|AAAA[[:space:]]+[0-9A-Fa-f:]+)$' <<<"$utiles" ||
+     [ "$(grep -cE '[[:space:]]NS[[:space:]]' <<<"$utiles")" != 13 ] || [ "$(grep -cE '[[:space:]]A[[:space:]]' <<<"$utiles")" -lt 13 ]; then
+    erreur "Ce n'est pas la liste des serveurs racine"
+  fi
+  if [ -f "$RACINE" ] && cmp -s "$TMP/neuf" "$RACINE"; then echo inchange; return 0; fi
+  cible=$(readlink -m "$RACINE")
+  [ ! -f "$cible" ] || cp -p "$cible" "$TMP/ancien"
+  if ! install -m 644 "$TMP/neuf" "$cible.nouveau" || ! mv -f "$cible.nouveau" "$cible"; then erreur "Ecriture impossible"; fi
+  if ! unbound-checkconf >/dev/null 2>&1 || ! recharger leger || ! vivant; then
+    if [ -f "$TMP/ancien" ]; then cp -p "$TMP/ancien" "$cible"; else rm -f "$cible"; fi
+    recharger complet
+    erreur "Liste refusee par Unbound, ancienne version remise"
+  fi
+  echo ecrit
 }
 
 modele() {
@@ -89,6 +143,8 @@ compter() {
       n = split(substr($0, RSTART + RLENGTH), c, " ")
       if (n < 6 || c[4] != "IN" || c[1] !~ /^[0-9a-fA-F.:]+$/ || c[2] !~ /^[!-~]+\.$/ || c[5] !~ /^[A-Z]+$/) next
       site = tolower(substr(c[2], 1, length(c[2]) - 1))
+      # Questions posees par unbound-gui (pays des serveurs) : tout en majuscules
+      if (c[2] ~ /[A-Z]/ && c[2] !~ /[a-z]/) next
       if (site == "" || site ~ /\.arpa$/) next
       bloque = 0
       if (c[5] == "NXDOMAIN") {
@@ -195,6 +251,8 @@ case "${cmd:-}" in
   etat) etat ;;
   stats) stats ;;
   modele) modele ;;
+  racine) racine ;;
+  ecoute) unbound-checkconf -o interface 2>/dev/null ;;
   journal) journal "${arg:-}" "${arg2:-}" ;;
   appliquer) appliquer "${arg:-}" ;;
   *) erreur "Commande refusee" ;;

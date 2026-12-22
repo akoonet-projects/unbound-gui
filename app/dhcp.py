@@ -1,4 +1,4 @@
-"""Lecture de la configuration et des baux d'ISC dhcpd. Aucune ecriture."""
+"""Lecture de la configuration et des baux d'ISC dhcpd, IPv4 et IPv6. Aucune ecriture."""
 import calendar
 import ipaddress
 import re
@@ -12,7 +12,7 @@ def blocs(texte):
     pile, mots = [[]], []
     for m in JETON.finditer(texte):
         if m[1] is not None:
-            mots.append(re.sub(r'\\(\d{3})', lambda x: chr(int(x[1], 8) % 256), m[1]).replace('\\"', '"').replace('\\\\', '\\'))
+            mots.append(re.sub(r'\\([0-7]{3}|.)', lambda x: chr(int(x[1], 8) % 256) if len(x[1]) == 3 else x[1], m[1], flags=re.S))
         elif m[2] == '{':
             contenu = []
             pile[-1].append((mots or [''], contenu))
@@ -35,7 +35,7 @@ def blocs(texte):
 
 def ip(x):
     try:
-        return str(ipaddress.IPv4Address(x))
+        return str(ipaddress.ip_address(x))
     except ValueError:
         return ''
 
@@ -45,8 +45,33 @@ def propre(nom):
     return re.sub(r'[^\w.\- ]', '', str(nom))[:63].strip(' .-')
 
 
+def cle_tri(x):
+    a = ipaddress.ip_address(x)
+    return a.version, int(a)
+
+
+def mac_du_duid(octets):
+    """Adresse MAC contenue dans un identifiant DHCPv6 (DUID-LLT ou DUID-LL sur Ethernet)."""
+    if octets[:4] == b'\0\1\0\1' and len(octets) == 14:
+        return octets[8:].hex(':')
+    if octets[:4] == b'\0\3\0\1' and len(octets) == 10:
+        return octets[4:].hex(':')
+    return ''
+
+
+def bornes6(mots):
+    """range6 debut fin | range6 reseau/112 [temporary]"""
+    if mots and '/' in mots[0]:
+        try:
+            n = ipaddress.IPv6Network(mots[0], strict=False)
+            return [str(n[0]), str(n[-1])]
+        except ValueError:
+            return []
+    return [x for x in map(ip, mots) if x][:2]
+
+
 def lire_config(texte):
-    """-> reservations, plages dynamiques, et DNS annonces par sous-reseau."""
+    """-> reservations, plages dynamiques, et DNS annonces par sous-reseau. IPv4 ou IPv6."""
     r = {'reservations': [], 'plages': [], 'dns': []}
 
     def option(contenu, nom):
@@ -55,33 +80,47 @@ def lire_config(texte):
                 return mots[2:]
         return None
 
-    def parcourir(contenu, dns, reseau):
-        d = option(contenu, 'domain-name-servers')
+    def serveurs_dns(c):
+        d = option(c, 'domain-name-servers')
+        return option(c, 'dhcp6.name-servers') if d is None else d
+
+    def parcourir(contenu, dns):
+        d = serveurs_dns(contenu)
         dns = dns if d is None else d
         for mots, c in contenu:
             if mots[0] == 'range':
                 bornes = [x for x in map(ip, mots[1:]) if x]
                 if bornes:
                     r['plages'].append([bornes[0], bornes[-1]])
+            elif mots[0] == 'range6':
+                bornes = bornes6(mots[1:])
+                if bornes:
+                    r['plages'].append([bornes[0], bornes[-1]])
             elif mots[0] == 'host' and c is not None and len(mots) > 1:
                 mac = next((m[2].lower() for m, _ in c if m[0] == 'hardware' and len(m) > 2), '')
+                if not mac:
+                    duid = next((m[-1] for m, _ in c if m[0] == 'host-identifier'), '')
+                    try:
+                        mac = mac_du_duid(bytes(int(o, 16) for o in duid.split(':')))
+                    except ValueError:
+                        mac = ''
                 nom = propre((option(c, 'host-name') or [mots[1]])[0])
                 for m, _ in c:
-                    if m[0] == 'fixed-address':
+                    if m[0] in ('fixed-address', 'fixed-address6'):
                         r['reservations'] += [{'ip': a, 'mac': mac, 'nom': nom} for a in map(ip, m[1:]) if a]
-            elif mots[0] == 'subnet' and c is not None and len(mots) >= 4:
+            elif mots[0] in ('subnet', 'subnet6') and c is not None and len(mots) >= 2:
                 try:
-                    n = str(ipaddress.IPv4Network(f'{mots[1]}/{mots[3]}'))
-                except ValueError:
+                    n = str(ipaddress.ip_network(mots[1] if mots[0] == 'subnet6' else f'{mots[1]}/{mots[3]}'))
+                except (ValueError, IndexError):
                     continue
                 avant = len(r['plages'])
-                parcourir(c, dns, n)
-                d = option(c, 'domain-name-servers')
+                parcourir(c, dns)
+                d = serveurs_dns(c)
                 if len(r['plages']) > avant or d is not None:      # sinon, reseau seulement declare
                     r['dns'].append({'reseau': n, 'serveurs': dns if d is None else d})
             elif c is not None:
-                parcourir(c, dns, reseau)
-    parcourir(blocs(texte), [], '')
+                parcourir(c, dns)
+    parcourir(blocs(texte), [])
     return r
 
 
@@ -117,44 +156,83 @@ def lire_baux(texte, maintenant=None):
     return [b for b in baux.values() if b['actif'] and (b['fin'] is None or b['fin'] > maintenant)]
 
 
+def lire_baux6(texte, maintenant=None):
+    """Baux IPv6 : un bloc ia-na (ou ia-ta) par appareil, avec ses adresses."""
+    maintenant, baux = maintenant or time.time(), {}
+    for mots, c in blocs(texte):
+        if mots[0] not in ('ia-na', 'ia-ta') or c is None or len(mots) < 2:
+            continue
+        mac = mac_du_duid(mots[1].encode('latin-1', 'replace')[4:])       # 4 octets d'IAID, puis le DUID
+        for m, a in c:
+            if m[0] != 'iaaddr' or a is None or len(m) < 2 or not ip(m[1]):
+                continue
+            b = {'ip': ip(m[1]), 'mac': mac, 'nom': '', 'fin': 0, 'actif': False}
+            for x, _ in a:
+                if x[0] == 'ends':
+                    b['fin'] = instant(x[1:])
+                elif x[:2] == ['binding', 'state']:
+                    b['actif'] = x[2:3] == ['active']
+            baux[b['ip']] = b
+    return [b for b in baux.values() if b['actif'] and (b['fin'] is None or b['fin'] > maintenant)]
+
+
 def appareils(config, baux):
-    """Reservations et baux reunis. Si une adresse reservee est prise par un autre, les deux
-    figurent : d'abord celui qui l'utilise vraiment."""
+    """Une ligne par adresse IPv4, avec les adresses IPv6 du meme appareil. Si une adresse reservee
+    est prise par un autre, les deux figurent : d'abord celui qui l'utilise vraiment."""
     r = [{**x, 'reserve': True, 'fin': None} for x in config['reservations']]
-    macs = {(x['ip'], x['mac']) for x in r}
-    r += [{'ip': b['ip'], 'mac': b['mac'], 'nom': b['nom'], 'reserve': False, 'fin': b['fin']} for b in baux if (b['ip'], b['mac']) not in macs]
-    return sorted(r, key=lambda x: (ipaddress.IPv4Address(x['ip']), x['reserve']))
+    connus = {(x['ip'], x['mac']) for x in r}
+    r += [{'ip': b['ip'], 'mac': b['mac'], 'nom': b['nom'], 'reserve': False, 'fin': b['fin']} for b in baux if (b['ip'], b['mac']) not in connus]
+    r.sort(key=lambda x: (*cle_tri(x['ip']), x['reserve']))
+    lignes = [{**x, 'ip6': []} for x in r if ':' not in x['ip']]
+    for x in r:
+        if ':' not in x['ip']:
+            continue
+        a = {'ip': x['ip'], 'reserve': x['reserve'], 'fin': x['fin']}
+        meme = next((l for l in lignes if (x['mac'] and l['mac'] == x['mac']) or (x['reserve'] and l['reserve'] and x['nom'] and l['nom'] == x['nom'])), None)
+        if meme:
+            meme['ip6'].append(a)
+            meme['nom'] = meme['nom'] or x['nom']
+        else:
+            lignes.append({'ip': '', 'mac': x['mac'], 'nom': x['nom'], 'reserve': x['reserve'], 'fin': x['fin'], 'ip6': [a]})
+    return lignes
 
 
 def alertes(config, noms, serveurs, baux=()):
-    """noms : {nom local: [adresses IPv4]} ; serveurs : {nom: adresse} des serveurs Unbound geres."""
+    """noms : {nom local: [adresses]} ; serveurs : {adresse: nom} des serveurs Unbound geres."""
     r = []
     reserves = {x['ip'] for x in config['reservations']}
-    plages = [(int(ipaddress.IPv4Address(a)), int(ipaddress.IPv4Address(b)), a, b) for a, b in config['plages']]
+    plages = [(cle_tri(a), cle_tri(b), a, b) for a, b in config['plages']]
+
+    def plage(i):
+        return next((p for p in plages if ip(i) and p[0] <= cle_tri(i) <= p[1]), None)
     for nom, ips in noms.items():
         for i in ips:
-            p = next((p for p in plages if ip(i) and p[0] <= int(ipaddress.IPv4Address(i)) <= p[1]), None)
-            if p and i not in reserves:
+            p = plage(i)
+            if p and ip(i) not in reserves:
                 r.append(f'{nom} pointe vers {i}, que le DHCP peut donner à un autre appareil (plage {p[2]} à {p[3]}). Réservez une adresse hors de cette plage.')
     # ISC dhcpd peut donner une adresse reservee si elle est aussi dans une plage
     en_cours = {b['ip']: b for b in baux}
     for x in config['reservations']:
-        p = next((p for p in plages if p[0] <= int(ipaddress.IPv4Address(x['ip'])) <= p[1]), None)
-        b = en_cours.get(x['ip'])
-        if b and b['mac'] != x['mac']:
+        p, b = plage(x['ip']), en_cours.get(x['ip'])
+        if b and b['mac'] and x['mac'] and b['mac'] != x['mac']:
             r.append(f"{x['ip']} est réservée à {x['nom']}, mais utilisée par {b['nom'] or b['mac']} : conflit d'adresse possible. Choisissez une adresse hors des plages dynamiques.")
         elif p:
             r.append(f"{x['ip']}, réservée à {x['nom']}, est dans une plage dynamique ({p[2]} à {p[3]}) : dhcpd peut la donner à un autre appareil.")
-    connus = {a: n for n, a in serveurs.items() if ip(a)}
+    connus = {ip(a): n for a, n in serveurs.items() if ip(a)}
     for d in config['dns']:
+        v = ipaddress.ip_network(d['reseau']).version
+        ici = {a: n for a, n in connus.items() if ipaddress.ip_address(a).version == v}
+        if not ici:                       # adresses de vos serveurs inconnues dans cette version : rien a comparer
+            continue
         donnes = [ip(x) or x for x in d['serveurs']]
         if not donnes:
-            r.append(f"{d['reseau']} : le DHCP n'annonce aucun serveur DNS.")
+            if v == 4:                    # en IPv6, le routeur peut s'en charger
+                r.append(f"{d['reseau']} : le DHCP n'annonce aucun serveur DNS.")
             continue
-        autres = [x for x in donnes if ip(x) and x not in connus]
+        autres = [x for x in donnes if ip(x) and x not in ici]
         if autres:
             r.append(f"{d['reseau']} : le DHCP annonce aussi {', '.join(autres)}, qui n'est pas géré ici. Les appareils peuvent y contourner la blacklist et les noms locaux.")
-        absents = [n for a, n in connus.items() if a not in donnes]
+        absents = sorted(set(ici.values()) - {ici[a] for a in donnes if a in ici})
         if absents and len(autres) < len(donnes):
             r.append(f"{d['reseau']} : le DHCP n'annonce pas {', '.join(absents)}.")
     return r

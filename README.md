@@ -78,7 +78,7 @@ Pour la copie :
 
 ## Relier un serveur DHCP
 
-Facultatif, pour **ISC dhcpd** en IPv4. L'interface lit sa configuration et ses baux, **sans pouvoir les modifier** :
+Facultatif, pour **ISC dhcpd**, en IPv4 et IPv6 (`dhcpd.conf` et `dhcpd6.conf`). L'interface lit sa configuration et ses baux, **sans pouvoir les modifier** :
 
 1. Dans l'onglet Appareils, cliquez sur « Relier un serveur DHCP » et indiquez son adresse.
 2. Lancez en root, sur le serveur DHCP, la commande affichée.
@@ -89,7 +89,7 @@ Vous obtenez :
 - le nom des appareils dans les statistiques ;
 - des alertes : adresse réservée mais aussi donnée dans une plage dynamique, nom local vers une adresse dynamique, serveur DNS annoncé par le DHCP mais non géré ici, ou l'inverse.
 
-La liste des appareils est lue à chaque affichage et n'est pas enregistrée par l'interface. Les secrets de la configuration DHCP sont masqués avant l'envoi. Les appareils en IPv6 n'y figurent pas.
+La liste des appareils est lue à chaque affichage et n'est pas enregistrée par l'interface. Les secrets de la configuration DHCP sont masqués avant l'envoi. Les adresses IPv6 d'un appareil sont rattachées à son adresse IPv4 grâce à son adresse MAC, quand son identifiant DHCPv6 la contient. Les appareils qui choisissent seuls leur adresse IPv6 (SLAAC) n'y figurent pas.
 
 ![Appareils](docs/screenshots/appareils.png)
 
@@ -133,6 +133,8 @@ Cette fonction se règle en bas de l'onglet Statistiques :
 | Sites seulement | Les sites demandés, sans l'adresse des appareils : elle ne quitte pas le serveur Unbound. |
 | Sites et appareils | Les sites demandés par chaque adresse IP. |
 
+Une option ajoute le **pays des serveurs** : l'interface demande à vos DNS l'adresse IPv4 de chaque site, puis cherche son pays dans une base téléchargée chaque mois ([ip-location-db](https://github.com/sapics/ip-location-db), domaine public). Aucun site n'est transmis à un service de géolocalisation. C'est le pays où l'adresse est déclarée : les grands services mondiaux y figurent souvent aux États-Unis, même s'ils répondent depuis un autre pays.
+
 Les données sont comptées par heure et gardées 7 jours, réglables de 1 à 30. Rien de ce qui précède l'activation n'est lu.
 
 La fonction s'appuie sur le journal d'Unbound, qui doit contenir les réponses. Dans la section `server:` de `unbound.conf` :
@@ -146,6 +148,10 @@ Ce journal existe sur chaque serveur indépendamment de l'interface : la désact
 **Ces données montrent la navigation des utilisateurs.** Informez-les et, dans un cadre professionnel, vérifiez vos obligations (RGPD).
 
 ![Sites demandés](docs/screenshots/sites.png)
+
+## Serveurs racine
+
+L'onglet Serveurs montre la date de la liste des serveurs racine (`root.hints`) de chaque serveur et permet de la mettre à jour, à la demande ou chaque mois. Elle vient d'[InterNIC](https://www.internic.net/domain/named.root), est contrôlée, puis chargée par Unbound ; en cas de refus, l'ancienne est remise. Si `root-hints` n'est pas défini, Unbound utilise sa liste intégrée et il n'y a rien à faire.
 
 ## Prometheus, Grafana et Zabbix
 
@@ -187,7 +193,7 @@ Seule une empreinte (scrypt) est gardée, dans le volume `donnees` : le mot de p
 
 | Élément | Rôle |
 |---|---|
-| `/usr/local/sbin/unbound-gui-agent` | lit les statistiques et le journal d'Unbound, lit et applique les cinq fichiers ci-dessous, rien d'autre |
+| `/usr/local/sbin/unbound-gui-agent` | lit les statistiques et le journal d'Unbound, lit et applique les cinq fichiers ci-dessous, et met à jour `root.hints` sur demande |
 | compte `unboundgui` | sans mot de passe, limité à l'agent |
 | `/etc/unbound/a-records.conf` | noms locaux et résolution inverse ; gardé tel quel s'il existe |
 | `/etc/unbound/blacklist/gestion-manuel.conf` | blocages manuels et exceptions |

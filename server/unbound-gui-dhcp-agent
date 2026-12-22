@@ -1,23 +1,26 @@
 #!/bin/bash
 # Agent installe sur le serveur DHCP (ISC dhcpd), lance en root via sudo par la
 # cle SSH de l'interface. Une seule commande, en lecture seule :
-#   lire -> configuration de dhcpd (secrets masques), puis ses baux
+#   lire -> configuration de dhcpd (secrets masques) puis baux, en IPv4 et en IPv6
 set -uo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 erreur() { echo "$1" >&2; exit 1; }
 [ "${1:-}" = lire ] || erreur "Commande refusee"
 
-CONF=/etc/dhcp/dhcpd.conf BAUX=/var/lib/dhcp/dhcpd.leases
-# Emplacements reels : ceux du processus dhcpd IPv4 en marche
+CONF4=/etc/dhcp/dhcpd.conf BAUX4=/var/lib/dhcp/dhcpd.leases
+CONF6=/etc/dhcp/dhcpd6.conf BAUX6=/var/lib/dhcp/dhcpd6.leases
+# Emplacements reels : ceux des processus dhcpd en marche
 for p in $(pgrep -x dhcpd); do
   mapfile -d '' -t a < "/proc/$p/cmdline" 2>/dev/null || continue
-  [[ " ${a[*]} " != *" -6 "* ]] || continue
+  v=4; [[ " ${a[*]} " != *" -6 "* ]] || v=6
   for ((i = 1; i < ${#a[@]}; i++)); do
-    case "${a[$i]}" in -cf) CONF="${a[$((i + 1))]:-$CONF}" ;; -lf) BAUX="${a[$((i + 1))]:-$BAUX}" ;; esac
+    case "${a[$i]}" in
+      -cf) if [ $v = 4 ]; then CONF4="${a[$((i + 1))]:-$CONF4}"; else CONF6="${a[$((i + 1))]:-$CONF6}"; fi ;;
+      -lf) if [ $v = 4 ]; then BAUX4="${a[$((i + 1))]:-$BAUX4}"; else BAUX6="${a[$((i + 1))]:-$BAUX6}"; fi ;;
+    esac
   done
-  break
 done
-[ -f "$CONF" ] || erreur "Configuration de dhcpd introuvable : $CONF"
+[ -f "$CONF4" ] || [ -f "$CONF6" ] || erreur "Configuration de dhcpd introuvable : $CONF4 ou $CONF6"
 
 # Suit les lignes include, sans boucle
 declare -A VUS=()
@@ -28,6 +31,14 @@ montrer() {
   cat -- "$1"; echo
   while IFS= read -r f; do montrer "$f"; done < <(sed 's/#.*//' "$1" | grep -oE '(^|[[:space:];{}])include[[:space:]]+"[^"]+"' | sed 's/.*"\(.*\)"/\1/')
 }
-montrer "$CONF" | sed -zE 's/((secret|password)[[:space:]]+)[^;]*;/\1masque;/gI'
-echo "#=baux=#"
-[ ! -f "$BAUX" ] || tail -c 20000000 "$BAUX"
+section() {   # $1 = 4 ou 6, $2 = configuration, $3 = baux
+  VUS=()
+  echo "#=conf$1=#"
+  montrer "$2" | sed -zE 's/((secret|password)[[:space:]]+)[^;]*;/\1masque;/gI'
+  echo "#=baux$1=#"
+  [ ! -f "$3" ] || tail -c 20000000 "$3"
+  echo
+}
+section 4 "$CONF4" "$BAUX4"
+section 6 "$CONF6" "$BAUX6"
+echo "#=fin=#"

@@ -30,6 +30,8 @@ from flask import Flask, Response, jsonify, request, send_from_directory, sessio
 from werkzeug.exceptions import HTTPException
 
 import dhcp as H
+import pays as P
+import racine as Z
 import regles as R
 from regles import Refus
 
@@ -311,17 +313,21 @@ def generer_listes(f, regenerer=False):
     return R.ecrire_blocs(R.compacter(d, set(exceptions) | locaux, bloques))
 
 
-def telecharger(s):
-    req = urllib.request.Request(s['url'], headers={'User-Agent': 'unbound-gui'})
+def recuperer(url):
+    req = urllib.request.Request(url, headers={'User-Agent': 'unbound-gui'})
     brut, limite = b'', time.monotonic() + 120
     with urllib.request.urlopen(req, timeout=30) as r:
         while morceau := r.read(1 << 20):
             brut += morceau
             if len(brut) > 50_000_000:
-                raise Refus('Liste de plus de 50 Mo')
+                raise Refus('Fichier de plus de 50 Mo')
             if time.monotonic() > limite:
                 raise Refus('Téléchargement trop long')
-    d = R.extraire(brut.decode('utf-8', 'replace'))
+    return brut
+
+
+def telecharger(s):
+    d = R.extraire(recuperer(s['url']).decode('utf-8', 'replace'))
     avant = len(cache(s))
     if not d:
         raise Refus('Aucun domaine trouvé dans ce fichier')
@@ -351,6 +357,47 @@ def appliquer_listes(action):
     return pousser(tous, neuf, action, avant=f)
 
 
+# ---------- serveurs racine ----------
+
+def reglage_racine():
+    return {'auto': False, 'verifie': '', 'date': '', 'empreinte': '', **lire_json('racine.json', {})}
+
+
+MESSAGES_RACINE = {'ecrit': 'Mis à jour', 'inchange': 'Déjà à jour', 'integre': 'Utilise la liste intégrée à Unbound : rien à faire',
+                   'paquet': 'Liste gérée par un paquet du système : rien à faire', 'ailleurs': 'Fichier root.hints hors de /etc/unbound : non modifié'}
+
+
+def maj_racine():
+    try:
+        z = Z.verifier(recuperer(Z.URL).decode('ascii', 'replace'))
+    except Refus:
+        raise
+    except Exception as e:
+        raise Refus(f'Liste des serveurs racine non récupérée : {e}') from e
+
+    def un(nom):
+        try:
+            r = ssh(nom, 'racine', z['texte'].encode()).decode(errors='replace').strip()
+            return {'serveur': nom, 'ok': True, 'message': MESSAGES_RACINE.get(r, r)}
+        except (Injoignable, Rejet) as e:
+            return {'serveur': nom, 'ok': False, 'message': 'agent à mettre à jour avec la commande de l\'onglet Serveurs' if 'Commande refusee' in str(e) else str(e)}
+    with VERROU:
+        res = list(POOL.map(un, list(SERVEURS)))
+        ecrire_json('racine.json', {**reglage_racine(), 'verifie': datetime.datetime.now().isoformat(timespec='seconds'), 'date': z['date'], 'empreinte': z['empreinte']})
+    return res
+
+
+def entretien():
+    """Chaque nuit : ce qui ne change qu'environ une fois par mois."""
+    mois = datetime.datetime.now() - datetime.timedelta(days=30)
+    z = reglage_racine()
+    if z['auto'] and (not z['verifie'] or datetime.datetime.fromisoformat(z['verifie']) < mois):
+        maj_racine()
+    f = DATA / 'pays.csv'
+    if reglages()['pays'] and (not f.exists() or f.stat().st_mtime < mois.timestamp()):
+        maj_pays()
+
+
 def planificateur():
     while True:
         m = datetime.datetime.now()
@@ -365,6 +412,10 @@ def planificateur():
                     appliquer_listes('Mise à jour quotidienne des listes')
         except Exception as e:
             print('Mise à jour des listes :', e, flush=True)
+        try:
+            entretien()
+        except Exception as e:
+            print('Entretien :', e, flush=True)
 
 
 # ---------- web ----------
@@ -502,10 +553,11 @@ def etat():
         v = dict(x.split('=', 1) for x in l if '=' in x and not x.startswith(('Version', 'acl=', 'forward=')))
         acl = {(R.reseau_valide(m[0]), m[1]) for x in l if x.startswith('acl=') and len(m := x[4:].split()) == 2}
         red = [x[8:].split() for x in l if x.startswith('forward=')]
+        rac = (v.get('racine') or '').split('|')
         q, h = float(v.get('total.num.queries', 0)), float(v.get('total.num.cachehits', 0))
         return {'nom': nom, 'version': l[0].replace('Version ', '') if l else '?', 'actif': v.get('actif') == 'oui',
                 'requetes': int(q), 'cache': round(100 * h / q, 1) if q else None, 'duree': int(float(v.get('time.up', 0))),
-                'acl': sorted(acl), 'redirections': [{'nom': R.cle(m[0]), 'adresses': [a for a in m[1:] if R.ADRESSE.match(a.split('#')[0])]} for m in red if m]}
+                'racine': dict(zip(('etat', 'date', 'empreinte'), rac)) if len(rac) == 3 else None, 'acl': sorted(acl), 'redirections': [{'nom': R.cle(m[0]), 'adresses': [a for a in m[1:] if R.ADRESSE.match(a.split('#')[0])]} for m in red if m]}
     return jsonify(list(POOL.map(un, list(SERVEURS))))
 
 
@@ -843,6 +895,7 @@ def base():
     b.execute('PRAGMA secure_delete = ON')
     b.execute('CREATE TABLE IF NOT EXISTS sites (heure INTEGER, site TEXT, appareil TEXT, n INTEGER, bloques INTEGER, PRIMARY KEY (heure, site, appareil)) WITHOUT ROWID')
     b.execute('CREATE TABLE IF NOT EXISTS curseurs (serveur TEXT PRIMARY KEY, curseur TEXT)')
+    b.execute('CREATE TABLE IF NOT EXISTS pays (site TEXT PRIMARY KEY, pays TEXT, ts INTEGER) WITHOUT ROWID')
     return b
 
 
@@ -886,7 +939,7 @@ VERROU_SITES = threading.Lock()
 
 
 def reglages():
-    return {'mode': 'non', 'jours': 7, **lire_json('journal.json', {})}
+    return {'mode': 'non', 'jours': 7, 'pays': False, **lire_json('journal.json', {})}
 
 
 def relever_sites():
@@ -918,6 +971,79 @@ def relever_sites():
             b.execute('DELETE FROM sites WHERE heure < ?', (heure - r['jours'] * 86400,))
 
 
+BASE_PAYS = {'date': 0, 'base': None}
+ERREUR_PAYS = {'texte': ''}
+
+
+def maj_pays():
+    brut = recuperer(P.URL)
+    if hashlib.sha256(brut).hexdigest() not in recuperer(P.EMPREINTE).decode('ascii', 'replace'):
+        raise Refus('Base des pays altérée ou en cours de mise à jour : réessayez plus tard')
+    texte = brut.decode('ascii', 'replace')
+    P.Base(texte)                         # refuse une base illisible avant de remplacer l'ancienne
+    ecrire('pays.csv', texte)
+
+
+def base_pays():
+    f = DATA / 'pays.csv'
+    if BASE_PAYS['date'] != f.stat().st_mtime:
+        BASE_PAYS.update(base=P.Base(f.read_text()), date=f.stat().st_mtime)
+    return BASE_PAYS['base']
+
+
+def relever_pays():
+    """Cherche le pays des sites pas encore connus, les plus demandes d'abord. L'adresse est
+    demandee a vos serveurs Unbound, en majuscules : l'agent ignore ces questions."""
+    if not reglages()['pays'] or reglages()['mode'] == 'non':
+        return
+    t = int(time.time())
+    with contextlib.closing(base()) as b:
+        sites = [s for s, _ in b.execute("""SELECT s.site, SUM(s.n - s.bloques) v FROM sites s LEFT JOIN pays p ON p.site = s.site
+            WHERE p.ts IS NULL OR p.ts < ? GROUP BY s.site HAVING v > 0 ORDER BY v DESC LIMIT 500""", (t - 30 * 86400,))]
+    sites = [s for s in sites if re.search('[a-z]', s)]
+    if not sites:
+        return
+    b_pays, hotes = base_pays(), [s['hote'] for s in SERVEURS.values() if R.est_ip(s['hote'])]
+
+    def demander(site):
+        """-> (code, reussi) ; code vide si aucun serveur ne repond"""
+        for h in hotes:
+            try:
+                r = dns.query.udp(dns.message.make_query(site.upper(), 'A'), h, 3, PORT_DNS)
+            except (dns.exception.DNSException, OSError, UnicodeError, ValueError):
+                continue
+            if r.rcode() == dns.rcode.REFUSED:
+                continue
+            ips = [x.address for s in r.answer for x in s if x.rdtype == dns.rdatatype.A]
+            return (b_pays.pays(ips[0]), True) if ips else ('ZZ', False)
+        return '', False
+    ERREUR_PAYS['texte'] = ''
+    if not any(demander(s)[0] for s in sites[:3]):
+        ERREUR_PAYS['texte'] = 'Vos serveurs DNS ne répondent pas à l\'interface : autorisez l\'adresse du serveur Docker dans l\'onglet Réseaux autorisés.'
+        return
+    # Sans reponse ou sans adresse : nouvel essai le lendemain
+    lignes = [(s, c or 'ZZ', t if ok else t - 29 * 86400) for s, (c, ok) in zip(sites, POOL.map(demander, sites))]
+    with VERROU_SITES, contextlib.closing(base()) as b, b:
+        if reglages()['pays']:
+            b.executemany('INSERT OR REPLACE INTO pays VALUES (?, ?, ?)', lignes)
+            b.execute('DELETE FROM pays WHERE site NOT IN (SELECT site FROM sites)')
+
+
+@app.get('/api/racine')
+def racine():
+    return jsonify(reglage_racine())
+
+
+@app.post('/api/racine')
+def racine_agir():
+    c = corps()
+    if 'auto' in c:
+        with VERROU:
+            ecrire_json('racine.json', {**reglage_racine(), 'auto': bool(c['auto'])})
+        return jsonify(ok=True)
+    return jsonify(resultats=maj_racine())
+
+
 @app.post('/api/journal')
 def journal():
     c = corps()
@@ -926,10 +1052,20 @@ def journal():
         raise Refus('Choisissez une durée entre 1 et 30 jours')
     if mode != 'non' and not MESURE:
         raise Refus('Les relevés sont désactivés : mettez MESURE_MINUTES à 5 dans .env')
+    pays = bool(c.get('pays')) and mode != 'non'
+    if pays and not (DATA / 'pays.csv').exists():
+        try:
+            maj_pays()
+        except Refus:
+            raise
+        except Exception as e:
+            raise Refus(f'Base des pays non téléchargée : {e}') from e
     with VERROU_SITES:
         avant = reglages()
-        ecrire_json('journal.json', {'mode': mode, 'jours': jours})
+        ecrire_json('journal.json', {'mode': mode, 'jours': jours, 'pays': pays})
         with contextlib.closing(base()) as b, b:
+            if not pays:
+                b.execute('DELETE FROM pays')
             if mode == 'non':             # desactiver efface tout
                 b.execute('DELETE FROM sites')
             elif mode == 'sites':         # oublie les appareils deja enregistres
@@ -940,6 +1076,8 @@ def journal():
                 b.execute('DELETE FROM curseurs')   # on ne lit jamais ce qui precede l'activation
         ETATS.clear()
     relever_sites()
+    if pays:
+        POOL.submit(relever_pays)
     return jsonify(ok=True)
 
 
@@ -955,7 +1093,18 @@ def sites():
         haut = b.execute(f'SELECT site, SUM(n) t, SUM(bloques) FROM sites WHERE {filtre} GROUP BY site ORDER BY t DESC, site LIMIT 20', p).fetchall()
         noirs = b.execute(f'SELECT site, SUM(bloques) t FROM sites WHERE {filtre} AND bloques > 0 GROUP BY site ORDER BY t DESC, site LIMIT 20', p).fetchall()
         gens = b.execute("SELECT appareil, SUM(n) t, SUM(bloques) FROM sites WHERE heure > ? AND appareil != '' GROUP BY appareil ORDER BY t DESC LIMIT 100", p[:1]).fetchall()
-    return jsonify(**r, etats=ETATS, demandes=haut, bloques=noirs, appareils=gens, minutes=MESURE)
+    pays = {}
+    if r['pays']:
+        with contextlib.closing(base()) as b:
+            for site, code, n in b.execute(f"""SELECT s.site, COALESCE(p.pays, '?'), SUM(s.n - s.bloques) v FROM sites s LEFT JOIN pays p ON p.site = s.site
+                    WHERE {filtre} GROUP BY s.site HAVING v > 0 ORDER BY v DESC""", p):
+                x = pays.setdefault(code, [code, 0, 0, []])
+                x[1] += n
+                x[2] += 1
+                if len(x[3]) < 4:
+                    x[3].append(site)
+    parpays = sorted(pays.values(), key=lambda x: (x[0] in ('?', 'ZZ'), -x[1]))
+    return jsonify(**{**r, 'pays': r['pays']}, parpays=parpays, erreur_pays=ERREUR_PAYS['texte'], etats=ETATS, demandes=haut, bloques=noirs, appareils=gens, minutes=MESURE)
 
 
 def releveur():
@@ -963,6 +1112,7 @@ def releveur():
         try:
             mesurer()
             relever_sites()
+            relever_pays()
         except Exception as e:
             print('Statistiques :', e, flush=True)
         time.sleep(MESURE * 60)
@@ -1094,6 +1244,23 @@ def serveur_supprimer():
 
 # ---------- serveur DHCP (lecture seule) ----------
 
+def adresses_dns():
+    """{adresse: serveur} : adresses d'ecoute des serveurs Unbound, IPv4 et IPv6."""
+    def un(nom):
+        try:
+            l = ssh(nom, 'ecoute').decode(errors='replace').split()
+        except (Injoignable, Rejet):
+            l = []
+        return [a for a in (x.split('@')[0] for x in l) if R.est_ip(a)]
+    srv = SERVEURS
+    r = {v['hote']: n for n, v in srv.items() if R.est_ip(v['hote'])}
+    for nom, l in zip(srv, POOL.map(un, list(srv))):
+        for a in l:
+            if not a.startswith('127.') and a not in ('::1', '0.0.0.0', '::'):
+                r.setdefault(a, nom)
+    return r
+
+
 @app.get('/api/dhcp')
 def dhcp():
     """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
@@ -1102,15 +1269,18 @@ def dhcp():
     if not s:
         return jsonify(r)
     try:
-        conf, sep, baux = ssh_vers(s, 'unboundgui-dhcp', 'lire').decode('utf-8', 'replace').partition('\n#=baux=#\n')
-        if not sep:
-            raise ValueError('réponse incomplète')
-        c = H.lire_config(conf)
-        baux = H.lire_baux(baux)
+        texte = ssh_vers(s, 'unboundgui-dhcp', 'lire').decode('utf-8', 'replace')
+        x = re.split(r'^#=(\w+)=#$', texte, flags=re.M)
+        x = dict(zip(x[1::2], x[2::2]))
+        if not {'conf4', 'baux4', 'conf6', 'baux6', 'fin'} <= set(x):
+            raise ValueError('réponse incomplète, relancez la commande ci-dessous')
+        c4, c6 = H.lire_config(x['conf4']), H.lire_config(x['conf6'])
+        c = {k: c4[k] + c6[k] for k in c4}
+        baux = H.lire_baux(x['baux4']) + H.lire_baux6(x['baux6'])
         r['appareils'] = H.appareils(c, baux)
         ok = [x['f'] for x in lire_tous().values() if x['ok']]
-        noms = {n['nom']: n['a'] for n in R.analyser(ok[0]['a'])['noms']} if ok else {}
-        r['alertes'] = H.alertes(c, noms, {n: v['hote'] for n, v in SERVEURS.items()}, baux)
+        noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok else {}
+        r['alertes'] = H.alertes(c, noms, adresses_dns(), baux)
     except (Injoignable, Rejet) as e:
         r['erreur'] = str(e)
     except (ValueError, RecursionError, IndexError) as e:

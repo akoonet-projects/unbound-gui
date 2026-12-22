@@ -19,7 +19,9 @@ server:
   access-control: 192.168.77.0/24 allow
   domain-insecure: "ancienne.lan"
   log-replies: yes
+  root-hints: "/etc/unbound/root.hints"
 X
+cp tests/root.hints /etc/unbound/root.hints
 if [ -z "${SYSTEMD:-}" ]; then
   printf '  use-syslog: no\n  logfile: /var/log/unbound.log\n' >> /etc/unbound/unbound.conf
   install -o unbound -m 640 /dev/null /var/log/unbound.log
@@ -70,7 +72,8 @@ install -m 755 "$(command -v unbound)" /tmp/faux-dns      # hors du profil AppAr
 /tmp/faux-dns -c /tmp/entreprise.conf
 if [ -x /usr/sbin/dhcpd ]; then       # exemples valides pour le vrai dhcpd, puis lus par l'agent
   cp tests/dhcpd.conf /etc/dhcp/dhcpd.conf; cp tests/dhcpd.leases /var/lib/dhcp/dhcpd.leases
-  mkdir -p /tmp/dhcp; cp tests/dhcpd.leases /tmp/dhcp/; cp tests/dhcpd.conf /tmp/dhcp/
+  cp tests/dhcpd6.conf /etc/dhcp/dhcpd6.conf; cp tests/dhcpd6.leases /var/lib/dhcp/dhcpd6.leases
+  /usr/sbin/dhcpd -6 -t -cf /etc/dhcp/dhcpd6.conf 2>/dev/null
   /usr/sbin/dhcpd -t -cf /etc/dhcp/dhcpd.conf 2>/dev/null
   bash server/setup-dhcp.sh "$(cat "$DATA/ssh/id_ed25519.pub")" "$IP"
 fi

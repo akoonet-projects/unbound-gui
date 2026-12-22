@@ -28,7 +28,7 @@ def test_baux():
 
 def test_alertes():
     c = H.lire_config(CONF)
-    a = H.alertes(c, {'nas.exemple.fr': ['192.168.1.20'], 'imp.exemple.fr': ['192.168.1.150'], 'ext.fr': ['8.8.8.8']}, {'dns1': '192.168.1.2', 'dns2': '192.168.1.3'})
+    a = H.alertes(c, {'nas.exemple.fr': ['192.168.1.20'], 'imp.exemple.fr': ['192.168.1.150'], 'ext.fr': ['8.8.8.8']}, {'192.168.1.2': 'dns1', '192.168.1.3': 'dns2', '2001:db8::1': 'dns1'})
     assert len(a) == 3 and 'imp.exemple.fr' in a[0] and '9.9.9.9' in a[1] and "n'annonce pas dns2" in a[2], a
 
 
@@ -41,7 +41,25 @@ def test_reservation_dans_une_plage():
     assert 'utilisée par iphone' in a[0] and '10.0.0.21' in a[1], a
 
 
+
+def test_ipv6():
+    c = H.lire_config((Path(__file__).parent / 'dhcpd6.conf').read_text())
+    assert c['plages'] == [['2001:db8:1::1000', '2001:db8:1::1fff'], ['2001:db8:2::', '2001:db8:2::ffff']]
+    assert [(x['ip'], x['mac']) for x in c['reservations']] == [('2001:db8:1::20', '00:11:22:33:44:55'), ('2001:db8:1::21', '02:00:00:00:00:09')]
+    b = H.lire_baux6((Path(__file__).parent / 'dhcpd6.leases').read_text(), T)
+    assert [(x['ip'], x['mac']) for x in b] == [('2001:db8:1::1abc', '02:00:00:00:01:04'), ('2001:db8:1::1abd', '02:00:00:00:01:05')]
+    a = H.alertes(c, {'x.fr': ['2001:db8:1::1005']}, {'2001:db8:1::250': 'dns1', '2001:db8:1::251': 'dns2', '192.168.1.2': 'dns1'}, b)
+    assert len(a) == 2 and 'x.fr' in a[0] and '2620:fe::fe' in a[1], a
+    # IPv4 et IPv6 du meme appareil sur une seule ligne
+    v4 = H.lire_config(CONF)
+    l = H.appareils({k: v4[k] + c[k] for k in v4}, [{'ip': '192.168.1.104', 'mac': '02:00:00:00:01:04', 'nom': 'tel', 'fin': None}, *b])
+    assert [(x['nom'], x['ip'], [i['ip'] for i in x['ip6']]) for x in l] == [
+        ('nas', '192.168.1.20', ['2001:db8:1::20']), ('tablette-salon', '192.168.1.41', []), ('tel', '192.168.1.104', ['2001:db8:1::1abc']),
+        ('cam', '', ['2001:db8:1::21']), ('', '', ['2001:db8:1::1abd'])], l
+
+
 def test_texte_abime():
-    for t in ('', '}}}', 'subnet {', 'lease 1.2.3.4 {', 'host "x', 'range;', 'subnet a netmask b { range 1 2; }', '{ }', 'host { }'):
+    for t in ('', '}}}', 'subnet {', 'lease 1.2.3.4 {', 'host "x', 'range;', 'subnet a netmask b { range 1 2; }', '{ }', 'host { }', 'subnet6 x { range6 y; }', 'subnet 1.2.3.4 { }', 'ia-na "" { iaaddr x { } }', 'host a { host-identifier; }'):
         H.lire_config(t)
         H.lire_baux(t)
+        H.lire_baux6(t)
