@@ -55,13 +55,23 @@ function boite(titre, contenu, valider, action, danger) {
     onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await action(b); d.close(); } catch (x) { err.textContent = x.message; } }
   }, h('h2', {}, titre), contenu, err, h('div', { class: 'pied' }, h('button', { type: 'button', onclick: () => d.close() }, 'Annuler'), b)));
   d.showModal();
+  const premier = d.querySelector('input');
+  if (premier && premier.value[0] === '.') premier.setSelectionRange(0, 0);   // nom a completer devant le domaine
 }
 const champ = (id, texte, valeur, aide, mono) => [h('label', { for: id }, texte), h('input', { type: 'text', id, value: valeur || '', class: mono ? 'mono' : '', autocomplete: 'off', spellcheck: 'false' }), aide && h('div', { class: 'aide' }, aide)];
 const caseC = (id, texte, coche, aide) => h('label', { class: 'case' }, h('input', { type: 'checkbox', id, checked: coche }), h('span', {}, texte, aide && h('span', { class: 'aide' }, h('br'), aide)));
 const mots = s => s.split(/[\s,;]+/).filter(Boolean);
 
-function editerNom(n) {
-  const v = n || { nom: '', a: [], aaaa: [], type: 'redirect', inverse: true };
+/* Domaine principal d'un nom : nas.maison.exemple.fr -> exemple.fr, www.exemple.co.uk -> exemple.co.uk */
+function domaineDe(nom) {
+  const x = nom.toLowerCase().split('.'), double = /^(co|com|net|org|gov|gouv|asso|ac|edu)$/.test(x[x.length - 2]) && x[x.length - 1].length === 2;
+  return x.slice(double ? -3 : -2).join('.');
+}
+const replies = new Set((() => { try { return JSON.parse(localStorage.getItem('replies')) || []; } catch { return []; } })());
+const garderReplies = () => { try { localStorage.setItem('replies', JSON.stringify([...replies])); } catch { /* sans stockage : oublie au rechargement */ } };
+
+function editerNom(n, domaine) {
+  const v = n || { nom: domaine ? '.' + domaine : '', a: [], aaaa: [], type: 'redirect', inverse: true };
   boite(n ? 'Modifier ' + n.nom : 'Ajouter un nom', [
     champ('f-nom', 'Nom complet', v.nom, 'Exemple : nas.exemple.fr', true),
     champ('f-a', 'Adresse IPv4', v.a.join(' '), null, true),
@@ -133,6 +143,15 @@ function vueSites() {
   return z;
 }
 
+function changerMdp() {
+  const mdp = (id, t, a) => [h('label', { for: id }, t), h('input', { type: 'password', id, autocomplete: a, required: true })];
+  boite('Changer le mot de passe', [mdp('m-act', 'Mot de passe actuel', 'current-password'), mdp('m-1', 'Nouveau mot de passe', 'new-password'), h('div', { class: 'aide' }, '12 caractères au minimum.'), mdp('m-2', 'Nouveau mot de passe, encore une fois', 'new-password')],
+    'Changer', async () => {
+      if ($('#m-1').value !== $('#m-2').value) throw new Error('Les deux saisies diffèrent');
+      await api('motdepasse', { actuel: $('#m-act').value, nouveau: $('#m-1').value });
+      avis('Mot de passe changé. Les autres sessions sont fermées.');
+    });
+}
 async function serveurChange(chemin, corps, ok) { await api(chemin, corps); await charger(); avis(ok); }
 function editerServeur(s) {
   boite(s ? 'Modifier ' + s.nom : 'Ajouter un serveur', [
@@ -203,19 +222,33 @@ const diff = l => h('pre', { tabindex: 0 }, l.map(x => h('span', { class: /^(---
 
 const VUES = {
   noms() {
-    const corps = h('tbody');
+    const table = h('table', { class: 'noms' });
+    const ligneNom = n => h('tr', {},
+      h('td', {}, h('span', { class: 'mono' }, n.nom), n.alertes.map(a => h('span', { class: 'note' }, a)), n.autres.map(a => h('span', { class: 'aide' }, a))),
+      h('td', {}, n.a.map(i => h('span', { class: 'mono' }, i))), h('td', {}, n.aaaa.map(i => h('span', { class: 'mono' }, i))),
+      h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': 'Modifier ' + n.nom, onclick: () => editerNom(n) }, 'Modifier'),
+        h('button', { class: 'lien danger', 'aria-label': 'Supprimer ' + n.nom, onclick: () => confirmer(`Supprimer ${n.nom} ?`, 'Le nom ne sera plus déclaré localement : Unbound interrogera le DNS public. Sa résolution inverse est retirée aussi.', 'Supprimer', 'nom/supprimer', { nom: n.nom }, 'Nom supprimé') }, 'Supprimer')));
     const maj = () => {
-      const l = D.noms.filter(n => garde(n.nom, ...n.a, ...n.aaaa));
-      corps.replaceChildren(...l.map(n => h('tr', {},
-        h('td', {}, h('span', { class: 'mono' }, n.nom), n.alertes.map(a => h('span', { class: 'note' }, a)), n.autres.map(a => h('span', { class: 'aide' }, a))),
-        h('td', {}, n.a.map(i => h('span', { class: 'mono' }, i))), h('td', {}, n.aaaa.map(i => h('span', { class: 'mono' }, i))),
-        h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': 'Modifier ' + n.nom, onclick: () => editerNom(n) }, 'Modifier'),
-          h('button', { class: 'lien danger', 'aria-label': 'Supprimer ' + n.nom, onclick: () => confirmer(`Supprimer ${n.nom} ?`, 'Le nom ne sera plus déclaré localement : Unbound interrogera le DNS public. Sa résolution inverse est retirée aussi.', 'Supprimer', 'nom/supprimer', { nom: n.nom }, 'Nom supprimé') }, 'Supprimer')))));
-      if (!l.length) corps.append(h('tr', {}, h('td', { colspan: 4, class: 'vide' }, D.noms.length ? 'Aucun nom ne correspond à cette recherche.' : 'Aucun nom local.')));
+      const groupes = new Map();
+      for (const n of D.noms.filter(n => garde(n.nom, ...n.a, ...n.aaaa))) {
+        const d = domaineDe(n.nom);
+        groupes.set(d, [...(groupes.get(d) || []), n]);
+      }
+      const corps = [...groupes].sort(([a], [b]) => a.localeCompare(b)).map(([d, l]) => {
+        const ouvert = Boolean(filtre.trim()) || !replies.has(d), alertes = l.filter(n => n.alertes.length).length;
+        return h('tbody', {}, h('tr', { class: 'groupe' }, h('th', { colspan: 3, scope: 'rowgroup' },
+          h('button', { class: 'pli', 'aria-expanded': String(ouvert), onclick: () => { if (filtre.trim()) return; replies.has(d) ? replies.delete(d) : replies.add(d); garderReplies(); maj(); for (const b of table.querySelectorAll('.pli')) if (b.dataset.domaine === d) b.focus(); }, 'data-domaine': d }, d),
+          h('span', { class: 'aide' }, pl(l.length, 'nom', 'noms')), !ouvert && alertes ? h('span', { class: 'note' }, pl(alertes, 'alerte', 'alertes')) : null),
+          h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': 'Ajouter un nom dans ' + d, onclick: () => editerNom(null, d) }, 'Ajouter'))),
+        ouvert && l.map(ligneNom));
+      });
+      table.replaceChildren(h('thead', {}, h('tr', {}, ['Nom', 'IPv4', 'IPv6', ''].map(t => h('th', {}, t)))), ...corps);
+      if (!corps.length) table.append(h('tbody', {}, h('tr', {}, h('td', { colspan: 4, class: 'vide' }, D.noms.length ? 'Aucun nom ne correspond à cette recherche.' : 'Aucun nom local.'))));
     };
     maj();
-    return h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche('Chercher un nom ou une adresse', maj), h('span', { class: 'aide' }, pl(D.noms.length, 'nom', 'noms')), h('button', { class: 'principal fin', onclick: () => editerNom() }, 'Ajouter un nom')),
-      h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, ['Nom', 'IPv4', 'IPv6', ''].map(t => h('th', {}, t)))), corps)));
+    const nbDomaines = new Set(D.noms.map(n => domaineDe(n.nom))).size;
+    return h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche('Chercher un nom ou une adresse', maj), h('span', { class: 'aide' }, `${pl(D.noms.length, 'nom', 'noms')}, ${pl(nbDomaines, 'domaine', 'domaines')}`), h('button', { class: 'principal fin', onclick: () => editerNom() }, 'Ajouter un nom')),
+      h('div', { class: 'table' }, table));
   },
   inverse() {
     const corps = h('tbody');
@@ -358,11 +391,12 @@ const VUES = {
           h('dt', {}, 'Requêtes depuis le rechargement'), h('dd', {}, nb(e.requetes)), h('dt', {}, 'Servies par le cache'), h('dd', {}, e.cache == null ? 'pas encore de requête' : e.cache.toLocaleString('fr-FR') + ' %')]));
     })).catch(e => avis(e.message, true));
     const retirer = s => boite(`Retirer ${s.nom} ?`, h('p', {}, 'L\'interface ne le gérera plus et ses statistiques seront effacées. Unbound continue de fonctionner sur ce serveur, avec sa configuration actuelle.'), 'Retirer', () => serveurChange('serveur/supprimer', { nom: s.nom }, s.nom + ' retiré'), true);
-    return [h('div', { class: 'barre' }, h('h2', {}, pl(D.serveurs.length, 'serveur', 'serveurs')), h('button', { class: 'principal fin', onclick: () => editerServeur() }, 'Ajouter un serveur')),
+    return [D.mdp_env && h('div', { class: 'bandeau carte' }, 'L\'ancien mot de passe est encore en clair dans .env, où il ne sert plus. Sur le serveur Docker, lancez ./install.sh pour le retirer.'),
+      h('div', { class: 'barre' }, h('h2', {}, pl(D.serveurs.length, 'serveur', 'serveurs')), h('button', { class: 'principal fin', onclick: () => editerServeur() }, 'Ajouter un serveur')),
       h('div', { class: 'deux' }, D.serveurs.map((s, i) => h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, s.nom), h('span', { class: 'fin' }, h('button', { class: 'lien', 'aria-label': 'Modifier ' + s.nom, onclick: () => editerServeur(s) }, 'Modifier'),
         D.serveurs.length > 1 && h('button', { class: 'lien danger', 'aria-label': 'Retirer ' + s.nom, onclick: () => retirer(s) }, 'Retirer'))), etats[i]))),
       h('section', { class: 'carte' }, h('h2', {}, 'Relier un serveur'), h('p', { class: 'aide' }, 'À lancer en root sur chaque serveur Unbound. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
-      h('button', { onclick: copier }, 'Copier la commande')), h('p', { class: 'aide' }, 'unbound-gui ' + D.version)];
+      h('button', { onclick: copier }, 'Copier la commande')), h('div', { class: 'barre' }, h('span', { class: 'aide' }, 'unbound-gui ' + D.version), h('button', { class: 'fin', onclick: changerMdp }, 'Changer le mot de passe'))];
   }
 };
 
@@ -378,7 +412,7 @@ function dessiner() {
     ...(e ? [h('div', { class: 'bandeau carte' }, h('h2', {}, `${e.serveurs[0]} et ${e.serveurs[1]} n'ont pas le même contenu`), h('p', {}, `Choisissez la version à garder avant toute modification. ${e.serveurs[0]} contient ${contenu(e.contenu[0])} ; ${e.serveurs[1]}, ${contenu(e.contenu[1])}. En vert, ce qui n'est que sur ${e.serveurs[1]}. En rouge, ce qui n'est que sur ${e.serveurs[0]}.`), diff(e.diff),
       h('div', { class: 'barre' }, e.serveurs.map((n, i) => h('button', { onclick: () => confirmer(`Garder la version de ${n} ?`, `${n} contient ${contenu(e.contenu[i])}. Cette version remplacera celle des autres serveurs, qui reste dans l'historique.`, `Garder ${n}`, 'synchroniser', { source: n }, 'Serveurs synchronisés') }, `Garder la version de ${n}`))))] : []));
   const lisible = D.serveurs.some(s => s.ok) || onglet === 'serveurs' || onglet === 'historique';
-  $('#vue').replaceChildren(...[lisible ? VUES[onglet]() : h('p', { class: 'vide' }, 'Aucun serveur joignable. L\'onglet Serveurs donne la commande à lancer sur chacun.')].flat());
+  $('#vue').replaceChildren(...[lisible ? VUES[onglet]() : h('p', { class: 'vide' }, 'Aucun serveur joignable. L\'onglet Serveurs donne la commande à lancer sur chacun.')].flat().filter(Boolean));
 }
 async function charger() {
   D = await api('tout'); jeton = D.jeton;

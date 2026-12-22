@@ -8,7 +8,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 
 ## Features
 
-- **Local names**: search, add, edit and delete entries in `a-records.conf`. Your comments are kept and likely typos are flagged.
+- **Local names**: search, add, edit and delete entries in `a-records.conf`, grouped by domain. Your comments are kept and likely typos are flagged.
 - **Reverse lookups**: find a name from an IP address.
 - **Blacklist**: block a domain by hand, subscribe to lists updated every night, add exceptions.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
@@ -80,7 +80,6 @@ In `.env`, then `docker compose up -d` to apply them:
 | Setting | Purpose |
 |---|---|
 | `SERVEURS` | servers at first start; afterwards they are managed in the Serveurs tab. `name=address`, separated by commas (`name=address@port` if SSH is not on port 22) |
-| `MOT_DE_PASSE` | password, at least 12 characters, in single quotes |
 | `PORT_WEB` | port of the interface, 8053 by default |
 | `IP_DOCKER` | address of the Docker server, the only one allowed to use the SSH key |
 | `HEURE_LISTES` | hour at which lists are updated, 0 to 23 |
@@ -128,6 +127,16 @@ scrape_configs:
 
 In Zabbix, use an HTTP agent item on `/metrics` with the header `Authorization: Bearer YOUR_TOKEN`. Values change every `MESURE_MINUTES`.
 
+## Password
+
+Change it in the Serveurs tab. If you forget it, on the Docker server:
+
+```bash
+docker compose exec unbound-gui python app.py motdepasse
+```
+
+Only a hash (scrypt) is kept, in the `donnees` volume: the password is neither in `.env` nor in the container's environment. Changing it closes all other sessions.
+
 ## Screenshots
 
 | Blacklist | Test a name |
@@ -157,7 +166,7 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 
 - **Do not expose the interface to the Internet**: whoever gets in controls your DNS. For HTTPS, put it behind a proxy.
 - The SSH key allows only three actions: read the managed files, read the status, statistics and Unbound's log, and apply a checked change.
-- The `.env` file and the `donnees` volume hold the password and the SSH key: do not share them.
+- The `donnees` volume holds the private SSH key, and `.env` may hold `JETON_METRIQUES`: do not share them. Whoever administers Docker on that server also controls the interface.
 
 ## Troubleshooting
 

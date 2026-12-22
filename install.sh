@@ -22,22 +22,12 @@ if [ ! -f .env ]; then
     [[ ",$serveurs" != *",$nom="* ]] || { echo "  Ce nom est deja pris"; continue; }
     serveurs="${serveurs:+$serveurs,}$nom=$ip"; premier=${premier:-$ip}; n=$((n + 1))
   done
-  while :; do
-    read -rsp "Mot de passe de l'interface (12 caracteres minimum, Entree pour en generer un) : " mdp; echo
-    genere=""
-    if [ -z "$mdp" ]; then mdp=$(head -c 256 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-20); genere=oui; break; fi
-    [ ${#mdp} -ge 12 ] || { echo "  Trop court"; continue; }
-    [[ "$mdp" != *"'"* && "$mdp" != *\\* ]] || { echo "  Apostrophe et barre oblique inverse non acceptees"; continue; }
-    read -rsp "Encore une fois : " mdp2; echo
-    [ "$mdp" = "$mdp2" ] && break; echo "  Les deux saisies different"
-  done
   read -rp "Port web [8053] : " port; port=${port:-8053}
   [[ "$port" =~ ^[0-9]+$ ]] || stop "port invalide"
   # Adresse avec laquelle ce serveur joint le premier Unbound
   source_ip=$(ip route get "$premier" 2>/dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p' | head -1 || true)
   ( umask 077; cat > .env <<X
 SERVEURS=$serveurs
-MOT_DE_PASSE='$mdp'
 PORT_WEB=$port
 IP_DOCKER=$source_ip
 HEURE_LISTES=4
@@ -47,7 +37,6 @@ HTTPS=non
 TZ=$(cat /etc/timezone 2>/dev/null || echo Europe/Paris)
 X
   )
-  [ -z "$genere" ] || echo "Mot de passe genere : $mdp   (conserve dans .env)"
 fi
 
 docker compose up -d --build
@@ -55,11 +44,36 @@ docker compose up -d --build
 echo -n "Demarrage"
 commande=""
 for _ in $(seq 30); do
-  if commande=$(docker compose exec -T unbound-gui python app.py commande 2>/dev/null) && [ -n "$commande" ]; then break; fi
+  if commande=$(docker compose exec -T unbound-gui python app.py commande 2>/dev/null </dev/null) && [ -n "$commande" ]; then break; fi
   commande=""; echo -n "."; sleep 1
 done
 echo
 [ -n "$commande" ] || stop "l'interface ne demarre pas : docker compose logs"
+
+# Mot de passe : seule son empreinte est gardee, dans le volume Docker
+outil() { docker compose exec -T unbound-gui python app.py "$@"; }
+if grep -q '^MOT_DE_PASSE=.' .env; then   # laisse l'interface reprendre celui des versions precedentes
+  for _ in $(seq 20); do outil motdepasse --present </dev/null && break; sleep 1; done
+fi
+if ! outil motdepasse --present </dev/null; then
+  while :; do
+    read -rsp "Mot de passe de l'interface (12 caracteres minimum, Entree pour en generer un) : " mdp; echo
+    if [ -z "$mdp" ]; then
+      mdp=$(head -c 256 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-20)
+      echo "Mot de passe genere, a noter maintenant : $mdp"
+    else
+      [ ${#mdp} -ge 12 ] || { echo "  Trop court"; continue; }
+      read -rsp "Encore une fois : " mdp2; echo
+      [ "$mdp" = "$mdp2" ] || { echo "  Les deux saisies different"; continue; }
+    fi
+    printf '%s\n' "$mdp" | outil motdepasse && break
+  done
+fi
+if grep -q '^MOT_DE_PASSE=' .env; then     # versions precedentes : il etait en clair ici
+  sed -i '/^MOT_DE_PASSE=/d' .env
+  docker compose up -d
+  echo "Ancien mot de passe retire de .env. Il reste valable pour vous connecter."
+fi
 
 lire() { sed -n "s/^$1=//p" .env; }
 adresse=$(lire IP_DOCKER)

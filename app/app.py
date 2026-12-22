@@ -2,6 +2,7 @@
 import contextlib
 import datetime
 import difflib
+import getpass
 import hashlib
 import hmac
 import io
@@ -27,13 +28,13 @@ import dns.rcode
 import dns.reversename
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
 
 import regles as R
 from regles import Refus
 
 VERSION = '2026.12.2'
 DATA = Path(os.environ.get('DATA', '/data'))
-MOT_DE_PASSE = os.environ.get('MOT_DE_PASSE', '')
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
 IP_DOCKER = os.environ.get('IP_DOCKER', '').strip()
@@ -96,6 +97,46 @@ def ecrire(nom, contenu):
 
 def ecrire_json(nom, x):
     ecrire(nom, json.dumps(x, ensure_ascii=False, indent=1))
+
+
+# ---------- mot de passe ----------
+# Seule une empreinte scrypt est gardee, dans le volume. On ne peut pas en
+# retrouver le mot de passe.
+
+def empreinte_mdp():
+    try:
+        return (DATA / 'motdepasse').read_text().strip()
+    except FileNotFoundError:
+        return ''
+
+
+def definir_mdp(mdp):
+    if len(mdp) < 12:
+        raise Refus('Mot de passe trop court : 12 caractères au minimum')
+    if len(mdp) > 200:
+        raise Refus('Mot de passe trop long : 200 caractères au plus')
+    ecrire('motdepasse', generate_password_hash(mdp, 'scrypt'))
+    (DATA / 'motdepasse').chmod(0o600)
+
+
+def marque_mdp():
+    """Change avec le mot de passe : les sessions ouvertes avant ne valent plus rien."""
+    return hashlib.sha256(empreinte_mdp().encode()).hexdigest()[:24]
+
+
+def commande_mdp():
+    """python app.py motdepasse : saisie au clavier, ou une ligne sur l'entree standard."""
+    if sys.stdin.isatty():
+        mdp = getpass.getpass('Nouveau mot de passe (12 caractères minimum) : ')
+        if getpass.getpass('Encore une fois : ') != mdp:
+            sys.exit('Les deux saisies diffèrent')
+    else:
+        mdp = sys.stdin.readline().rstrip('\r\n')
+    try:
+        definir_mdp(mdp)
+    except Refus as e:
+        sys.exit(str(e))
+    print('Mot de passe enregistré')
 
 
 # ---------- liaison SSH ----------
@@ -322,7 +363,7 @@ ECHECS = []
 def controle():
     if not request.path.startswith('/api/') or request.path == '/api/connexion':
         return
-    if not session.get('ok'):
+    if not session.get('ok') or not hmac.compare_digest(str(session.get('marque')), marque_mdp()):
         return jsonify(erreur='Connexion nécessaire'), 401
     if request.method != 'GET' and not hmac.compare_digest(request.headers.get('X-Jeton', '').encode(), session['jeton'].encode()):
         return jsonify(erreur='Session expirée, rechargez la page'), 403
@@ -370,13 +411,31 @@ def connexion():
     ECHECS[:] = [x for x in ECHECS if t - x < 300]
     if len(ECHECS) >= 8:
         return jsonify(erreur='Trop d\'essais, réessayez dans 5 minutes'), 429
-    if not hmac.compare_digest(str(corps().get('mot_de_passe', '')).encode(), MOT_DE_PASSE.encode()):
+    empreinte = empreinte_mdp()
+    if not empreinte:
+        return jsonify(erreur='Aucun mot de passe défini. Sur le serveur Docker : docker compose exec unbound-gui python app.py motdepasse'), 403
+    if not check_password_hash(empreinte, str(corps().get('mot_de_passe', ''))[:200]):
         ECHECS.append(t)
         return jsonify(erreur='Mot de passe incorrect'), 403
     session.clear()
     session.permanent = True
-    session['ok'], session['jeton'] = True, secrets.token_hex(16)
+    session['ok'], session['jeton'], session['marque'] = True, secrets.token_hex(16), marque_mdp()
     return jsonify(jeton=session['jeton'])
+
+
+@app.post('/api/motdepasse')
+def changer_mdp():
+    c = corps()
+    t = time.time()
+    ECHECS[:] = [x for x in ECHECS if t - x < 300]
+    if len(ECHECS) >= 8:
+        return jsonify(erreur='Trop d\'essais, réessayez dans 5 minutes'), 429
+    if not check_password_hash(empreinte_mdp(), str(c.get('actuel', ''))[:200]):
+        ECHECS.append(t)
+        raise Refus('Mot de passe actuel incorrect')
+    definir_mdp(str(c.get('nouveau', '')))
+    session['marque'] = marque_mdp()      # cette session reste ouverte, les autres se ferment
+    return jsonify(ok=True)
 
 
 @app.post('/api/deconnexion')
@@ -389,7 +448,7 @@ def deconnexion():
 def tout():
     tous = lire_tous()
     ok = {n: x['f'] for n, x in tous.items() if x['ok']}
-    r = {'jeton': session['jeton'], 'sources': sources(), 'heure': HEURE, 'version': VERSION, 'commande': commande(),
+    r = {'jeton': session['jeton'], 'sources': sources(), 'heure': HEURE, 'version': VERSION, 'mdp_env': bool(os.environ.get('MOT_DE_PASSE')), 'commande': commande(),
          'serveurs': [{'nom': n, 'adresse': s['hote'], 'port': s['port'], 'ok': x['ok'], 'erreur': x.get('erreur', '')} for n, x in tous.items() if (s := SERVEURS.get(n))],
          'ecart': None, 'zones': [], 'reseaux': [], 'docker': '', 'noms': [], 'ptr': [], 'fichier': '', 'bloques': [], 'exceptions': [], 'nb_listes': 0}
     if not ok:
@@ -981,8 +1040,6 @@ def serveur_supprimer():
 
 def preparer():
     global SERVEURS
-    if len(MOT_DE_PASSE) < 12:
-        sys.exit('MOT_DE_PASSE absent ou trop court : 12 caractères minimum dans .env')
     try:
         SERVEURS = lire_json('serveurs.json', None) or serveurs_env()
     except Refus as e:
@@ -996,11 +1053,25 @@ def preparer():
     if not s.exists():
         s.touch(mode=0o600)
         s.write_text(secrets.token_hex(32))
-    # Changer le mot de passe ferme aussi les sessions ouvertes
-    app.secret_key = hashlib.sha256((s.read_text() + MOT_DE_PASSE).encode()).digest()
+    app.secret_key = hashlib.sha256(s.read_bytes()).digest()
+    # Versions precedentes : mot de passe en clair dans .env. Il est repris une fois, puis ignore.
+    if os.environ.get('MOT_DE_PASSE'):
+        if not empreinte_mdp():
+            try:
+                definir_mdp(os.environ['MOT_DE_PASSE'])
+            except Refus as e:
+                sys.exit(f'MOT_DE_PASSE dans .env : {e}')
+        print('MOT_DE_PASSE ne sert plus : retirez cette ligne de .env, puis lancez docker compose up -d', flush=True)
+    if not empreinte_mdp():
+        print('Aucun mot de passe défini : docker compose exec unbound-gui python app.py motdepasse', flush=True)
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['motdepasse']:
+        commande_mdp()
+        sys.exit()
+    if sys.argv[1:] == ['motdepasse', '--present']:
+        sys.exit(0 if empreinte_mdp() else 1)
     if sys.argv[1:] == ['commande']:
         print(commande())
         sys.exit()

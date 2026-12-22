@@ -18,10 +18,13 @@ jobs:
       - name: Construire et demarrer l'image
         run: |
           docker build -t unbound-gui .
-          docker run -d --name essai --read-only --tmpfs /tmp --cap-drop ALL -p 8053:8080 -e SERVEURS=dns1=192.0.2.1 -e MOT_DE_PASSE=mot-de-passe-de-test unbound-gui
+          docker run -d --name essai --read-only --tmpfs /tmp --cap-drop ALL -p 8053:8080 -e SERVEURS=dns1=192.0.2.1 unbound-gui
           for i in $(seq 15); do curl -fs http://127.0.0.1:8053/ >/dev/null && break; sleep 1; done
           curl -fs http://127.0.0.1:8053/ | grep -q '<title>Unbound'
           docker exec essai python app.py commande | grep -q 'ssh-ed25519'
+          echo 'mot-de-passe-de-test' | docker exec -i essai python app.py motdepasse
+          curl -fs -H 'Content-Type: application/json' -d '{"mot_de_passe":"mot-de-passe-de-test"}' http://127.0.0.1:8053/api/connexion | grep -q jeton
+          if { docker inspect essai; docker logs essai 2>&1; docker exec essai sh -c 'env; cat /data/motdepasse'; } | grep -q 'mot-de-passe-de-test'; then echo 'mot de passe en clair'; exit 1; fi
   integration:
     runs-on: ubuntu-latest
     strategy:

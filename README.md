@@ -8,7 +8,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 
 ## Fonctions
 
-- **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
+- **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`, regroupées par domaine. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
 - **Résolution inverse** : retrouver un nom à partir d'une adresse IP.
 - **Blacklist** : bloquer un domaine à la main, s'abonner à des listes mises à jour chaque nuit, ajouter des exceptions.
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
@@ -80,7 +80,6 @@ Dans `.env`, puis `docker compose up -d` pour les appliquer :
 | Réglage | Rôle |
 |---|---|
 | `SERVEURS` | serveurs au premier démarrage ; ensuite, ils se gèrent dans l'onglet Serveurs. `nom=adresse`, séparés par des virgules (`nom=adresse@port` si SSH n'est pas sur le port 22) |
-| `MOT_DE_PASSE` | 12 caractères minimum, entre apostrophes |
 | `PORT_WEB` | port de l'interface, 8053 par défaut |
 | `IP_DOCKER` | adresse du serveur Docker, la seule autorisée à utiliser la clé SSH |
 | `HEURE_LISTES` | heure de mise à jour des listes, de 0 à 23 |
@@ -128,6 +127,16 @@ scrape_configs:
 
 Dans Zabbix, utilisez un agent HTTP sur `/metrics` avec l'en-tête `Authorization: Bearer VOTRE_JETON`. Les valeurs changent au rythme de `MESURE_MINUTES`.
 
+## Mot de passe
+
+Il se change dans l'onglet Serveurs. S'il est oublié, sur le serveur Docker :
+
+```bash
+docker compose exec unbound-gui python app.py motdepasse
+```
+
+Seule une empreinte (scrypt) est gardée, dans le volume `donnees` : le mot de passe n'est ni dans `.env`, ni dans l'environnement du conteneur. Le changer ferme toutes les autres sessions.
+
 ## Captures
 
 | Blacklist | Tester un nom |
@@ -157,7 +166,7 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 
 - **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Pour du HTTPS, placez-la derrière un proxy.
 - La clé SSH ne permet que trois actions : lire les fichiers gérés, lire l'état, les statistiques et le journal d'Unbound, et appliquer une modification contrôlée.
-- Le fichier `.env` et le volume `donnees` contiennent le mot de passe et la clé SSH : ne les partagez pas.
+- Le volume `donnees` contient la clé SSH privée, et `.env` peut contenir `JETON_METRIQUES` : ne les partagez pas. Qui administre Docker sur ce serveur contrôle aussi l'interface.
 
 ## Dépannage
 

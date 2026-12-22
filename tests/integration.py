@@ -32,6 +32,19 @@ JETON = ''
 JETON = post('connexion', mot_de_passe=os.environ['MOT_DE_PASSE'])['jeton']
 assert c.post('/api/nom', json={}, headers={'X-Jeton': 'é'.encode().decode('latin-1')}).status_code == 403
 
+# Mot de passe : repris de .env une seule fois, garde sous forme d'empreinte
+f = A.DATA / 'motdepasse'
+assert os.environ['MOT_DE_PASSE'] not in f.read_text() and f.read_text().startswith('scrypt:') and f.stat().st_mode & 0o77 == 0
+autre = A.app.test_client()
+assert autre.post('/api/connexion', json={'mot_de_passe': os.environ['MOT_DE_PASSE']}).status_code == 200
+post('motdepasse', 409, actuel='faux', nouveau='nouveau-mot-de-passe')
+post('motdepasse', 409, actuel=os.environ['MOT_DE_PASSE'], nouveau='court')
+post('motdepasse', actuel=os.environ['MOT_DE_PASSE'], nouveau="nouveau 'mot' $de# passe é")
+assert c.get('/api/etat').status_code == 200 and autre.get('/api/etat').status_code == 401
+assert autre.post('/api/connexion', json={'mot_de_passe': os.environ['MOT_DE_PASSE']}).status_code == 403
+A.preparer()
+assert autre.post('/api/connexion', json={'mot_de_passe': "nouveau 'mot' $de# passe é"}).status_code == 200
+
 # Noms locaux
 post('nom', nom='nas.exemple.fr', a=['192.168.1.20'], aaaa=['2001:db8::20'], sous_domaines=True, inverse=True)
 assert reponse('nas.exemple.fr') == ('NOERROR', ['192.168.1.20'])

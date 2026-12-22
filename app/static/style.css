@@ -58,8 +58,17 @@ pre .retour{white-space:pre-wrap;overflow-wrap:anywhere}
 .haute{max-height:300px;overflow:auto}details{margin-top:10px}summary{cursor:pointer;color:var(--accent)}
 .barres>div{display:grid;grid-template-columns:76px 1fr;gap:10px;align-items:center;padding:4px 0}.barres div div{display:flex;align-items:center;gap:8px}.barres i{height:16px;min-width:2px;background:#257de0;border-radius:0 4px 4px 0}.barres div div span{font-size:13px}
 h3{font-size:14px;margin:0 0 4px}fieldset{border:0;padding:0;margin:0}legend{font-weight:600;padding:0;margin-top:12px}
-.colonnes{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:22px}td.nombre{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}td button.lien{padding:0}
+.colonnes{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:22px}td.nombre{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}td:not(.actions)>button.lien{padding:0}
 label.ligne{margin:0}select.court{width:auto;max-width:100%}.espace{margin:14px 0 0}
-.colonnes td.actions{padding-top:8px}
+.colonnes td.actions{padding-top:4px}
 .barre.serre{margin-bottom:0}
 dd.erreur{margin:0}
+td.actions button.lien,.serre .fin button.lien{border:1px solid #b9d3da;background:#fff;border-radius:6px;padding:2px 10px;font-size:14px;text-decoration:none}
+td.actions button.lien:hover,.serre .fin button.lien:hover{background:var(--accent-pale);border-color:var(--accent)}
+td.actions button.danger,.serre .fin button.danger{border-color:#edc3bf;color:var(--ko)}
+td.actions button.danger:hover,.serre .fin button.danger:hover{background:var(--ko-pale);border-color:var(--ko);color:var(--ko)}
+td.actions button+button,.serre .fin button+button{margin-left:10px}td.actions{padding-top:6px;padding-bottom:6px}
+.groupe th,.groupe td{background:#eef4f5;border-bottom:1px solid var(--trait);vertical-align:middle;padding-top:7px;padding-bottom:7px}tbody tr.groupe:hover{background:none}
+.groupe th{color:var(--encre)}.groupe .aide{font-weight:400;margin:0 8px}tbody:has(.groupe)+tbody .groupe th,tbody:has(.groupe)+tbody .groupe td{border-top:1px solid var(--trait)}
+.pli{border:0;background:none;padding:2px 4px;font-weight:600;font-size:15px}.pli::before{content:"";display:inline-block;width:0;height:0;border:5px solid transparent;border-left-color:currentColor;border-right:0;margin-right:9px}.pli[aria-expanded=true]::before{transform:rotate(90deg)}
+@media(max-width:760px){.groupe th{display:block;padding:7px 6px}.noms tr.groupe{padding:0 0 6px;background:#eef4f5}}
