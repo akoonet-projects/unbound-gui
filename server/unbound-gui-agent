@@ -1,8 +1,9 @@
 #!/bin/bash
 # Agent installe sur chaque serveur Unbound, lance en root via sudo par la
-# cle SSH de l'interface. Il n'accepte que trois commandes :
+# cle SSH de l'interface. Il n'accepte que quatre commandes :
 #   lire                 -> tar des fichiers geres
-#   etat                 -> version, etat et statistiques
+#   etat                 -> version, statistiques, reseaux et redirections en vigueur
+#   stats                -> statistiques seules
 #   appliquer <sha256>   <- tar sur l'entree standard ; <sha256> = empreinte
 #                           des fichiers lus, pour ne pas ecraser une
 #                           modification faite entre-temps a la main
@@ -11,20 +12,26 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 umask 022
 
 BASE=/etc/unbound
-FICHIERS=(a-records.conf blacklist/gestion-manuel.conf blacklist/gestion-listes.conf)
+FICHIERS=(a-records.conf blacklist/gestion-manuel.conf blacklist/gestion-listes.conf
+  gestion/zones.conf gestion/reseaux.conf)
 SAUVE=/var/backups/unbound-gui
 GARDER=20
 TAILLE_MAX=67108864
 
 erreur() { echo "$1" >&2; exit "${2:-1}"; }
 empreinte() { ( cd "$BASE" && cat "${FICHIERS[@]}" ) | sha256sum | cut -d' ' -f1; }
-recharger() { unbound-control reload_keep_cache >/dev/null 2>&1 || unbound-control reload >/dev/null 2>&1; }
+# Une redirection modifiee demande un cache neuf : des reponses de l'ancien
+# chemin y restent sinon.
+recharger() {
+  if [ "$1" = complet ]; then unbound-control reload >/dev/null 2>&1; return; fi
+  unbound-control reload_keep_cache >/dev/null 2>&1 || unbound-control reload >/dev/null 2>&1
+}
 vivant() { for _ in 1 2 3 4 5 6 7 8 9 10; do unbound-control status >/dev/null 2>&1 && return 0; sleep 0.5; done; return 1; }
 
 # Refuse toute directive autre que celles attendues (pas d'include, de
 # forward-zone, etc.), pour que l'interface ne puisse rien changer d'autre.
 controler() {
-  local mauvais
+  local mauvais nom='"[A-Za-z0-9_][A-Za-z0-9._-]*"'
   mauvais=$(grep -nvE '^[[:space:]]*(#.*)?$|^[[:space:]]*server:[[:space:]]*(#.*)?$|^[[:space:]]*local-zone:[[:space:]]*("[^"]+"|[A-Za-z0-9._-]+)[[:space:]]+[a-z_]+[[:space:]]*(#.*)?$|^[[:space:]]*local-data(-ptr)?:[[:space:]]*("[^"]*"|'"'[^']*'"')[[:space:]]*(#.*)?$' "$1/a-records.conf" | head -3)
   [ -z "$mauvais" ] || erreur "Ligne non autorisee dans a-records.conf : $mauvais" 3
   local f
@@ -32,6 +39,10 @@ controler() {
     mauvais=$(grep -nvE '^(#.*)?$|^server:$|^local-zone: "[A-Za-z0-9._-]+" always_(nxdomain|transparent)$' "$1/$f" | head -3)
     [ -z "$mauvais" ] || erreur "Ligne non autorisee dans $f : $mauvais" 3
   done
+  mauvais=$(grep -nvE "^(#.*)?$|^server:$|^forward-zone:$|^  (domain-insecure|private-domain|name): $nom$|^  local-zone: \"[0-9a-f.]+\\.(in-addr|ip6)\\.arpa\" transparent$|^  forward-addr: [0-9A-Fa-f.:]+(@[0-9]+)?$|^  forward-first: (yes|no)$" "$1/gestion/zones.conf" | head -3)
+  [ -z "$mauvais" ] || erreur "Ligne non autorisee dans zones.conf : $mauvais" 3
+  mauvais=$(grep -nvE '^(#.*)?$|^server:$|^  access-control: [0-9A-Fa-f.:]+(/[0-9]+)? [a-z_]+(  #.*)?$' "$1/gestion/reseaux.conf" | head -3)
+  [ -z "$mauvais" ] || erreur "Ligne non autorisee dans reseaux.conf : $mauvais" 3
 }
 
 lire() {
@@ -43,7 +54,14 @@ lire() {
 etat() {
   unbound -V 2>/dev/null | head -1
   if unbound-control status >/dev/null 2>&1; then echo "actif=oui"; else echo "actif=non"; fi
-  unbound-control stats_noreset 2>/dev/null | grep -E '^(total\.num\.queries|total\.num\.cachehits|time\.up)='
+  stats
+  unbound-checkconf -o access-control 2>/dev/null | sed 's/^/acl=/'
+  unbound-control list_forwards 2>/dev/null | sed 's/^/forward=/'
+  return 0
+}
+
+stats() {
+  unbound-control stats_noreset 2>/dev/null | grep -E '^(total\.num\.|total\.recursion\.time\.avg|time\.up|num\.query\.type\.|num\.answer\.rcode\.)'
   return 0
 }
 
@@ -58,17 +76,18 @@ appliquer() {
   ( ulimit -f 204800; tar -C "$TMP/neuf" --no-same-owner --no-same-permissions -xf "$TMP/recu.tar" "${FICHIERS[@]}" ) 2>/dev/null || erreur "Envoi incomplet ou illisible"
   local f
   for f in "${FICHIERS[@]}"; do [ -f "$TMP/neuf/$f" ] && [ ! -L "$TMP/neuf/$f" ] || erreur "Fichier manquant : $f"; done
-  [ ! -L "$TMP/neuf/blacklist" ] || erreur "Envoi refuse"
+  [ ! -L "$TMP/neuf/blacklist" ] && [ ! -L "$TMP/neuf/gestion" ] || erreur "Envoi refuse"
   controler "$TMP/neuf"
   [ "$(empreinte)" = "$1" ] || erreur "Les fichiers du serveur ont change depuis leur lecture" 4
 
   local dest
   dest="$SAUVE/$(date +%Y%m%d-%H%M%S-%N)"
-  if ! mkdir -p "$dest/blacklist" || ! chmod 700 "$SAUVE"; then erreur "Sauvegarde impossible"; fi
+  if ! mkdir -p "$dest/blacklist" "$dest/gestion" || ! chmod 700 "$SAUVE"; then erreur "Sauvegarde impossible"; fi
   for f in "${FICHIERS[@]}"; do cp -p "$BASE/$f" "$dest/$f" || erreur "Sauvegarde impossible"; done
 
   remettre() { local g; for g in "${FICHIERS[@]}"; do cp -p "$dest/$g" "$BASE/$g"; done; }
-  local cible
+  local cible portee=leger
+  cmp -s "$TMP/neuf/gestion/zones.conf" "$BASE/gestion/zones.conf" || portee=complet
   for f in "${FICHIERS[@]}"; do
     cible=$(readlink -f "$BASE/$f")     # garde un eventuel lien symbolique
     if ! install -m 644 "$TMP/neuf/$f" "$cible.nouveau" || ! mv -f "$cible.nouveau" "$cible"; then
@@ -80,7 +99,7 @@ appliquer() {
   if ! sortie=$(unbound-checkconf 2>&1); then
     remettre; erreur "Refuse par unbound-checkconf, ancienne version remise : $(tail -2 <<<"$sortie" | tr '\n' ' ')" 3
   fi
-  if ! recharger || ! vivant; then
+  if ! recharger $portee || ! vivant; then
     remettre; systemctl restart unbound >/dev/null 2>&1
     erreur "Le rechargement d'Unbound a echoue, ancienne version remise" 5
   fi
@@ -94,6 +113,7 @@ read -r cmd arg reste <<<"${1:-}"
 case "${cmd:-}" in
   lire) lire ;;
   etat) etat ;;
+  stats) stats ;;
   appliquer) appliquer "${arg:-}" ;;
   *) erreur "Commande refusee" ;;
 esac

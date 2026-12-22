@@ -1,14 +1,14 @@
 'use strict';
 const $ = s => document.querySelector(s);
-let D = null, jeton = '', onglet = 'noms', filtre = '', brouillon = null, essai = '';
-const ONGLETS = [['noms', 'Noms locaux'], ['inverse', 'Résolution inverse'], ['blacklist', 'Blacklist'], ['tester', 'Tester un nom'], ['fichier', 'Fichier'], ['historique', 'Historique'], ['serveurs', 'Serveurs']];
+let D = null, jeton = '', onglet = 'noms', filtre = '', brouillon = null, essai = '', periode = '24h';
+const ONGLETS = [['noms', 'Noms locaux'], ['inverse', 'Résolution inverse'], ['blacklist', 'Blacklist'], ['zones', 'Redirections'], ['reseaux', 'Réseaux autorisés'], ['tester', 'Tester un nom'], ['stats', 'Statistiques'], ['fichier', 'Fichier'], ['historique', 'Historique'], ['serveurs', 'Serveurs']];
 
 function h(tag, attrs = {}, ...enfants) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else if (k === 'class') e.className = v;
-    else if (['value', 'checked', 'disabled', 'hidden'].includes(k)) e[k] = v;
+    else if (['value', 'checked', 'disabled', 'hidden', 'selected'].includes(k)) e[k] = v;
     else if (v !== false && v != null) e.setAttribute(k, v);
   }
   for (const c of enfants.flat(9)) if (c != null && c !== false) e.append(c);
@@ -81,6 +81,78 @@ function editerPtr(p) {
     });
 }
 
+function editerZone(z) {
+  const v = z || { nom: '', reseau: '', adresses: [], sans_dnssec: true, prive: true, secours: false };
+  boite(z ? 'Modifier ' + (z.reseau || z.nom) : 'Ajouter une redirection', [
+    champ('z-nom', 'Domaine ou réseau', v.reseau || v.nom, 'Un domaine (entreprise.lan), ou un réseau (192.168.10.0/24) pour retrouver les noms à partir des adresses IP.', true),
+    champ('z-ip', 'Serveurs DNS à interroger', v.adresses.join(' '), 'Adresses IP séparées par un espace. Port différent de 53 : 192.168.1.5@5353', true),
+    caseC('z-sec', 'Ne pas exiger DNSSEC', v.sans_dnssec, 'À cocher pour un domaine interne non signé, sinon Unbound peut refuser ses réponses.'),
+    caseC('z-priv', 'Accepter les adresses privées', v.prive, 'À cocher si ces serveurs renvoient des adresses en 192.168.x.x ou 10.x.x.x.'),
+    caseC('z-sup', 'En cas de panne, essayer le DNS public', v.secours, 'À laisser décoché pour un domaine interne : son nom partirait sur Internet.')
+  ], 'Enregistrer', b => agir(b, 'zone', { ancien: z && z.nom, nom: $('#z-nom').value.trim(), adresses: mots($('#z-ip').value), sans_dnssec: $('#z-sec').checked, prive: $('#z-priv').checked, secours: $('#z-sup').checked }, 'Redirection enregistrée'));
+}
+const ACTIONS = { allow: 'Autorisé', refuse: 'Refusé', deny: 'Ignoré' };
+function editerReseau(r) {
+  const v = r || { reseau: '', action: 'allow', nom: '' };
+  const choix = { ...ACTIONS, ...(ACTIONS[v.action] ? {} : { [v.action]: v.action }) };
+  boite(r ? 'Modifier ' + r.reseau : 'Ajouter un réseau', [
+    champ('r-net', 'Réseau ou adresse', v.reseau, 'Exemples : 192.168.1.0/24, 2001:db8::/64, 192.168.1.50', true), champ('r-nom', 'Nom (facultatif)', v.nom, 'Exemple : Invités'),
+    h('label', { for: 'r-act' }, 'Accès'), h('select', { id: 'r-act' }, Object.entries(choix).map(([k, t]) => h('option', { value: k, selected: k === v.action }, t))),
+    h('div', { class: 'aide' }, 'Refusé : l\'appareil reçoit une réponse de refus. Ignoré : il n\'en reçoit aucune.')
+  ], 'Enregistrer', b => agir(b, 'reseau', { ancien: r && r.reseau, reseau: $('#r-net').value.trim(), action: $('#r-act').value, nom: $('#r-nom').value.trim() }, 'Réseau enregistré'));
+}
+
+/* ---------- graphiques ---------- */
+const COULEURS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
+function s(tag, attrs, ...enfants) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  e.append(...enfants.flat());
+  return e;
+}
+function echelle(max) {
+  if (!(max > 0)) return [0, 1];
+  const p = 10 ** Math.floor(Math.log10(max / 4)), pas = [1, 2, 2.5, 5, 10].map(x => x * p).find(x => max / x <= 4);
+  return Array.from({ length: Math.ceil(max / pas - 1e-9) + 1 }, (_, i) => i * pas);
+}
+const dec = v => v.toLocaleString('fr-FR', { maximumFractionDigits: v < 10 ? 1 : 0 });
+function courbes(x) {
+  const L = Math.max(300, Math.min(1100, $('#vue').clientWidth - 98)), H = 250, g = 44, d = 14, haut = 10, bas = 26, n = x.serveurs[0].courbe.length;
+  const jour = x.pas > 1800;
+  const heure = (i, long) => new Date((x.debut + i * x.pas) * 1000).toLocaleString('fr-FR', long ? { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : jour ? { day: 'numeric', month: 'short' } : { hour: '2-digit', minute: '2-digit' });
+  const grad = echelle(Math.max(0, ...x.serveurs.flatMap(v => v.courbe.map(c => c || 0)))), max = grad[grad.length - 1];
+  const X = i => g + (L - g - d) * (i + .5) / n, Y = v => haut + (H - haut - bas) * (1 - v / max);
+  const svg = s('svg', { viewBox: `0 0 ${L} ${H}`, width: L, height: H, role: 'img', 'aria-label': 'Requêtes par minute, par serveur. Valeurs dans le tableau ci-dessous.' });
+  for (const t of grad) svg.append(s('line', { x1: g, x2: L - d, y1: Y(t), y2: Y(t), class: 'grille' }), s('text', { x: g - 8, y: Y(t) + 4, 'text-anchor': 'end' }, dec(t)));
+  // Reperes : un par jour, au premier releve du jour ; sinon a intervalles reguliers
+  const reperes = Array.from({ length: n }, (_, i) => i).filter(i => !jour || (i > 0 && heure(i) !== heure(i - 1)));
+  const saut = Math.ceil(reperes.length / Math.max(3, Math.floor(L / 130)));
+  for (const i of reperes.filter((_, k) => k % saut === (jour ? 0 : Math.floor(saut / 2)))) svg.append(s('text', { x: X(i), y: H - 6, 'text-anchor': 'middle' }, heure(i)));
+  x.serveurs.forEach((v, k) => {
+    let chemin = '', leve = true;
+    v.courbe.forEach((c, i) => {
+      if (c == null) { leve = true; return; }
+      chemin += `${leve ? 'M' : 'L'}${X(i).toFixed(1)} ${Y(c).toFixed(1)}`; leve = false;
+      if (v.courbe[i - 1] == null && v.courbe[i + 1] == null) svg.append(s('circle', { cx: X(i), cy: Y(c), r: 4, fill: COULEURS[k % 8] }));
+    });
+    svg.append(s('path', { d: chemin, fill: 'none', stroke: COULEURS[k % 8], 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  });
+  const trait = s('line', { y1: haut, y2: H - bas, class: 'viseur', visibility: 'hidden' }), bulle = h('div', { class: 'bulle', hidden: true });
+  svg.append(trait);
+  svg.addEventListener('pointermove', e => {
+    const r = svg.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.floor(((e.clientX - r.left) * L / r.width - g) / (L - g - d) * n)));
+    trait.setAttribute('x1', X(i)); trait.setAttribute('x2', X(i)); trait.setAttribute('visibility', 'visible');
+    bulle.hidden = false;
+    bulle.replaceChildren(h('b', {}, heure(i, true)), ...x.serveurs.map((v, k) => h('div', {}, pastille(k), v.nom, h('span', {}, v.courbe[i] == null ? 'pas de mesure' : dec(v.courbe[i]) + ' /min'))));
+    bulle.style.left = Math.max(0, Math.min(r.width - bulle.offsetWidth, X(i) * r.width / L + (i > n / 2 ? -bulle.offsetWidth - 12 : 12))) + 'px';
+  });
+  svg.addEventListener('pointerleave', () => { trait.setAttribute('visibility', 'hidden'); bulle.hidden = true; });
+  return [x.serveurs.length > 1 && h('div', { class: 'legende' }, x.serveurs.map((v, k) => h('span', {}, pastille(k), v.nom))), h('div', { class: 'graphe' }, svg, bulle),
+    h('details', {}, h('summary', {}, 'Voir les valeurs'), h('div', { class: 'table haute' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Début'), x.serveurs.map(v => h('th', {}, v.nom)))),
+      h('tbody', {}, Array.from({ length: n }, (_, i) => i).filter(i => x.serveurs.some(v => v.courbe[i] != null)).reverse().map(i => h('tr', {}, h('td', {}, heure(i, true)), x.serveurs.map(v => h('td', {}, v.courbe[i] == null ? '' : dec(v.courbe[i]))))))))) ];
+}
+const pastille = k => { const e = h('i', { class: 'pastille' }); e.style.background = COULEURS[k % 8]; return e; };
+
 /* ---------- vues ---------- */
 async function copier() {
   try { await navigator.clipboard.writeText(D.commande); avis('Commande copiée'); }
@@ -143,6 +215,58 @@ const VUES = {
         h('td', {}, s.nom, h('span', { class: 'mono aide' }, s.url)), h('td', {}, nb(s.nombre)), h('td', {}, quand(s.date), s.erreur && h('div', {}, h('span', { class: 'note bloque' }, s.erreur))),
         h('td', { class: 'actions' }, h('button', { class: 'lien danger', 'aria-label': 'Supprimer ' + s.nom, onclick: () => confirmer(`Supprimer la liste ${s.nom} ?`, 'Ses domaines ne seront plus bloqués, sauf s\'ils sont dans une autre liste.', 'Supprimer', 'sources', { id: s.id, supprimer: true }, 'Liste supprimée') }, 'Supprimer'))))))) : h('p', { class: 'vide' }, 'Aucun abonnement. Par exemple red.flag.domains, qui recense des domaines français suspects.'))];
   },
+  zones() {
+    const ailleurs = h('div');
+    api('etat').then(l => {
+      const connues = new Set(D.zones.map(z => z.nom)), vues = new Map();
+      l.forEach(e => (e.redirections || []).filter(z => !connues.has(z.nom)).forEach(z => vues.set(z.nom, [...(vues.get(z.nom) || []), e.nom])));
+      if (vues.size) ailleurs.replaceChildren(h('section', { class: 'carte' }, h('h2', {}, 'Déclarées ailleurs'), h('p', { class: 'aide' }, 'Ces redirections viennent d\'un autre fichier d\'Unbound. Elles s\'appliquent, mais ne se modifient pas ici.'),
+        h('table', {}, h('tbody', {}, [...vues].map(([z, n]) => h('tr', {}, h('td', { class: 'mono' }, z || 'Toutes les requêtes (.)'), h('td', {}, n.join(', '))))))));
+    }).catch(() => {});
+    return [h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, 'Redirections de zones'), h('span', { class: 'aide' }, 'Les noms de ces domaines sont demandés à vos propres serveurs DNS, pas à Internet.')), h('button', { class: 'principal fin', onclick: () => editerZone() }, 'Ajouter une redirection')),
+      D.zones.length ? h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, ['Zone', 'Serveurs DNS interrogés', 'Options', ''].map(t => h('th', {}, t)))), h('tbody', {}, D.zones.map(z => h('tr', {},
+        h('td', {}, h('span', { class: 'mono' }, z.reseau || z.nom), z.reseau && h('span', { class: 'aide' }, 'Résolution inverse')), h('td', {}, z.adresses.map(a => h('span', { class: 'mono' }, a))),
+        h('td', { class: 'aide' }, [z.sans_dnssec ? 'DNSSEC non exigé' : 'DNSSEC exigé', z.prive && !z.reseau && 'Adresses privées acceptées', z.secours && 'DNS public en cas de panne'].filter(Boolean).map(t => h('div', {}, t))),
+        h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': 'Modifier ' + z.nom, onclick: () => editerZone(z) }, 'Modifier'),
+          h('button', { class: 'lien danger', 'aria-label': 'Supprimer ' + z.nom, onclick: () => confirmer(`Supprimer la redirection ${z.reseau || z.nom} ?`, 'Ces noms seront demandés au DNS public. S\'ils n\'existent que chez vous, ils ne répondront plus.', 'Supprimer', 'zone/supprimer', { nom: z.nom }, 'Redirection supprimée') }, 'Supprimer'))))))) : h('p', { class: 'vide' }, 'Aucune redirection.')), ailleurs];
+  },
+  reseaux() {
+    const ailleurs = h('div');
+    api('etat').then(l => {
+      const connus = new Set(D.reseaux.map(r => r.reseau)), vus = new Map();
+      l.forEach(e => (e.acl || []).filter(([r]) => !connus.has(r)).forEach(([r, a]) => vus.set(r + ' ' + a, [...(vus.get(r + ' ' + a) || []), e.nom])));
+      if (vus.size) ailleurs.replaceChildren(h('section', { class: 'carte' }, h('h2', {}, 'Déclarés ailleurs'), h('p', { class: 'aide' }, 'Ces règles viennent d\'un autre fichier d\'Unbound. Elles s\'appliquent, mais ne se modifient pas ici.'),
+        h('table', {}, h('tbody', {}, [...vus].map(([k, n]) => { const [r, a] = k.split(' '); return h('tr', {}, h('td', { class: 'mono' }, r), h('td', {}, ACTIONS[a] || a), h('td', {}, n.join(', '))); })))));
+    }).catch(() => {});
+    return [D.docker && h('div', { class: 'bandeau carte' }, `Le serveur Docker (${D.docker}) n'est pas autorisé : « Tester un nom » n'aura pas de réponse.`),
+      h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, 'Réseaux autorisés'), h('span', { class: 'aide' }, 'Qui peut interroger vos serveurs DNS. Si plusieurs règles conviennent, la plus précise l\'emporte. Sans règle, l\'accès est refusé.')), h('button', { class: 'principal fin', onclick: () => editerReseau() }, 'Ajouter un réseau')),
+      D.reseaux.length ? h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, ['Réseau', 'Nom', 'Accès', ''].map(t => h('th', {}, t)))), h('tbody', {}, D.reseaux.map(r => h('tr', {},
+        h('td', {}, h('span', { class: 'mono' }, r.reseau), /^(0\.0\.0\.0|::)\/0$/.test(r.reseau) && h('span', { class: 'aide' }, 'Tout le reste')), h('td', {}, r.nom),
+        h('td', {}, h('span', { class: 'note ' + (r.action.startsWith('allow') ? 'local' : 'bloque') }, ACTIONS[r.action] || r.action), r.public && h('div', {}, h('span', { class: 'note' }, 'Réseau public : à vérifier'))),
+        h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': 'Modifier ' + r.reseau, onclick: () => editerReseau(r) }, 'Modifier'),
+          h('button', { class: 'lien danger', 'aria-label': 'Supprimer ' + r.reseau, onclick: () => confirmer(`Supprimer ${r.reseau} ?`, r.action.startsWith('allow') ? 'Les appareils de ce réseau n\'auront plus de DNS, sauf si une autre règle les autorise.' : 'Cette règle ne s\'appliquera plus.', 'Supprimer', 'reseau/supprimer', { reseau: r.reseau }, 'Réseau supprimé') }, 'Supprimer'))))))) : h('p', { class: 'vide' }, 'Aucune règle gérée ici.')), ailleurs];
+  },
+  stats() {
+    const z = h('div', {}, h('p', { class: 'aide' }, 'Lecture…'));
+    const choix = h('div', { class: 'choix' }, [['24h', '24 heures'], ['7j', '7 jours'], ['30j', '30 jours']].map(([k, t]) => h('button', { 'aria-pressed': String(k === periode), onclick: () => { periode = k; dessiner(); } }, t)));
+    api('stats?periode=' + periode).then(x => {
+      if (!x.minutes) return z.replaceChildren(h('p', { class: 'vide' }, 'Les relevés sont désactivés (MESURE_MINUTES=0).'));
+      if (!x.mesures) return z.replaceChildren(h('p', { class: 'vide' }, `Pas encore de relevé. Le premier apparaît ${x.minutes > 1 ? x.minutes + ' minutes' : 'une minute'} après le démarrage de l'interface.`));
+      const tot = k => x.serveurs.reduce((n, v) => n + v.total[k], 0), q = tot('requetes');
+      const pc = (a, b) => b ? (100 * a / b).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + ' %' : '–';
+      const max = Math.max(1, ...x.types.map(t => t[1]));
+      z.replaceChildren(
+        h('div', { class: 'tuiles' }, [['Requêtes', nb(q)], ['Servies par le cache', pc(tot('cache'), q)], ['Noms inexistants ou bloqués', pc(tot('nxdomain'), q)], ['Échecs (SERVFAIL)', pc(tot('servfail'), q)]].map(([t, v]) => h('div', { class: 'carte' }, h('span', { class: 'aide' }, t), h('strong', {}, v)))),
+        h('section', { class: 'carte' }, h('h2', {}, 'Requêtes par minute'), courbes(x)),
+        h('div', { class: 'deux' },
+          h('section', { class: 'carte' }, h('h2', {}, 'Par serveur'), h('div', { class: 'table' }, h('table', {}, h('thead', {}, h('tr', {}, h('th'), x.serveurs.map(v => h('th', {}, v.nom)))), h('tbody', {},
+            [['Requêtes', v => nb(v.total.requetes)], ['Servies par le cache', v => pc(v.total.cache, v.total.requetes)], ['Temps moyen hors cache', v => v.duree == null ? '–' : dec(v.duree) + ' ms'], ['Réponses périmées servies', v => nb(v.total.expirees)], ['Inexistants ou bloqués', v => nb(v.total.nxdomain)], ['Échecs (SERVFAIL)', v => nb(v.total.servfail)], ['Accès refusés', v => nb(v.total.refusees)]]
+              .map(([t, f]) => h('tr', {}, h('td', {}, t), x.serveurs.map(v => h('td', {}, f(v))))))))),
+          h('section', { class: 'carte' }, h('h2', {}, 'Par type de demande'), x.types.length ? h('div', { class: 'barres' }, x.types.map(([t, n]) => { const b = h('i'); b.style.width = `calc((100% - 70px) * ${n / max})`; return h('div', { title: `${t} : ${nb(n)} requêtes, ${pc(n, q)}` }, h('span', { class: 'mono' }, t), h('div', {}, b, h('span', {}, nb(n)))); })) : h('p', { class: 'aide' }, 'Détail absent : ajoutez « extended-statistics: yes » dans unbound.conf.'))),
+        h('p', { class: 'aide' }, `Relevé toutes les ${x.minutes} minutes, gardé 90 jours. Unbound ne compte pas les blocages à part : ils sont inclus dans les noms inexistants.`));
+    }).catch(e => z.replaceChildren(h('p', { class: 'erreur' }, e.message)));
+    return [choix, z];
+  },
   tester() {
     const z = h('input', { type: 'text', class: 'mono', value: essai, placeholder: 'Nom ou adresse IP', 'aria-label': 'Nom ou adresse IP', autocomplete: 'off', spellcheck: 'false' });
     const res = h('div');
@@ -172,7 +296,7 @@ const VUES = {
   },
   historique() {
     const s = h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture…'));
-    api('historique').then(l => s.replaceChildren(h('h2', {}, 'Historique'), h('p', { class: 'aide' }, 'Noms locaux, blocages manuels et exceptions. Les listes automatiques ne sont pas concernées par un retour en arrière.'),
+    api('historique').then(l => s.replaceChildren(h('h2', {}, 'Historique'), h('p', { class: 'aide' }, 'Noms locaux, blocages manuels, exceptions, redirections et réseaux. Les listes automatiques ne sont pas concernées par un retour en arrière.'),
       l.length ? h('div', { class: 'table' }, h('table', {}, h('tbody', {}, l.map(v => h('tr', {}, h('td', { class: 'aide' }, quand(v.date)), h('td', {}, v.action, v.resultat.filter(r => !r.ok).map(r => h('div', {}, h('span', { class: 'note' }, `${r.serveur} : ${r.message}`)))),
         h('td', { class: 'actions' }, h('button', { class: 'lien', onclick: () => voir(v) }, 'Comparer et restaurer'))))))) : h('p', { class: 'vide' }, 'Aucune modification pour l\'instant.')))
       .catch(e => s.replaceChildren(h('p', { class: 'erreur' }, e.message)));

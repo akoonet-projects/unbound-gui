@@ -1,4 +1,5 @@
 """unbound-gui : gestion de plusieurs serveurs Unbound depuis une seule page."""
+import contextlib
 import datetime
 import difflib
 import hashlib
@@ -9,6 +10,7 @@ import os
 import re
 import secrets
 import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -23,7 +25,7 @@ import dns.message
 import dns.query
 import dns.rcode
 import dns.reversename
-from flask import Flask, jsonify, request, send_from_directory, session
+from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
 
 import regles as R
@@ -36,7 +38,12 @@ HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
 IP_DOCKER = os.environ.get('IP_DOCKER', '').strip()
 SETUP = 'https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup.sh'
 PORT_DNS = int(os.environ.get('PORT_DNS') or 53)
-FICHIERS = {'a': 'a-records.conf', 'manuel': 'blacklist/gestion-manuel.conf', 'listes': 'blacklist/gestion-listes.conf'}
+FICHIERS = {'a': 'a-records.conf', 'manuel': 'blacklist/gestion-manuel.conf', 'listes': 'blacklist/gestion-listes.conf',
+            'zones': 'gestion/zones.conf', 'reseaux': 'gestion/reseaux.conf'}
+SUIVIS = ('a', 'manuel', 'zones', 'reseaux')      # gardes dans l'historique
+MESURE = os.environ.get('MESURE_MINUTES') or '5'
+MESURE = min(int(MESURE), 60) if MESURE.isdigit() else 5
+JETON_METRIQUES = os.environ.get('JETON_METRIQUES', '').strip()
 CLE = DATA / 'ssh' / 'id_ed25519'
 VERROU = threading.RLock()
 POOL = ThreadPoolExecutor(16)
@@ -115,6 +122,8 @@ def ssh(nom, commande, entree=b''):
 
 def lire(nom):
     with tarfile.open(fileobj=io.BytesIO(ssh(nom, 'lire'))) as t:
+        if len(set(t.getnames()) & set(FICHIERS.values())) < len(FICHIERS):
+            raise Injoignable('Agent à mettre à jour : relancez sur ce serveur la commande de l\'onglet Serveurs')
         brut = {k: t.extractfile(f).read() for k, f in FICHIERS.items()}
     return {**{k: v.decode('utf-8', 'surrogateescape') for k, v in brut.items()},
             'sha': hashlib.sha256(b''.join(brut.values())).hexdigest()}
@@ -158,7 +167,7 @@ def bases():
 def historiser(action, f, resultat):
     d = datetime.datetime.now()
     ecrire_json(f"historique/{d:%Y%m%d-%H%M%S-%f}.json",
-                {'date': d.isoformat(timespec='seconds'), 'action': action, 'a': f['a'], 'manuel': f['manuel'], 'resultat': resultat})
+                {'date': d.isoformat(timespec='seconds'), 'action': action, 'resultat': resultat, **{k: f[k] for k in SUIVIS}})
     for vieux in sorted((DATA / 'historique').glob('*.json'))[:-200]:
         vieux.unlink()
 
@@ -168,7 +177,7 @@ def pousser(tous, neuf, action, cibles=None, avant=None):
     if avant:
         liste = sorted((DATA / 'historique').glob('*.json'))
         dernier = json.loads(liste[-1].read_text()) if liste else None
-        if not dernier or (dernier['a'], dernier['manuel']) != (avant['a'], avant['manuel']):
+        if not dernier or any(dernier.get(k) != avant[k] for k in SUIVIS):
             historiser('Modifié hors de l\'interface' if dernier else 'État initial', avant, [])
     donnees, res, refus = paquet(neuf), [], False
     sha = hashlib.sha256(b''.join(neuf[k].encode('utf-8', 'surrogateescape') for k in FICHIERS)).hexdigest()
@@ -217,7 +226,8 @@ def generer_listes(f, regenerer=False):
         d = set().union(*[cache(s) for s in src if s['active']])
     else:
         d = set(R.lire_blocs(f['listes'])[0])
-    locaux = {p for n in R.analyser(f['a'])['noms'] for p in R.parents(n['nom'])}
+    noms = [n['nom'] for n in R.analyser(f['a'])['noms']] + [z['nom'] for z in R.lire_zones(f['zones'])]
+    locaux = {p for n in noms for p in R.parents(n)}
     return R.ecrire_blocs(R.compacter(d, set(exceptions) | locaux, bloques))
 
 
@@ -359,7 +369,7 @@ def tout():
     ok = {n: x['f'] for n, x in tous.items() if x['ok']}
     r = {'jeton': session['jeton'], 'sources': sources(), 'heure': HEURE, 'commande': commande(),
          'serveurs': [{'nom': n, 'adresse': SERVEURS[n]['hote'], 'ok': x['ok'], 'erreur': x.get('erreur', '')} for n, x in tous.items()],
-         'ecart': None, 'noms': [], 'ptr': [], 'fichier': '', 'bloques': [], 'exceptions': [], 'nb_listes': 0}
+         'ecart': None, 'zones': [], 'reseaux': [], 'docker': '', 'noms': [], 'ptr': [], 'fichier': '', 'bloques': [], 'exceptions': [], 'nb_listes': 0}
     if not ok:
         return jsonify(r)
     n0, f = next(iter(ok.items()))
@@ -368,11 +378,14 @@ def tout():
     r['fichier_sha'] = hashlib.sha256(f['a'].encode('utf-8', 'surrogateescape')).hexdigest()
     r['bloques'], r['exceptions'] = R.lire_blocs(f['manuel'])
     r['nb_listes'] = len(R.lire_blocs(f['listes'])[0])
+    r['zones'], r['reseaux'] = R.lire_zones(f['zones']), R.lire_reseaux(f['reseaux'])
+    if r['reseaux'] and R.est_ip(IP_DOCKER) and not R.acces_de(r['reseaux'], IP_DOCKER).startswith('allow'):
+        r['docker'] = IP_DOCKER
     autres = [(n, g) for n, g in ok.items() if g['sha'] != f['sha']]
     if autres:
         n1, g = autres[0]
         lignes = []
-        for k in ('a', 'manuel'):
+        for k in SUIVIS:
             lignes += list(difflib.unified_diff(f[k].splitlines(), g[k].splitlines(), f'{n0} : {FICHIERS[k]}', f'{n1} : {FICHIERS[k]}', lineterm='', n=1))
         if f['listes'] != g['listes']:
             lignes.append(f"Listes : {len(R.lire_blocs(f['listes'])[0])} domaines sur {n0}, {len(R.lire_blocs(g['listes'])[0])} sur {n1}")
@@ -387,10 +400,13 @@ def etat():
             l = ssh(nom, 'etat').decode(errors='replace').splitlines()
         except (Injoignable, Rejet) as e:
             return {'nom': nom, 'erreur': str(e)}
-        v = dict(x.split('=', 1) for x in l if '=' in x and not x.startswith('Version'))
+        v = dict(x.split('=', 1) for x in l if '=' in x and not x.startswith(('Version', 'acl=', 'forward=')))
+        acl = {(R.reseau_valide(m[0]), m[1]) for x in l if x.startswith('acl=') and len(m := x[4:].split()) == 2}
+        red = [x[8:].split() for x in l if x.startswith('forward=')]
         q, h = float(v.get('total.num.queries', 0)), float(v.get('total.num.cachehits', 0))
         return {'nom': nom, 'version': l[0].replace('Version ', '') if l else '?', 'actif': v.get('actif') == 'oui',
-                'requetes': int(q), 'cache': round(100 * h / q, 1) if q else None, 'duree': int(float(v.get('time.up', 0)))}
+                'requetes': int(q), 'cache': round(100 * h / q, 1) if q else None, 'duree': int(float(v.get('time.up', 0))),
+                'acl': sorted(acl), 'redirections': [{'nom': R.cle(m[0]), 'adresses': [a for a in m[1:] if R.ADRESSE.match(a.split('#')[0])]} for m in red if m]}
     return jsonify(list(POOL.map(un, SERVEURS)))
 
 
@@ -403,9 +419,13 @@ def modifier(action, fonction):
 
 
 def verifier_conflit(f):
-    """Un nom local ne doit pas etre aussi dans la blacklist manuelle."""
+    """Un nom local ou une zone redirigee ne doit pas etre aussi dans la blacklist manuelle."""
     b, e = R.lire_blocs(f['manuel'])
     b, e = set(b), set(e)
+    for z in R.lire_zones(f['zones']):
+        for p in R.parents(z['nom']):
+            if p in b:
+                raise Refus(f"{p} est bloqué à la main, alors que la zone {z['nom']} est redirigée")
     for n in R.analyser(f['a'])['noms']:
         for p in R.parents(n['nom']):
             if p in b:
@@ -440,6 +460,37 @@ def ptr():
         raise Refus('Adresse IP manquante')
     action = f"Résolution inverse {c.get('ip')} → {c.get('nom')}" if c.get('ip') else f"Suppression de la résolution inverse {a['ip']}"
     return modifier(action, lambda x: {'a': R.definir_ptr(x['a'], a, c.get('ip'), c.get('nom'))})
+
+
+@app.post('/api/zone')
+def zone():
+    c = corps()
+
+    def f(x):
+        y = {**x, 'zones': R.definir_zone(x['zones'], c.get('ancien'), c.get('nom'), c.get('adresses') or [],
+                                          bool(c.get('sans_dnssec')), bool(c.get('prive')), bool(c.get('secours')))}
+        verifier_conflit(y)
+        return y
+    return modifier(('Modification' if c.get('ancien') else 'Ajout') + f" de la redirection {c.get('nom')}", f)
+
+
+@app.post('/api/zone/supprimer')
+def zone_supprimer():
+    n = str(corps().get('nom'))
+    return modifier(f'Suppression de la redirection {n}', lambda x: {'zones': R.supprimer_zone(x['zones'], n)})
+
+
+@app.post('/api/reseau')
+def reseau():
+    c = corps()
+    return modifier(('Modification' if c.get('ancien') else 'Ajout') + f" du réseau {c.get('reseau')}", lambda x: {
+        'reseaux': R.definir_reseau(x['reseaux'], c.get('ancien'), c.get('reseau'), str(c.get('action')), c.get('nom') or '')})
+
+
+@app.post('/api/reseau/supprimer')
+def reseau_supprimer():
+    n = str(corps().get('reseau'))
+    return modifier(f'Suppression du réseau {n}', lambda x: {'reseaux': R.supprimer_reseau(x['reseaux'], n)})
 
 
 @app.post('/api/fichier')
@@ -577,6 +628,7 @@ def tester():
     rep = list(POOL.map(un, paires))
     origine = {'genre': 'public', 'texte': 'Résolu normalement (ni local, ni bloqué)'}
     ok = [x['f'] for x in lire_tous().values() if x['ok']]
+    zones = {z['nom']: z for z in R.lire_zones(ok[0]['zones'])} if ok else {}
     if ok and not ip:
         f = ok[0]
         locaux = {R.cle(n['nom']): n for n in R.analyser(f['a'])['noms']}
@@ -592,11 +644,14 @@ def tester():
             elif p in l:
                 src = [s['nom'] for s in sources() if s['active'] and set(R.parents(p)) & cache(s)]
                 origine = {'genre': 'bloque', 'texte': f"Bloqué par la liste {', '.join(src) or 'automatique'} ({p})"}
+            elif p in zones:
+                origine = {'genre': 'redirige', 'texte': f"Demandé à {', '.join(zones[p]['adresses'])} (zone {p})"}
             else:
                 continue
             break
     elif ip:
-        origine = {'genre': 'inverse', 'texte': 'Résolution inverse'}
+        z = next((zones[p] for p in R.parents(demandes[0][0].to_text()) if p in zones), None)
+        origine = {'genre': 'inverse', 'texte': 'Résolution inverse' + (f", demandée à {', '.join(z['adresses'])}" if z else '')}
     return jsonify(nom=q, origine=origine, serveurs=[{'nom': n, 'reponses': [r for (m, _), r in zip(paires, rep) if m == n]} for n in SERVEURS])
 
 
@@ -620,21 +675,132 @@ def historique_diff(i):
     v = version(i)
     f = next(iter(reference(lire_tous()).values()))
     d = []
-    for k in ('a', 'manuel'):
-        d += list(difflib.unified_diff(f[k].splitlines(), v[k].splitlines(), f'actuel : {FICHIERS[k]}', f'version choisie : {FICHIERS[k]}', lineterm='', n=1))
+    for k in SUIVIS:
+        d += list(difflib.unified_diff(f[k].splitlines(), v.get(k, f[k]).splitlines(), f'actuel : {FICHIERS[k]}', f'version choisie : {FICHIERS[k]}', lineterm='', n=1))
     return jsonify(diff=[l.encode('utf-8', 'replace').decode() for l in d])
 
 
 @app.post('/api/historique/<i>')
 def historique_restaurer(i):
     v = version(i)
-    return modifier(f"Retour à la version du {v['date'].replace('T', ' à ')}", lambda x: {'a': v['a'], 'manuel': v['manuel']})
+    return modifier(f"Retour à la version du {v['date'].replace('T', ' à ')}", lambda x: {k: v[k] for k in SUIVIS if k in v})
 
 
 def commande():
     """Commande a coller, en root, sur chaque serveur Unbound."""
     cle = CLE.with_suffix('.pub').read_text().strip()
     return f'curl -fsSL {SETUP} | bash -s -- "{cle}" {IP_DOCKER}'.strip()
+
+
+# ---------- statistiques ----------
+
+COMPTEURS = {'requetes': 'total.num.queries', 'cache': 'total.num.cachehits', 'expirees': 'total.num.expired', 'prechargees': 'total.num.prefetch',
+             'nxdomain': 'num.answer.rcode.NXDOMAIN', 'servfail': 'num.answer.rcode.SERVFAIL', 'refusees': 'num.answer.rcode.REFUSED'}
+DERNIERES = {}                            # derniere lecture de chaque serveur : (heure, valeurs)
+
+
+def base():
+    b = sqlite3.connect(DATA / 'stats.db', timeout=10)
+    b.execute('CREATE TABLE IF NOT EXISTS mesures (serveur TEXT, ts INTEGER, valeurs TEXT, PRIMARY KEY (serveur, ts)) WITHOUT ROWID')
+    return b
+
+
+def difference(avant, v):
+    """Ce qui s'est ajoute depuis 'avant'. Les compteurs repartent de zero quand Unbound redemarre ou se recharge."""
+    if any(v.get(c, 0) < avant.get(c, 0) for c in ('total.num.queries', 'total.num.cachehits', 'total.num.cachemiss')):
+        avant = {}
+    d = {k: max(0, v.get(c, 0) - avant.get(c, 0)) for k, c in COMPTEURS.items()}
+    d['manquees'] = max(0, v.get('total.num.cachemiss', 0) - avant.get('total.num.cachemiss', 0))
+    d['duree'] = v.get('total.recursion.time.avg', 0)
+    d['types'] = {c[15:]: n - avant.get(c, 0) for c, n in v.items() if c.startswith('num.query.type.') and n > avant.get(c, 0)}
+    return d
+
+
+def mesurer():
+    def un(nom):
+        try:
+            l = ssh(nom, 'stats').decode(errors='replace').splitlines()
+            return {k: float(x) for k, _, x in (i.partition('=') for i in l)}
+        except (Injoignable, Rejet, ValueError):
+            return {}
+    ts, lignes = int(time.time()), []
+    for nom, v in zip(SERVEURS, POOL.map(un, SERVEURS)):
+        if 'total.num.queries' not in v:
+            DERNIERES.pop(nom, None)
+            continue
+        t, avant = DERNIERES.get(nom, (0, None))
+        if avant is not None and ts - t < 3 * max(MESURE, 1) * 60 + 60:
+            lignes.append((nom, ts, json.dumps({**difference(avant, v), 'secondes': ts - t})))
+        DERNIERES[nom] = (ts, v)
+    with contextlib.closing(base()) as b, b:
+        b.executemany('INSERT OR REPLACE INTO mesures VALUES (?, ?, ?)', lignes)
+        b.execute('DELETE FROM mesures WHERE ts < ?', (ts - 90 * 86400,))
+
+
+def releveur():
+    while True:
+        try:
+            mesurer()
+        except Exception as e:
+            print('Statistiques :', e, flush=True)
+        time.sleep(MESURE * 60)
+
+
+PERIODES = {'24h': (86400, 1800), '7j': (7 * 86400, 3 * 3600), '30j': (30 * 86400, 12 * 3600)}
+
+
+@app.get('/api/stats')
+def stats():
+    duree, pas = PERIODES.get(request.args.get('periode'), PERIODES['24h'])
+    fin = (int(time.time()) // pas + 1) * pas
+    debut, n = fin - duree, duree // pas
+    with contextlib.closing(base()) as b:
+        lignes = b.execute('SELECT serveur, ts, valeurs FROM mesures WHERE ts >= ?', (debut,)).fetchall()
+    r, types = {}, {}
+    for nom in SERVEURS:
+        r[nom] = {'nom': nom, 'courbe': [None] * n, 'total': dict.fromkeys([*COMPTEURS, 'manquees'], 0), 'duree': None}
+    sommes, durees = {}, {}
+    for nom, ts, v in lignes:
+        if nom not in r:
+            continue
+        v = json.loads(v)
+        for k in r[nom]['total']:
+            r[nom]['total'][k] += int(v.get(k, 0))
+        for t, x in v['types'].items():
+            types[t] = types.get(t, 0) + int(x)
+        s = sommes.setdefault((nom, (ts - 1 - debut) // pas), [0, 0])
+        s[0] += v['requetes']
+        s[1] += v['secondes']
+        d = durees.setdefault(nom, [0, 0])       # moyenne ponderee par les requetes resolues
+        d[0] += v['duree'] * v['manquees']
+        d[1] += v['manquees']
+    for (nom, i), (q, s) in sommes.items():
+        if 0 <= i < n and s:
+            r[nom]['courbe'][i] = round(60 * q / s, 2)
+    for nom, (d, q) in durees.items():
+        r[nom]['duree'] = round(1000 * d / q, 1) if q else None
+    tries = sorted(types.items(), key=lambda x: -x[1])
+    haut = tries[:7] + ([('Autres', sum(x for _, x in tries[7:]))] if len(tries) > 7 else [])
+    return jsonify(debut=debut, pas=pas, serveurs=list(r.values()), types=haut, mesures=len(lignes), minutes=MESURE)
+
+
+@app.get('/metrics')
+def metriques():
+    """Format Prometheus. Actif seulement si JETON_METRIQUES est defini."""
+    donne = request.headers.get('Authorization', '').removeprefix('Bearer ').strip()
+    if not JETON_METRIQUES or not hmac.compare_digest(donne.encode(), JETON_METRIQUES.encode()):
+        return Response('Jeton absent ou incorrect\n', 401 if JETON_METRIQUES else 404, mimetype='text/plain')
+    l = ['# TYPE unbound_up gauge'] + [f'unbound_up{{server="{n}"}} {int(n in DERNIERES)}' for n in SERVEURS]
+    for nom, aide, c in (('queries', 'Requetes recues', 'total.num.queries'), ('cache_hits', 'Reponses du cache', 'total.num.cachehits'),
+                         ('cache_misses', 'Requetes a resoudre', 'total.num.cachemiss')):
+        l += [f'# HELP unbound_{nom}_total {aide}', f'# TYPE unbound_{nom}_total counter']
+        l += [f'unbound_{nom}_total{{server="{n}"}} {v.get(c, 0):.0f}' for n, (_, v) in DERNIERES.items()]
+    l += ['# TYPE unbound_recursion_time_avg_seconds gauge']
+    l += [f'unbound_recursion_time_avg_seconds{{server="{n}"}} {v.get("total.recursion.time.avg", 0)}' for n, (_, v) in DERNIERES.items()]
+    for nom, etiquette, p in (('answers', 'rcode', 'num.answer.rcode.'), ('query_types', 'type', 'num.query.type.')):
+        l += [f'# TYPE unbound_{nom}_total counter']
+        l += [f'unbound_{nom}_total{{server="{n}",{etiquette}="{c[len(p):]}"}} {x:.0f}' for n, (_, v) in DERNIERES.items() for c, x in v.items() if c.startswith(p)]
+    return Response('\n'.join(l) + '\n', mimetype='text/plain')
 
 
 def preparer():
@@ -660,5 +826,7 @@ if __name__ == '__main__':
     from waitress import serve
     preparer()
     threading.Thread(target=planificateur, daemon=True).start()
+    if MESURE:
+        threading.Thread(target=releveur, daemon=True).start()
     print('À lancer en root sur chaque serveur Unbound :\n' + commande(), flush=True)
     serve(app, host='0.0.0.0', port=int(os.environ.get('PORT', 8080)), threads=8, ident=None)

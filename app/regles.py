@@ -298,3 +298,193 @@ def extraire(texte):
             if '.' in c and len(c) <= 253 and not c.replace('.', '').isdigit() and all(ETIQUETTE.match(e) for e in c.split('.')):
                 trouves.add(c)
     return trouves - {'localhost.localdomain'}
+
+
+# ---------- redirections de zones ----------
+
+ADRESSE = re.compile(r'^([0-9A-Fa-f.:]+)(?:@(\d{1,5}))?$')
+
+
+def zone_inverse(reseau):
+    """192.168.103.0/24 -> 103.168.192.in-addr.arpa"""
+    r = ipaddress.ip_network(reseau, strict=False)
+    pas = 8 if r.version == 4 else 4
+    if r.prefixlen % pas or not r.prefixlen:
+        raise Refus(f'Pour la résolution inverse, le masque doit être un multiple de {pas} (exemple : /{24 if pas == 8 else 64})')
+    garde = r.prefixlen // pas
+    return '.'.join(r.network_address.reverse_pointer.split('.')[(4 if pas == 8 else 32) - garde:])
+
+
+def reseau_inverse(zone):
+    """103.168.192.in-addr.arpa -> 192.168.103.0/24 ('' si ce n'est pas une zone inverse)"""
+    x = cle(zone).split('.')
+    try:
+        if x[-2:] == ['in-addr', 'arpa'] and 1 <= len(x) - 2 <= 4:
+            o = x[-3::-1]
+            return str(ipaddress.ip_network('.'.join(o + ['0'] * (4 - len(o))) + f'/{8 * len(o)}'))
+        if x[-2:] == ['ip6', 'arpa'] and 1 <= len(x) - 2 <= 32 and all(len(c) == 1 for c in x[:-2]):
+            c = ''.join(x[-3::-1])
+            return str(ipaddress.ip_network((int(c.ljust(32, '0'), 16), 4 * len(c))))
+    except ValueError:
+        pass
+    return ''
+
+
+def nom_zone(saisie):
+    saisie = str(saisie or '').strip()
+    if '/' in saisie:
+        try:
+            ipaddress.ip_network(saisie, strict=False)
+        except ValueError:
+            raise Refus(f'Réseau invalide : « {saisie[:60]} »') from None
+        return zone_inverse(saisie)
+    return cle(nom_valide(saisie, point=False))
+
+
+def lire_zones(texte):
+    zones, sans_dnssec, prives, z = [], set(), set(), None
+    for l in texte.splitlines():
+        mot, _, reste = l.split('#')[0].strip().partition(':')
+        v = reste.strip().strip('"')
+        if mot == 'server':
+            z = None
+        elif mot == 'forward-zone':
+            z = {'nom': '', 'adresses': [], 'secours': False}
+            zones.append(z)
+        elif mot == 'domain-insecure':
+            sans_dnssec.add(cle(v))
+        elif mot == 'private-domain':
+            prives.add(cle(v))
+        elif z is not None and mot == 'name':
+            z['nom'] = cle(v)
+        elif z is not None and mot == 'forward-addr':
+            z['adresses'].append(v)
+        elif z is not None and mot == 'forward-first':
+            z['secours'] = v == 'yes'
+    for z in zones:
+        z.update(sans_dnssec=z['nom'] in sans_dnssec, prive=z['nom'] in prives, reseau=reseau_inverse(z['nom']))
+    return sorted(zones, key=lambda z: z['nom'])
+
+
+def ecrire_zones(zones):
+    l = ['# Genere par unbound-gui : ne pas modifier a la main', 'server:']
+    zones = sorted(zones, key=lambda z: z['nom'])
+    for z in zones:
+        if z['sans_dnssec']:
+            l.append(f'  domain-insecure: "{z["nom"]}"')
+        if z['prive']:
+            l.append(f'  private-domain: "{z["nom"]}"')
+        if reseau_inverse(z['nom']):      # sinon Unbound repond lui-meme « inexistant »
+            l.append(f'  local-zone: "{z["nom"]}" transparent')
+    for z in zones:
+        l += ['forward-zone:', f'  name: "{z["nom"]}"'] + [f'  forward-addr: {a}' for a in z['adresses']]
+        if z['secours']:
+            l.append('  forward-first: yes')
+    return '\n'.join(l) + '\n'
+
+
+def definir_zone(texte, ancien, nom, adresses, sans_dnssec=True, prive=True, secours=False):
+    zones = lire_zones(texte)
+    nom = nom_zone(nom)
+    propres = []
+    for a in adresses:
+        m = ADRESSE.match(str(a).strip())
+        if not m or (m[2] and not 0 < int(m[2]) < 65536):
+            raise Refus(f'Adresse de serveur DNS invalide : « {str(a)[:60]} »')
+        propres.append(ip_valide(m[1]) + (f'@{int(m[2])}' if m[2] else ''))
+    if not propres:
+        raise Refus('Indiquez au moins un serveur DNS')
+    if ancien:
+        reste = [z for z in zones if z['nom'] != cle(ancien)]
+        if len(reste) == len(zones):
+            raise Refus(f'{ancien} n\'existe plus')
+        zones = reste
+    if any(z['nom'] == nom for z in zones):
+        raise Refus(f'{nom} est déjà redirigé : modifiez-le plutôt')
+    zones.append({'nom': nom, 'adresses': list(dict.fromkeys(propres)), 'sans_dnssec': sans_dnssec, 'prive': prive, 'secours': secours})
+    return ecrire_zones(zones)
+
+
+def supprimer_zone(texte, nom):
+    zones = lire_zones(texte)
+    reste = [z for z in zones if z['nom'] != cle(nom)]
+    if len(reste) == len(zones):
+        raise Refus(f'{nom} n\'existe plus')
+    return ecrire_zones(reste)
+
+
+# ---------- reseaux autorises ----------
+
+ACCES = re.compile(r'^\s*access-control:\s*([0-9A-Fa-f.:]+(?:/\d+)?)\s+([a-z_]+)\s*(?:#\s*(.*))?$')
+ACTIONS = ('allow', 'refuse', 'deny')
+BOUCLES = [ipaddress.ip_network('127.0.0.0/8'), ipaddress.ip_network('::1/128')]
+
+
+def reseau_valide(x):
+    try:
+        return str(ipaddress.ip_network(str(x or '').strip(), strict=False))
+    except ValueError:
+        raise Refus(f'Réseau invalide : « {str(x)[:60]} ». Exemple : 192.168.1.0/24') from None
+
+
+def lire_reseaux(texte):
+    r = []
+    for l in texte.splitlines():
+        if m := ACCES.match(l):
+            n = ipaddress.ip_network(m[1], strict=False)
+            r.append({'reseau': str(n), 'action': m[2], 'nom': (m[3] or '').strip(),
+                      'public': n.version == 4 and m[2].startswith('allow') and not (n.is_private or n.is_loopback)})
+    return r
+
+
+def ecrire_reseaux(reseaux):
+    def ordre(r):
+        n = ipaddress.ip_network(r['reseau'])
+        return n.version, n.prefixlen == 0, int(n.network_address), n.prefixlen
+    l = ['# Genere par unbound-gui : ne pas modifier a la main', 'server:']
+    l += [f"  access-control: {r['reseau']} {r['action']}" + (f"  # {r['nom']}" if r['nom'] else '') for r in sorted(reseaux, key=ordre)]
+    return '\n'.join(l) + '\n'
+
+
+def _controler_reseaux(reseaux):
+    """Garde-fou : ne pas couper le DNS a tout le monde."""
+    if not any(r['action'].startswith('allow') and not any(
+            b.version == ipaddress.ip_network(r['reseau']).version and ipaddress.ip_network(r['reseau']).subnet_of(b) for b in BOUCLES) for r in reseaux):
+        raise Refus('Il ne resterait aucun réseau autorisé : plus aucun appareil n\'aurait de DNS')
+
+
+def definir_reseau(texte, ancien, reseau, action, nom=''):
+    reseau = reseau_valide(reseau)
+    reseaux = lire_reseaux(texte)
+    avant = next((r for r in reseaux if ancien and r['reseau'] == ancien), None)
+    if ancien and not avant:
+        raise Refus(f'{ancien} n\'est plus dans la liste')
+    if action not in ACTIONS and not (avant and avant['action'] == action):
+        raise Refus('Action inconnue')
+    if action.startswith('allow') and ipaddress.ip_network(reseau).prefixlen == 0:
+        raise Refus('Autoriser tout Internet ferait de vos serveurs des résolveurs ouverts, utilisables pour des attaques')
+    reseaux = [r for r in reseaux if r is not avant]
+    if any(r['reseau'] == reseau for r in reseaux):
+        raise Refus(f'{reseau} est déjà dans la liste : modifiez-le plutôt')
+    nom = ' '.join(''.join(c for c in str(nom) if c.isprintable()).split())[:60]
+    reseaux.append({'reseau': reseau, 'action': action, 'nom': nom})
+    _controler_reseaux(reseaux)
+    return ecrire_reseaux(reseaux)
+
+
+def supprimer_reseau(texte, reseau):
+    reseaux = lire_reseaux(texte)
+    reste = [r for r in reseaux if r['reseau'] != reseau]
+    if len(reste) == len(reseaux):
+        raise Refus(f'{reseau} n\'est plus dans la liste')
+    _controler_reseaux(reste)
+    return ecrire_reseaux(reste)
+
+
+def acces_de(reseaux, ip):
+    """Action qui s'applique a cette adresse : le reseau le plus precis l'emporte."""
+    ip = ipaddress.ip_address(ip)
+    if any(ip.version == b.version and ip in b for b in BOUCLES) and not reseaux:
+        return 'allow'
+    c = [(n.prefixlen, r['action']) for r in reseaux if (n := ipaddress.ip_network(r['reseau'])).version == ip.version and ip in n]
+    return max(c, key=lambda x: x[0])[1] if c else 'refuse'

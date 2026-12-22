@@ -13,7 +13,9 @@ cat > /etc/unbound/unbound.conf <<X
 server:
   interface: $IP
   interface: 127.0.0.1
-  access-control: $IP/32 allow
+  access-control: $IP/32 allow # Conteneur
+  access-control: 192.168.77.0/24 allow
+  domain-insecure: "ancienne.lan"
 X
 if [ -e /proc/net/if_inet6 ] && grep -q '^0\{31\}1' /proc/net/if_inet6; then printf '  interface: ::1\n' >> /etc/unbound/unbound.conf; export IPV6=1; fi
 cat >> /etc/unbound/unbound.conf <<X
@@ -21,6 +23,13 @@ remote-control:
   control-enable: yes
   control-interface: 127.0.0.1
   control-use-cert: no
+forward-zone:
+  name: "ancienne.lan"
+  forward-addr: 192.0.2.53
+forward-zone:
+  name: "chiffree.example"
+  forward-tls-upstream: yes
+  forward-addr: 192.0.2.54@853#dns.example
 X
 unbound -c /etc/unbound/unbound.conf
 mkdir -p /run/sshd; /usr/sbin/sshd
@@ -30,7 +39,23 @@ mkdir -p "$DATA/ssh"
 ssh-keygen -q -t ed25519 -N '' -C unbound-gui -f "$DATA/ssh/id_ed25519"
 bash server/setup.sh "$(cat "$DATA/ssh/id_ed25519.pub")" "$IP"
 bash server/setup.sh "$(cat "$DATA/ssh/id_ed25519.pub")" "$IP" >/dev/null    # relance sans danger
-[ "$(grep -c '^ *include' /etc/unbound/unbound.conf)" = 2 ]
+[ "$(grep -c '^ *include' /etc/unbound/unbound.conf)" = 3 ]
+# Faux DNS d'entreprise, interroge par une redirection
+cat > /tmp/entreprise.conf <<X
+server:
+  interface: $IP@5355
+  access-control: 0.0.0.0/0 allow
+  username: ""
+  pidfile: ""
+  chroot: ""
+  local-zone: "entreprise.lan" static
+  local-data: "srv.entreprise.lan A 192.168.103.50"
+  local-zone: "103.168.192.in-addr.arpa" static
+  local-data-ptr: "192.168.103.50 srv.entreprise.lan"
+remote-control:
+  control-enable: no
+X
+unbound -c /tmp/entreprise.conf
 python3 tests/integration.py
 bash server/setup.sh --uninstall
 unbound-checkconf

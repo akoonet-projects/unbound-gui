@@ -69,6 +69,46 @@ assert c.get('/api/tout').json['noms'] == []
 e = c.get('/api/etat').json[0]
 assert e['actif'], e
 
+# Import de unbound.conf : le bloc simple est repris, le bloc chiffre reste en place
+t = c.get('/api/tout').json
+assert [(z['nom'], z['adresses'], z['sans_dnssec']) for z in t['zones']] == [('ancienne.lan', ['192.0.2.53'], True)], t['zones']
+assert {r['reseau']: r['nom'] for r in t['reseaux']} == {HOTE + '/32': 'Conteneur', '192.168.77.0/24': ''}, t['reseaux']
+assert 'chiffree.example' in [z['nom'] for z in e['redirections']]
+
+# Redirections : domaine, resolution inverse, cache vide au changement
+assert reponse('srv.entreprise.lan')[1] == []
+post('zone', nom='entreprise.lan', adresses=[HOTE + '@5355'], sans_dnssec=True, prive=True)
+assert reponse('srv.entreprise.lan') == ('NOERROR', ['192.168.103.50'])
+post('zone', nom='192.168.103.0/24', adresses=[HOTE + '@5355'], sans_dnssec=True, prive=True)
+assert reponse('50.103.168.192.in-addr.arpa', 'PTR') == ('NOERROR', ['srv.entreprise.lan.'])
+assert c.get('/api/tester?nom=srv.entreprise.lan').json['origine']['genre'] == 'redirige'
+post('blocage', 409, liste='bloques', ajouter=['entreprise.lan'])
+post('zone/supprimer', nom='entreprise.lan')
+assert reponse('srv.entreprise.lan')[1] == []
+
+# Reseaux autorises
+post('nom', nom='tv.exemple.fr', a=['192.168.1.30'], aaaa=[], sous_domaines=False)
+post('reseau', nom='Test', reseau='10.9.0.0/16', action='allow')
+post('reseau/supprimer', 409, reseau='10.77.0.0/16')
+post('reseau', ancien=HOTE + '/32', reseau=HOTE + '/32', action='refuse')
+assert reponse('tv.exemple.fr')[0] == 'REFUSED'
+post('reseau', ancien=HOTE + '/32', reseau=HOTE + '/32', action='allow')
+assert reponse('tv.exemple.fr')[1] == ['192.168.1.30']
+
+# Statistiques
+A.mesurer()
+for _ in range(20):
+    reponse('tv.exemple.fr')
+A.time.sleep(1.1)
+A.mesurer()
+s = c.get('/api/stats?periode=24h').json
+assert s['serveurs'][0]['total']['requetes'] == 20 and s['mesures'] == 1, s
+assert c.get('/metrics').status_code == 404
+A.JETON_METRIQUES = 'jeton-de-test'
+assert c.get('/metrics').status_code == 401
+m = c.get('/metrics', headers={'Authorization': 'Bearer jeton-de-test'})
+assert m.status_code == 200 and 'unbound_queries_total{server="dns1"} ' in m.text and 'unbound_up{server="dns1"} 1' in m.text
+
 # La cle ne permet rien d'autre
 for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x'):
     p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui@{HOTE}', *([abus] if abus else [])],

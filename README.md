@@ -2,7 +2,7 @@
 
 **Français** · [English](README.en.md)
 
-Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms locaux, résolution inverse et blocage de domaines.
+Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms locaux, blocage de domaines, redirections de zones, réseaux autorisés et statistiques.
 
 ![Noms locaux](docs/screenshots/noms-locaux.png)
 
@@ -11,11 +11,16 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
 - **Résolution inverse** : retrouver un nom à partir d'une adresse IP.
 - **Blacklist** : bloquer un domaine à la main, s'abonner à des listes mises à jour chaque nuit, ajouter des exceptions.
+- **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
+- **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
+- **Statistiques** : requêtes, cache, échecs et types de demandes sur 24 heures, 7 ou 30 jours, avec un accès pour Prometheus ou Zabbix.
 - **Tester un nom** : voir ce que répond chaque serveur et quelle règle bloque un nom.
 - **Synchronisation** : si les serveurs diffèrent, l'interface montre l'écart et demande quelle version garder.
 - **Historique** : comparer et restaurer une version précédente.
 
 Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se recharge pas, l'ancienne version est remise.
+
+![Statistiques](docs/screenshots/statistiques.png)
 
 ## Installation
 
@@ -45,6 +50,8 @@ Collez ensuite la commande affichée par `install.sh`, disponible aussi dans l'o
 curl -fsSL https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup.sh | bash -s -- "ssh-ed25519 AAAA... unbound-gui" 192.168.1.10
 ```
 
+Les redirections et réseaux déjà présents dans `unbound.conf` sont repris dans l'interface. Le script vérifie qu'Unbound applique exactement les mêmes règles avant et après ; sinon, il remet tout en place. Les cas particuliers, comme une redirection chiffrée (TLS), restent dans `unbound.conf`.
+
 Sans accès à GitHub depuis ce serveur, copiez-y le dossier `server/` et lancez `bash server/setup.sh` avec les deux mêmes paramètres.
 
 **3. Ouvrez l'interface** : `http://IP_DU_SERVEUR_DOCKER:8053`
@@ -57,7 +64,7 @@ git pull
 ./install.sh
 ```
 
-Vos réglages (`.env`) et vos données sont conservés. Si `server/` a changé, relancez aussi la commande de l'étape 2.
+Vos réglages (`.env`) et vos données sont conservés. Relancez ensuite la commande de l'étape 2 si l'interface indique « Agent à mettre à jour ».
 
 ## Réglages
 
@@ -70,13 +77,33 @@ Dans `.env`, puis `docker compose up -d` pour les appliquer :
 | `PORT_WEB` | port de l'interface, 8053 par défaut |
 | `IP_DOCKER` | adresse du serveur Docker, la seule autorisée à utiliser la clé SSH |
 | `HEURE_LISTES` | heure de mise à jour des listes, de 0 à 23 |
+| `MESURE_MINUTES` | intervalle entre deux relevés de statistiques, 5 par défaut, 0 pour les désactiver |
+| `JETON_METRIQUES` | active `/metrics` et le protège ; vide par défaut |
 | `HTTPS` | `oui` si l'accès se fait uniquement en HTTPS, derrière un proxy |
+
+## Prometheus, Grafana et Zabbix
+
+Mettez une longue valeur au hasard dans `JETON_METRIQUES`, puis dans Prometheus :
+
+```yaml
+scrape_configs:
+  - job_name: unbound
+    scrape_interval: 5m
+    static_configs:
+      - targets: ["IP_DU_SERVEUR_DOCKER:8053"]
+    authorization:
+      credentials: VOTRE_JETON
+```
+
+Dans Zabbix, utilisez un agent HTTP sur `/metrics` avec l'en-tête `Authorization: Bearer VOTRE_JETON`. Les valeurs changent au rythme de `MESURE_MINUTES`.
 
 ## Captures
 
 | Blacklist | Tester un nom |
 |---|---|
 | ![Blacklist](docs/screenshots/blacklist.png) | ![Tester un nom](docs/screenshots/tester.png) |
+| **Redirections** | **Réseaux autorisés** |
+| ![Redirections](docs/screenshots/redirections.png) | ![Réseaux autorisés](docs/screenshots/reseaux.png) |
 | **Serveurs différents** | **Relier un serveur** |
 | ![Écart](docs/screenshots/ecart.png) | ![Serveurs](docs/screenshots/serveurs.png) |
 
@@ -84,19 +111,21 @@ Dans `.env`, puis `docker compose up -d` pour les appliquer :
 
 | Élément | Rôle |
 |---|---|
-| `/usr/local/sbin/unbound-gui-agent` | lit et applique les trois fichiers ci-dessous, rien d'autre |
+| `/usr/local/sbin/unbound-gui-agent` | lit les statistiques, lit et applique les cinq fichiers ci-dessous, rien d'autre |
 | compte `unboundgui` | sans mot de passe, limité à l'agent |
 | `/etc/unbound/a-records.conf` | noms locaux et résolution inverse ; gardé tel quel s'il existe |
 | `/etc/unbound/blacklist/gestion-manuel.conf` | blocages manuels et exceptions |
 | `/etc/unbound/blacklist/gestion-listes.conf` | listes automatiques |
+| `/etc/unbound/gestion/zones.conf` | redirections de zones |
+| `/etc/unbound/gestion/reseaux.conf` | réseaux autorisés |
 | `/var/backups/unbound-gui/` | les 20 dernières versions |
 
-Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, dont l'original est copié dans `unbound.conf.avant-gui`.
+Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, dont l'original est copié dans `unbound.conf.avant-gui`. Les lignes reprises par l'interface y sont mises en commentaire, avec le préfixe `#unbound-gui#`.
 
 ## Sécurité
 
 - **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Pour du HTTPS, placez-la derrière un proxy.
-- La clé SSH ne permet que trois actions : lire les fichiers, lire l'état et appliquer une modification contrôlée.
+- La clé SSH ne permet que trois actions : lire les fichiers gérés, lire l'état et les statistiques, et appliquer une modification contrôlée.
 - Le fichier `.env` et le volume `donnees` contiennent le mot de passe et la clé SSH : ne les partagez pas.
 
 ## Dépannage
@@ -106,7 +135,9 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 | Clé SSH refusée | Relancez la commande de l'étape 2. Vérifiez `AllowUsers` dans `sshd_config` et la valeur de `IP_DOCKER`. |
 | Connexion impossible | Ouvrez SSH du serveur Docker vers le serveur Unbound, pare-feu compris. |
 | `unbound-control` ne répond pas | Ajoutez le bloc `remote-control` indiqué par le script, puis redémarrez Unbound. |
-| « PAS DE RÉPONSE » dans Tester un nom | Autorisez l'adresse du serveur Docker dans `access-control`. |
+| « PAS DE RÉPONSE » ou « REFUSED » dans Tester un nom | Autorisez l'adresse du serveur Docker dans l'onglet Réseaux autorisés. |
+| Statistiques par type absentes | Ajoutez `extended-statistics: yes` dans `unbound.conf`. |
+| Trop de connexions SSH dans vos journaux | Augmentez `MESURE_MINUTES` : chaque relevé ouvre une connexion. |
 
 Autres erreurs : `docker compose logs`.
 
@@ -118,4 +149,4 @@ Sur chaque serveur Unbound, en root :
 curl -fsSL https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server/setup.sh | bash -s -- --uninstall
 ```
 
-Vos noms locaux et vos blocages restent actifs. Sur le serveur Docker : `docker compose down -v` (supprime aussi l'historique et la clé).
+Vos noms, blocages, redirections et réseaux restent actifs. Sur le serveur Docker : `docker compose down -v` (supprime aussi l'historique et la clé).

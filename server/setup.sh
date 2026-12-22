@@ -32,8 +32,40 @@ ajouter_a_la_conf() {   # $1 = texte ; remet le fichier en etat si Unbound le re
   rm -f "$copie"
 }
 
+# Ce qu'Unbound applique vraiment : reseaux autorises, redirections, zones sans DNSSEC
+photo() {
+  unbound-checkconf -o access-control | sort -u
+  unbound-control list_forwards | sort
+  unbound-control list_insecure | sort
+}
+
+# Deplace les redirections et reseaux de unbound.conf vers les fichiers geres.
+# Rien ne doit changer pour Unbound : sinon, tout est remis comme avant.
+importer() {
+  local dossier=/etc/unbound/gestion copie neuf avant n
+  if [ -f $dossier/zones.conf ] && [ -f $dossier/reseaux.conf ]; then return 0; fi
+  install -d -m 755 $dossier
+  unbound-control reload >/dev/null; sleep 1
+  avant=$(photo); copie=$(mktemp); neuf=$(mktemp); cp -p "$CONF" "$copie"
+  if awk -v zones=$dossier/zones.conf -v reseaux=$dossier/reseaux.conf -f "$1" "$CONF" "$CONF" > "$neuf" && [ -s "$neuf" ]; then
+    [ -f "$CONF.avant-gui" ] || cp -p "$CONF" "$CONF.avant-gui"
+    cat "$neuf" > "$CONF"
+    printf '\n# Ajoute par unbound-gui\ninclude: "/etc/unbound/gestion/*.conf"\n' >> "$CONF"
+    chmod 644 $dossier/*.conf
+    if unbound-checkconf >/dev/null 2>&1 && unbound-control reload >/dev/null && sleep 1 && [ "$(photo)" = "$avant" ]; then
+      n=$(grep -c '^forward-zone:' $dossier/zones.conf || true)
+      echo "Repris de unbound.conf : $n redirection(s), $(grep -c 'access-control:' $dossier/reseaux.conf || true) reseau(x)."
+      rm -f "$copie" "$neuf"; return 0
+    fi
+  fi
+  cat "$copie" > "$CONF"; rm -f "$copie" "$neuf"
+  printf 'server:\n' > $dossier/zones.conf; printf 'server:\n' > $dossier/reseaux.conf; chmod 644 $dossier/*.conf
+  ajouter_a_la_conf 'include: "/etc/unbound/gestion/*.conf"'
+  echo "Redirections et reseaux de unbound.conf laisses en place : leur reprise aurait change le comportement d'Unbound."
+}
+
 installer() {
-  local cle="$1" source="$2" ici tmp opt f
+  local cle="$1" source="$2" ici tmp import opt f
   [[ "$cle" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9._@-]+)?$ ]] || stop "cle publique attendue : copiez la commande affichee dans l'interface, onglet Serveurs"
   [[ -z "$source" || "$source" =~ ^[0-9a-fA-F.:]+$ ]] || stop "adresse IP du serveur Docker invalide"
 
@@ -47,15 +79,15 @@ remote-control:
   command -v sshd >/dev/null || [ -x /usr/sbin/sshd ] || stop "le serveur SSH n'est pas installe (apt install openssh-server)"
   if ! command -v sudo >/dev/null; then apt-get update -q && apt-get install -y -q sudo; fi
 
-  # Agent : a cote de ce script (depot clone), sinon telecharge
-  tmp=$(mktemp)
+  # Agent et outil d'import : a cote de ce script (depot clone), sinon telecharges
+  tmp=$(mktemp) import=$(mktemp)
   ici="$(cd "$(dirname "${BASH_SOURCE[0]:-/}")" 2>/dev/null && pwd || true)"
   if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "$ici/unbound-gui-agent" ]; then
-    cp "$ici/unbound-gui-agent" "$tmp"
+    cp "$ici/unbound-gui-agent" "$tmp"; cp "$ici/importer.awk" "$import"
   elif command -v curl >/dev/null; then
-    curl -fsSL "$BRUT/unbound-gui-agent" -o "$tmp" || stop "telechargement de l'agent impossible"
+    { curl -fsSL "$BRUT/unbound-gui-agent" -o "$tmp" && curl -fsSL "$BRUT/importer.awk" -o "$import"; } || stop "telechargement de l'agent impossible"
   else
-    wget -qO "$tmp" "$BRUT/unbound-gui-agent" || stop "telechargement de l'agent impossible"
+    { wget -qO "$tmp" "$BRUT/unbound-gui-agent" && wget -qO "$import" "$BRUT/importer.awk"; } || stop "telechargement de l'agent impossible"
   fi
   if [ "$(head -1 "$tmp")" != '#!/bin/bash' ] || ! bash -n "$tmp"; then rm -f "$tmp"; stop "agent telecharge illisible"; fi
   install -m 755 -o root -g root "$tmp" "$AGENT"; rm -f "$tmp"
@@ -85,6 +117,7 @@ remote-control:
   if ! grep -qE '^[[:space:]]*include(-toplevel)?:.*gestion-\*\.conf' "$CONF"; then
     ajouter_a_la_conf 'include: "/etc/unbound/blacklist/gestion-*.conf"'
   fi
+  importer "$import"; rm -f "$import"
   unbound-control reload >/dev/null
 
   # Ancienne version de l'outil (unbound-ui)

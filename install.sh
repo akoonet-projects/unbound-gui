@@ -41,6 +41,8 @@ MOT_DE_PASSE='$mdp'
 PORT_WEB=$port
 IP_DOCKER=$source_ip
 HEURE_LISTES=4
+MESURE_MINUTES=5
+JETON_METRIQUES=
 HTTPS=non
 TZ=$(cat /etc/timezone 2>/dev/null || echo Europe/Paris)
 X

@@ -84,3 +84,54 @@ rpz.example CNAME .
 
 def test_compacter():
     assert R.compacter({'a.fr', 'x.a.fr', 'b.fr', 'y.c.fr', 'd.fr'}, {'d.fr'}, {'c.fr'}) == {'a.fr', 'b.fr'}
+
+
+# ---------- redirections ----------
+
+def test_zones_aller_retour():
+    t = R.definir_zone('server:\n', None, 'Entreprise.lan', ['10.0.0.1', '10.0.0.2@5353', '10.0.0.1'], True, True, False)
+    t = R.definir_zone(t, None, '192.168.103.0/24', ['10.0.0.1'], True, False, True)
+    z = R.lire_zones(t)
+    assert [x['nom'] for x in z] == ['103.168.192.in-addr.arpa', 'entreprise.lan']
+    assert z[0]['reseau'] == '192.168.103.0/24' and z[0]['secours'] and not z[0]['prive']
+    assert z[1]['adresses'] == ['10.0.0.1', '10.0.0.2@5353'] and z[1]['sans_dnssec']
+    assert 'local-zone: "103.168.192.in-addr.arpa" transparent' in t
+    assert R.ecrire_zones(z) == t
+    assert [x['nom'] for x in R.lire_zones(R.supprimer_zone(t, 'entreprise.lan'))] == ['103.168.192.in-addr.arpa']
+
+
+@pytest.mark.parametrize('nom,adr', [('.', ['1.1.1.1']), ('a b', ['1.1.1.1']), ('a.fr', []), ('a.fr', ['dns.fr']), ('a.fr', ['1.1.1.1@99999']),
+                                     ('a.fr', ['1.1.1.1\nserver:']), ('10.0.0.0/20', ['1.1.1.1']), ('deja.fr', ['1.1.1.1'])])
+def test_zones_refusees(nom, adr):
+    t = R.definir_zone('server:\n', None, 'deja.fr', ['1.1.1.1'])
+    with pytest.raises(R.Refus):
+        R.definir_zone(t, None, nom, adr)
+
+
+@pytest.mark.parametrize('reseau,zone', [('10.0.0.0/8', '10.in-addr.arpa'), ('172.20.0.0/16', '20.172.in-addr.arpa'), ('2001:db8::/32', '8.b.d.0.1.0.0.2.ip6.arpa')])
+def test_zone_inverse(reseau, zone):
+    assert R.zone_inverse(reseau) == zone and R.reseau_inverse(zone) == reseau
+
+
+# ---------- reseaux ----------
+
+RESEAUX = 'server:\n  access-control: 192.168.1.0/24 allow  # Maison\n  access-control: 0.0.0.0/0 refuse\n'
+
+
+def test_reseaux_aller_retour():
+    t = R.definir_reseau(RESEAUX, None, '10.1.2.3/24', 'deny', 'Invités # \n x')
+    r = {x['reseau']: x for x in R.lire_reseaux(t)}
+    assert r['10.1.2.0/24'] == {'reseau': '10.1.2.0/24', 'action': 'deny', 'nom': 'Invités # x', 'public': False}
+    assert R.ecrire_reseaux(R.lire_reseaux(t)) == t
+    assert R.acces_de(R.lire_reseaux(t), '192.168.1.9') == 'allow'
+    assert R.acces_de(R.lire_reseaux(t), '10.1.2.9') == 'deny'
+    assert R.acces_de(R.lire_reseaux(t), '8.8.8.8') == R.acces_de(R.lire_reseaux(t), '2001:db8::1') == 'refuse'
+
+
+def test_garde_fous_reseaux():
+    for f in (lambda: R.supprimer_reseau(RESEAUX, '192.168.1.0/24'), lambda: R.definir_reseau(RESEAUX, '192.168.1.0/24', '192.168.1.0/24', 'refuse'),
+              lambda: R.definir_reseau(RESEAUX, None, '::/0', 'allow'), lambda: R.definir_reseau(RESEAUX, None, 'abc', 'allow'),
+              lambda: R.definir_reseau(RESEAUX, None, '10.0.0.0/8', 'tout'), lambda: R.definir_reseau(RESEAUX, None, '192.168.1.7/24', 'allow')):
+        with pytest.raises(R.Refus):
+            f()
+    assert R.lire_reseaux(R.definir_reseau(RESEAUX, None, '90.1.1.0/24', 'allow'))[0]['public']
