@@ -69,4 +69,5 @@ install -m 755 "$(command -v unbound)" /tmp/faux-dns      # hors du profil AppAr
 /tmp/faux-dns -c /tmp/entreprise.conf
 python3 tests/integration.py
 bash server/setup.sh --uninstall
+if id unboundgui 2>/dev/null; then echo 'ERREUR : compte encore present'; exit 1; fi
 unbound-checkconf

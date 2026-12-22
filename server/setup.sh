@@ -14,9 +14,21 @@ MAISON=/var/lib/unbound-gui
 
 stop() { echo "ERREUR : $1" >&2; exit 1; }
 
+# Une session SSH a peine fermee peut laisser un processus, qui bloquerait userdel
+supprimer_compte() {
+  id "$1" >/dev/null 2>&1 || return 0
+  loginctl terminate-user "$1" >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5; do
+    userdel "$1" 2>/dev/null && return 0
+    pkill -KILL -u "$1" 2>/dev/null || true
+    sleep 1
+  done
+  userdel "$1" || stop "compte $1 impossible a supprimer"
+}
+
 desinstaller() {
   rm -f /etc/sudoers.d/unbound-gui "$AGENT"
-  if id unboundgui >/dev/null 2>&1; then userdel unboundgui; fi
+  supprimer_compte unboundgui
   rm -rf "$MAISON" || true
   echo "Agent et cle retires. La configuration d'Unbound et les blocages restent en place."
 }
@@ -122,7 +134,7 @@ remote-control:
 
   # Ancienne version de l'outil (unbound-ui)
   rm -f /etc/sudoers.d/unbound-ui /usr/local/sbin/unbound-ui-agent
-  if id unboundui >/dev/null 2>&1; then userdel unboundui; rm -rf /var/lib/unbound-ui || true; fi
+  supprimer_compte unboundui; rm -rf /var/lib/unbound-ui || true
 
   if grep -qi '^allow\(users\|groups\) ' <<<"$(/usr/sbin/sshd -T 2>/dev/null || true)"; then
     echo "ATTENTION : SSH limite les comptes autorises (AllowUsers ou AllowGroups). Ajoutez-y unboundgui."
