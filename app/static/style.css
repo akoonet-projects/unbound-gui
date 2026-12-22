@@ -23,7 +23,7 @@ header{display:flex;align-items:center;gap:10px 14px;padding:14px 28px;backgroun
 .serveur.ko{background:var(--ko-pale);color:var(--ko)}.serveur.ecart{background:var(--alerte-pale);color:var(--alerte)}.serveur b{font-weight:600}
 nav{display:flex;gap:4px;padding:0 28px;background:var(--carte);border-bottom:1px solid var(--trait);overflow-x:auto}
 nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:9px 12px;color:var(--doux)}
-nav button[aria-selected=true]{color:var(--accent);border-color:var(--accent);font-weight:600}
+nav button[aria-current=page]{color:var(--accent);border-color:var(--accent);font-weight:600}
 nav button:focus-visible{outline-offset:-3px}
 main,#ecart{max-width:1180px;margin:0 auto;padding:22px 28px}#ecart{padding-bottom:0}#ecart:empty{display:none}
 .carte{background:var(--carte);border:1px solid var(--trait);border-radius:10px;padding:18px 20px;margin-bottom:18px}
@@ -34,7 +34,7 @@ th{text-align:left;font-size:13px;color:var(--doux);font-weight:600;padding:6px 
 td{padding:8px 10px;border-bottom:1px solid #e8eef0;vertical-align:top}tr:last-child td{border-bottom:0}tbody tr:hover{background:#f8fbfb}
 td.actions{text-align:right;white-space:nowrap;padding-top:4px}td .mono{display:block;word-break:break-word}
 .note{display:inline-block;border-radius:6px;padding:2px 8px;font-size:13px;background:var(--alerte-pale);color:var(--alerte)}
-.note.bloque{background:var(--ko-pale);color:var(--ko)}.note.local,.note.exception{background:var(--ok-pale);color:var(--ok)}.note.public{background:var(--accent-pale);color:var(--accent)}
+.note.bloque{background:var(--ko-pale);color:var(--ko)}.note.local,.note.exception{background:var(--ok-pale);color:var(--ok)}.note.public,.note.inverse{background:var(--accent-pale);color:var(--accent)}
 .bandeau{background:var(--alerte-pale);border:1px solid #ecd19b;border-radius:10px;padding:16px 20px}
 .vide{color:var(--doux);padding:18px 10px}
 pre{font:12.5px/1.6 var(--mono);background:#f6f9fa;border:1px solid var(--trait);border-radius:7px;padding:10px 0;overflow:auto;max-height:320px;margin:10px 0}

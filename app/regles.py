@@ -1,9 +1,11 @@
 """Lecture et modification des fichiers Unbound, sans toucher au reste du texte."""
 import difflib
+import functools
 import ipaddress
 import re
 
-ZONE = re.compile(r'^\s*local-zone:\s*"([^"]+)"\s+([a-z_]+)\s*(?:#.*)?$')
+ZONE = re.compile(r'^\s*local-zone:\s*(?:"([^"]+)"|([A-Za-z0-9._-]+))\s+([a-z_]+)\s*(?:#.*)?$')
+ENTETE = re.compile(r'^\s*server:\s*(?:#.*)?$')
 DONNEE = re.compile(r'''^\s*local-data:\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$''')
 PTR = re.compile(r'''^\s*local-data-ptr:\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$''')
 BLOC = re.compile(r'^local-zone: "([^"]+)" always_(nxdomain|transparent)$')
@@ -18,14 +20,22 @@ def cle(nom):
     return nom.strip().rstrip('.').lower()
 
 
+def est_ip(x):
+    try:
+        return bool(ipaddress.ip_address(x))
+    except ValueError:
+        return False
+
+
 def nom_valide(nom, point=True):
     nom = str(nom or '').strip().rstrip('.')
-    try:
-        ipaddress.ip_address(nom)
+    if est_ip(nom):
         raise Refus(f'« {nom} » est une adresse IP, pas un nom')
-    except ValueError as e:
-        if isinstance(e, Refus):
-            raise
+    if not nom.isascii():                 # café.fr -> xn--caf-dma.fr
+        try:
+            nom = nom.lower().encode('idna').decode()
+        except UnicodeError:
+            raise Refus(f'Nom invalide : « {nom[:80]} »') from None
     if not nom or len(nom) > 253 or not all(ETIQUETTE.match(x) for x in nom.split('.')):
         raise Refus(f'Nom invalide : « {nom[:80]} »')
     if point and '.' not in nom:
@@ -37,7 +47,7 @@ def ip_valide(ip, version=None):
     try:
         x = ipaddress.ip_address(str(ip).strip())
     except ValueError:
-        raise Refus(f'Adresse IP invalide : « {str(ip)[:60]} »')
+        raise Refus(f'Adresse IP invalide : « {str(ip)[:60]} »') from None
     if version and x.version != version:
         raise Refus(f'« {x} » n\'est pas une adresse IPv{version}')
     return str(x)
@@ -61,7 +71,7 @@ def parents(nom):
 def ligne(texte):
     """-> ('zone', nom, type) | ('donnee', nom, type, valeur) | ('ptr', ip, nom) | None"""
     if m := ZONE.match(texte):
-        return ('zone', m[1].rstrip('.'), m[2])
+        return ('zone', (m[1] or m[2]).rstrip('.'), m[3])
     if m := DONNEE.match(texte):
         mots = (m[1] if m[1] is not None else m[2]).split()
         if len(mots) < 3:
@@ -96,8 +106,12 @@ def analyser(texte):
             n['autres'].append(f'{x[2]} {x[3]}')
     for k, n in noms.items():
         if not any(p in zones for p in parents(k)):
-            proche = difflib.get_close_matches(k, zones, 1, 0.8)
-            n['alertes'].append('Nom sans local-zone' + (f' : faute de frappe pour {proche[0]} ?' if proche else ''))
+            # Un nom sans local-zone est permis. On ne signale que s'il ressemble
+            # a une zone a laquelle il manque justement cette adresse.
+            manque = [z for z in zones if any(n[t] and not noms[z][t] for t in ('a', 'aaaa'))]
+            proche = difflib.get_close_matches(k, manque, 1, 0.8)
+            if proche:
+                n['alertes'].append(f'Faute de frappe pour {proche[0]} ?')
         elif n['type'] and not (n['a'] or n['aaaa'] or n['autres']):
             n['alertes'].append('Aucune adresse')
     par_nom = {}
@@ -217,19 +231,20 @@ def definir_ptr(texte, ancien, ip, nom):
 def controler_fichier(texte):
     for i, l in enumerate(texte.splitlines(), 1):
         s = l.strip()
-        if s and not s.startswith('#') and not (ZONE.match(l) or DONNEE.match(l) or PTR.match(l)):
+        if s and not s.startswith('#') and not any(r.match(l) for r in (ZONE, DONNEE, PTR, ENTETE)):
             raise Refus(f'Ligne {i} non autorisée : seuls local-zone, local-data et local-data-ptr sont acceptés')
     return texte.replace('\r', '').rstrip('\n') + '\n'
 
 
 # ---------- blacklist ----------
 
+@functools.lru_cache(maxsize=8)
 def lire_blocs(texte):
     bloques, exceptions = [], []
     for l in texte.splitlines():
         if m := BLOC.match(l):
             (bloques if m[2] == 'nxdomain' else exceptions).append(m[1])
-    return bloques, exceptions
+    return tuple(bloques), tuple(exceptions)
 
 
 def ecrire_blocs(bloques, exceptions=()):
@@ -257,10 +272,17 @@ def extraire(texte):
             if '^' not in l or l[l.index('^') + 1:]:
                 continue
             candidats = [l[2:l.index('^')]]
-        elif l.startswith(('address=/', 'server=/', 'local=/')):
-            candidats = [l.split('/')[1]]
+        elif l.startswith('address=/'):
+            candidats = l.split('/')[1:-1]
+        elif l.startswith(('server=/', 'local=/')):
+            if not l.endswith('/'):       # redirection vers un autre DNS, pas un blocage
+                continue
+            candidats = l.split('/')[1:-1]
         elif l.startswith('local-zone:'):
-            candidats = l.split('"')[1:2]
+            m = ZONE.match(l)
+            if not m or 'transparent' in m[3] or m[3] == 'nodefault':
+                continue
+            candidats = [m[1] or m[2]]
         else:
             mots = l.split('#')[0].split()
             if not mots:

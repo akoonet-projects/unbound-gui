@@ -152,7 +152,7 @@ const VUES = {
       try {
         const x = await api('tester?nom=' + encodeURIComponent(essai));
         const cle = s => JSON.stringify(s.reponses.map(r => [r.code, [...r.valeurs].sort()]));
-        const local = x.origine.genre !== 'public';
+        const local = !['public', 'exception'].includes(x.origine.genre);
         res.replaceChildren(h('p', {}, h('span', { class: 'note ' + x.origine.genre }, x.origine.texte), ' ',
           x.origine.genre === 'bloque' && h('button', { class: 'lien', onclick: async e => { await direct(e.target, 'blocage', { liste: 'exceptions', ajouter: [x.nom] }, x.nom + ' autorisé'); } }, 'Ne plus bloquer ce nom'),
           x.origine.genre === 'public' && x.nom.includes('.') && h('button', { class: 'lien danger', onclick: async e => { await direct(e.target, 'blocage', { liste: 'bloques', ajouter: [x.nom] }, x.nom + ' bloqué'); } }, 'Bloquer ce nom')),
@@ -197,7 +197,9 @@ const VUES = {
 
 function dessiner() {
   $('#etat-serveurs').replaceChildren(...D.serveurs.map(s => h('span', { class: 'serveur' + (!s.ok ? ' ko' : D.ecart ? ' ecart' : ''), title: s.erreur }, h('b', {}, s.nom), s.ok ? (D.ecart ? 'différent' : 'à jour') : 'injoignable')));
-  $('#onglets').replaceChildren(...ONGLETS.map(([k, t]) => h('button', { role: 'tab', 'aria-selected': String(k === onglet), onclick: () => { onglet = k; filtre = ''; history.replaceState(null, '', '#' + k); dessiner(); } }, t)));
+  // Barre construite une seule fois, pour ne pas perdre le focus du clavier
+  if (!$('#onglets').childElementCount) $('#onglets').append(...ONGLETS.map(([k, t]) => h('button', { 'data-onglet': k, onclick: () => { onglet = k; filtre = ''; history.replaceState(null, '', '#' + k); dessiner(); } }, t)));
+  for (const b of $('#onglets').children) b.dataset.onglet === onglet ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   const ko = D.serveurs.filter(s => !s.ok), e = D.ecart;
   $('#ecart').replaceChildren(
     ...ko.map(s => h('div', { class: 'bandeau carte' }, h('h2', {}, `${s.nom} est injoignable`), h('span', {}, s.erreur + '. Les modifications s\'appliqueront seulement aux autres serveurs.'))),

@@ -9,6 +9,9 @@ services:
     env_file: .env
     volumes:
       - donnees:/data
+    read_only: true
+    tmpfs:
+      - /tmp
     security_opt:
       - no-new-privileges:true
     cap_drop:

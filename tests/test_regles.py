@@ -27,6 +27,8 @@ def test_lecture_et_alertes():
     n = noms(BASE)
     assert n['nas.exemple.fr']['a'] == ['192.168.1.20'] and n['nas.exemple.fr']['inverse']
     assert 'photos.exemple.fr' in n['photso.exemple.fr']['alertes'][0]
+    autre = noms('local-zone: "nas2.exemple.fr" redirect\nlocal-data: "nas2.exemple.fr A 1.1.1.2"\nlocal-data: "nas1.exemple.fr A 1.1.1.1"')
+    assert autre['nas1.exemple.fr']['alertes'] == []
     assert n['photos.exemple.fr']['alertes'] == ['Aucune adresse']
 
 
@@ -56,6 +58,12 @@ def test_fichier_limite_aux_enregistrements(l):
     assert R.controler_fichier(BASE) == BASE
 
 
+def test_ecritures_acceptees():
+    t = 'server:\nlocal-zone: maison.fr. static\n'
+    assert R.controler_fichier(t) == t and noms(t)['maison.fr']['type'] == 'static'
+    assert R.nom_valide('café.fr') == 'xn--caf-dma.fr'
+
+
 def test_formats_de_listes():
     t = '''# commentaire
 0.0.0.0 hosts.example
@@ -63,6 +71,8 @@ simple.example
 ||adblock.example^
 ||partiel.example^$third-party
 address=/dnsmasq.example/0.0.0.0
+server=/interne.example/10.0.0.1
+local-zone: "permis.example" transparent
 local-zone: "unbound.example" always_nxdomain
 rpz.example CNAME .
 *.etoile.example

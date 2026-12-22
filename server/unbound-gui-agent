@@ -25,7 +25,7 @@ vivant() { for _ in 1 2 3 4 5 6 7 8 9 10; do unbound-control status >/dev/null 2
 # forward-zone, etc.), pour que l'interface ne puisse rien changer d'autre.
 controler() {
   local mauvais
-  mauvais=$(grep -nvE '^[[:space:]]*(#.*)?$|^[[:space:]]*local-zone:[[:space:]]*"[^"]+"[[:space:]]+[a-z_]+[[:space:]]*(#.*)?$|^[[:space:]]*local-data(-ptr)?:[[:space:]]*("[^"]*"|'"'[^']*'"')[[:space:]]*(#.*)?$' "$1/a-records.conf" | head -3)
+  mauvais=$(grep -nvE '^[[:space:]]*(#.*)?$|^[[:space:]]*server:[[:space:]]*(#.*)?$|^[[:space:]]*local-zone:[[:space:]]*("[^"]+"|[A-Za-z0-9._-]+)[[:space:]]+[a-z_]+[[:space:]]*(#.*)?$|^[[:space:]]*local-data(-ptr)?:[[:space:]]*("[^"]*"|'"'[^']*'"')[[:space:]]*(#.*)?$' "$1/a-records.conf" | head -3)
   [ -z "$mauvais" ] || erreur "Ligne non autorisee dans a-records.conf : $mauvais" 3
   local f
   for f in blacklist/gestion-manuel.conf blacklist/gestion-listes.conf; do
@@ -37,7 +37,7 @@ controler() {
 lire() {
   local f
   for f in "${FICHIERS[@]}"; do [ -f "$BASE/$f" ] || erreur "Fichier absent : $BASE/$f (relancer setup.sh)"; done
-  tar -C "$BASE" -cf - "${FICHIERS[@]}"
+  tar -C "$BASE" -chzf - "${FICHIERS[@]}"
 }
 
 etat() {
@@ -54,7 +54,8 @@ appliquer() {
   trap 'rm -rf "$TMP"' EXIT
   mkdir "$TMP/neuf"
   head -c "$TAILLE_MAX" > "$TMP/recu.tar"
-  tar -C "$TMP/neuf" --no-same-owner --no-same-permissions -xf "$TMP/recu.tar" "${FICHIERS[@]}" 2>/dev/null || erreur "Envoi incomplet ou illisible"
+  # Compresse ou non ; 200 Mo au plus par fichier une fois decompresse
+  ( ulimit -f 204800; tar -C "$TMP/neuf" --no-same-owner --no-same-permissions -xf "$TMP/recu.tar" "${FICHIERS[@]}" ) 2>/dev/null || erreur "Envoi incomplet ou illisible"
   local f
   for f in "${FICHIERS[@]}"; do [ -f "$TMP/neuf/$f" ] && [ ! -L "$TMP/neuf/$f" ] || erreur "Fichier manquant : $f"; done
   [ ! -L "$TMP/neuf/blacklist" ] || erreur "Envoi refuse"
@@ -67,8 +68,11 @@ appliquer() {
   for f in "${FICHIERS[@]}"; do cp -p "$BASE/$f" "$dest/$f" || erreur "Sauvegarde impossible"; done
 
   remettre() { local g; for g in "${FICHIERS[@]}"; do cp -p "$dest/$g" "$BASE/$g"; done; }
+  local cible
   for f in "${FICHIERS[@]}"; do
-    if ! install -m 644 "$TMP/neuf/$f" "$BASE/$f.nouveau" || ! mv -f "$BASE/$f.nouveau" "$BASE/$f"; then
+    cible=$(readlink -f "$BASE/$f")     # garde un eventuel lien symbolique
+    if ! install -m 644 "$TMP/neuf/$f" "$cible.nouveau" || ! mv -f "$cible.nouveau" "$cible"; then
+      rm -f "$cible.nouveau"
       remettre; erreur "Ecriture impossible, ancienne version remise"
     fi
   done
