@@ -315,7 +315,7 @@ const VUES = {
       e.erreur ? [h('dt', {}, 'Erreur'), h('dd', { class: 'erreur' }, e.erreur)] : [h('dt', {}, 'Unbound'), h('dd', {}, `${e.version}, ${e.actif ? 'en marche' : 'arrêté'}`),
         h('dt', {}, 'Requêtes depuis le rechargement'), h('dd', {}, nb(e.requetes)), h('dt', {}, 'Servies par le cache'), h('dd', {}, e.cache == null ? 'pas encore de requête' : e.cache.toLocaleString('fr-FR') + ' %')]))))).catch(e => avis(e.message, true));
     return [z, h('section', { class: 'carte' }, h('h2', {}, 'Relier un serveur'), h('p', { class: 'aide' }, 'À lancer en root sur chaque serveur Unbound. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
-      h('button', { onclick: copier }, 'Copier la commande'))];
+      h('button', { onclick: copier }, 'Copier la commande')), h('p', { class: 'aide' }, 'unbound-gui ' + D.version)];
   }
 };
 

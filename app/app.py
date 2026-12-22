@@ -31,6 +31,7 @@ from werkzeug.exceptions import HTTPException
 import regles as R
 from regles import Refus
 
+VERSION = '2026.12.1'
 DATA = Path(os.environ.get('DATA', '/data'))
 MOT_DE_PASSE = os.environ.get('MOT_DE_PASSE', '')
 HEURE = os.environ.get('HEURE_LISTES') or '4'
@@ -367,7 +368,7 @@ def deconnexion():
 def tout():
     tous = lire_tous()
     ok = {n: x['f'] for n, x in tous.items() if x['ok']}
-    r = {'jeton': session['jeton'], 'sources': sources(), 'heure': HEURE, 'commande': commande(),
+    r = {'jeton': session['jeton'], 'sources': sources(), 'heure': HEURE, 'version': VERSION, 'commande': commande(),
          'serveurs': [{'nom': n, 'adresse': SERVEURS[n]['hote'], 'ok': x['ok'], 'erreur': x.get('erreur', '')} for n, x in tous.items()],
          'ecart': None, 'zones': [], 'reseaux': [], 'docker': '', 'noms': [], 'ptr': [], 'fichier': '', 'bloques': [], 'exceptions': [], 'nb_listes': 0}
     if not ok:

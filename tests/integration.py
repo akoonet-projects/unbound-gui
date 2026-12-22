@@ -43,6 +43,7 @@ if os.environ.get('IPV6'):
 
 # Une valeur invalide est refusee et rien ne change
 t = c.get('/api/tout').json
+assert t['version'] == A.VERSION
 post('fichier', 409, texte=t['fichier'] + 'local-data: "a.fr A 1.2.3.400"\n', sha=t['fichier_sha'])
 post('fichier', 409, texte=t['fichier'] + 'include: "/etc/shadow"\n', sha=t['fichier_sha'])
 assert c.get('/api/tout').json['fichier_sha'] == t['fichier_sha']
