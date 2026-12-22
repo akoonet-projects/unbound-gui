@@ -38,7 +38,13 @@ def test_reservation_dans_une_plage():
     a = H.alertes(c, {}, {}, [{'ip': '10.0.0.20', 'mac': '00:00:00:00:00:09', 'nom': 'iphone', 'fin': None}])
     l = H.appareils(c, [{'ip': '10.0.0.20', 'mac': '00:00:00:00:00:09', 'nom': 'iphone', 'fin': None}])
     assert [x['nom'] for x in l] == ['iphone', 'nas', 'tv']
-    assert 'utilisée par iphone' in a[0] and '10.0.0.21' in a[1], a
+    assert 'utilisée par iphone' in a[0] and a[1]['texte'].startswith('2 adresses') and a[1]['code'] == 'range 10.0.0.10 10.0.0.19;\nrange 10.0.0.22 10.0.0.90;', a
+    f = H.sans_reservations
+    assert f('10.0.0.10', '10.0.0.20', ['10.0.0.11']) == ['range 10.0.0.10;', 'range 10.0.0.12 10.0.0.20;']
+    assert f('10.0.0.10', '10.0.0.12', ['10.0.0.10', '10.0.0.12']) == ['range 10.0.0.11;'] and f('10.0.0.1', '10.0.0.1', ['10.0.0.1']) == []
+    # IPv6 : dhcpd exclut lui-meme les adresses reservees
+    c6 = H.lire_config('subnet6 2001:db8::/64 { range6 2001:db8::10 2001:db8::90; } host nas { hardware ethernet 00:00:00:00:00:01; fixed-address6 2001:db8::20; }')
+    assert H.alertes(c6, {}, {}) == []
 
 
 

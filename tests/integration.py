@@ -272,7 +272,7 @@ if Path('/usr/local/sbin/unbound-gui-dhcp-agent').exists():
     x = c.get('/api/dhcp').json
     assert not x['erreur'] and [a['nom'] for a in x['appareils'] if a['reserve']] == ['nas', 'tablette-salon', 'cam'], x
     assert ['2001:db8:1::20'] == [i['ip'] for i in x['appareils'][0]['ip6']], x
-    assert 'portable-neuf' in [a['nom'] for a in x['appareils']] and any('9.9.9.9' in a for a in x['alertes']), x
+    assert 'portable-neuf' in [a['nom'] for a in x['appareils']] and any('9.9.9.9' in str(a) for a in x['alertes']), x
     for abus in ('id', 'lire; id', 'lire x', ''):
         p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui-dhcp@{HOTE}', *([abus] if abus else [])],
                            capture_output=True, text=True, stdin=subprocess.DEVNULL)

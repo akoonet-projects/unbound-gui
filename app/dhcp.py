@@ -197,6 +197,18 @@ def appareils(config, baux):
     return lignes
 
 
+def sans_reservations(debut, fin, reservees):
+    """Lignes range equivalentes, sans les adresses reservees."""
+    d, f = int(ipaddress.IPv4Address(debut)), int(ipaddress.IPv4Address(fin))
+    lignes = []
+    for x in [*sorted({int(ipaddress.IPv4Address(i)) for i in reservees}), f + 1]:
+        if x > d:
+            a, b = ipaddress.IPv4Address(d), ipaddress.IPv4Address(x - 1)
+            lignes.append(f'range {a};' if a == b else f'range {a} {b};')
+        d = x + 1
+    return lignes
+
+
 def alertes(config, noms, serveurs, baux=()):
     """noms : {nom local: [adresses]} ; serveurs : {adresse: nom} des serveurs Unbound geres."""
     r = []
@@ -219,14 +231,20 @@ def alertes(config, noms, serveurs, baux=()):
             r.append(f'{l[0]} est dans une plage dynamique ({a} à {b}) : le DHCP peut donner cette adresse à un autre appareil. Choisissez une adresse hors de cette plage.')
         else:
             r.append(f"{len(l)} noms locaux pointent vers une plage dynamique ({a} à {b}) : le DHCP peut donner leur adresse à d'autres appareils. Choisissez des adresses hors de cette plage. Noms concernés : {', '.join(l[:5])}{suite}.")
-    # ISC dhcpd peut donner une adresse reservee si elle est aussi dans une plage
-    en_cours = {b['ip']: b for b in baux}
+    # En IPv4, ISC dhcpd peut donner une adresse reservee si elle est aussi dans une plage.
+    # En IPv6, il exclut lui-meme les fixed-address6 (dhcpd.conf(5), range6).
+    dedans, en_cours = {}, {b['ip']: b for b in baux}
     for x in config['reservations']:
         p, b = plage(x['ip']), en_cours.get(x['ip'])
         if b and b['mac'] and x['mac'] and b['mac'] != x['mac']:
             r.append(f"{x['ip']} est réservée à {x['nom']}, mais utilisée par {b['nom'] or b['mac']} : conflit d'adresse possible. Choisissez une adresse hors des plages dynamiques.")
-        elif p:
-            r.append(f"{x['ip']}, réservée à {x['nom']}, est dans une plage dynamique ({p[2]} à {p[3]}) : dhcpd peut la donner à un autre appareil.")
+        if p and ':' not in x['ip']:
+            dedans.setdefault((p[2], p[3]), []).append(x)
+    for (a, b), l in dedans.items():
+        noms_l = ', '.join(f"{x['nom']} ({x['ip']})" for x in l[:8]) + (f' et {len(l) - 8} autres' if len(l) > 8 else '')
+        sujet = f'{len(l)} adresses réservées sont' if len(l) > 1 else 'Une adresse réservée est'
+        r.append({'texte': f"{sujet} dans la plage dynamique {a} à {b} : {noms_l}. En IPv4, dhcpd peut {'les' if len(l) > 1 else 'la'} donner à un autre appareil. Dans dhcpd.conf, remplacez la ligne range de cette plage par :",
+                  'code': '\n'.join(sans_reservations(a, b, [x['ip'] for x in l]))})
     connus = {ip(a): n for a, n in serveurs.items() if ip(a)}
     for d in config['dns']:
         v = ipaddress.ip_network(d['reseau']).version

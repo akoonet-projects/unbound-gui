@@ -351,7 +351,7 @@ const VUES = {
         if (!l.length) corps.append(h('tr', {}, h('td', { colspan: 6, class: 'vide' }, x.appareils.length ? 'Aucun appareil ne correspond à cette recherche.' : 'Aucun bail en cours ni réservation.')));
       };
       maj();
-      z.replaceChildren(...(x.alertes.length ? [h('section', { class: 'bandeau carte' }, h('h2', {}, pl(x.alertes.length, 'point à vérifier', 'points à vérifier')), h('ul', {}, x.alertes.map(a => h('li', {}, a))))] : []),
+      z.replaceChildren(...(x.alertes.length ? [h('section', { class: 'bandeau carte' }, h('h2', {}, pl(x.alertes.length, 'point à vérifier', 'points à vérifier')), h('ul', {}, x.alertes.map(a => a.code === undefined ? h('li', {}, a) : h('li', {}, a.texte, h('pre', { tabindex: 0 }, (a.code || '(aucune : toutes les adresses de la plage sont réservées)').split('\n').map(l => h('span', {}, l)))))))] : []),
         h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche('Chercher un appareil ou une adresse', maj), h('span', { class: 'aide' }, pl(x.appareils.length, 'appareil', 'appareils'))),
           h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, ['Appareil', 'Adresse IP', 'Adresse MAC', 'Adresse', 'Noms locaux', ''].map((t, i) => h('th', {}, i === 3 ? 'Attribution' : t)))), corps))), pied);
     };
