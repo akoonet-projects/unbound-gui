@@ -42,6 +42,17 @@ def test_reservation_dans_une_plage():
 
 
 
+
+def test_alertes_sans_bruit():
+    grande = H.lire_config('subnet6 2001:db8:1::/64 { range6 2001:db8:1::/64; } host nas { hardware ethernet 00:00:00:00:00:01; fixed-address6 2001:db8:1::20; }')
+    assert H.alertes(grande, {'cloud.fr': ['2001:db8:1::206']}, {}) == []
+    pris = H.alertes(grande, {}, {}, [{'ip': '2001:db8:1::20', 'mac': '00:00:00:00:00:09', 'nom': '', 'fin': None}])
+    assert len(pris) == 1 and 'conflit' in pris[0]            # un vrai conflit reste signale
+    petite = H.lire_config('subnet 10.0.0.0 netmask 255.255.255.0 { range 10.0.0.10 10.0.0.90; }')
+    a = H.alertes(petite, {f'n{i}.fr': [f'10.0.0.{20 + i}'] for i in range(8)}, {})
+    assert len(a) == 1 and a[0].startswith('8 noms') and a[0].endswith('et 3 autres.'), a
+
+
 def test_ipv6():
     c = H.lire_config((Path(__file__).parent / 'dhcpd6.conf').read_text())
     assert c['plages'] == [['2001:db8:1::1000', '2001:db8:1::1fff'], ['2001:db8:2::', '2001:db8:2::ffff']]

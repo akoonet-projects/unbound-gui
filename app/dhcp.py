@@ -201,15 +201,24 @@ def alertes(config, noms, serveurs, baux=()):
     """noms : {nom local: [adresses]} ; serveurs : {adresse: nom} des serveurs Unbound geres."""
     r = []
     reserves = {x['ip'] for x in config['reservations']}
-    plages = [(cle_tri(a), cle_tri(b), a, b) for a, b in config['plages']]
+    # Une plage IPv6 immense (tout un /64, par exemple) n'est pas un risque : dhcpd y choisit
+    # au hasard, et n'a pratiquement aucune chance de tomber sur une adresse deja utilisee.
+    plages = [(cle_tri(a), cle_tri(b), a, b) for a, b in config['plages'] if cle_tri(b)[1] - cle_tri(a)[1] < 2 ** 32]
 
     def plage(i):
         return next((p for p in plages if ip(i) and p[0] <= cle_tri(i) <= p[1]), None)
+    exposes = {}                          # une seule alerte par plage, meme pour beaucoup de noms
     for nom, ips in noms.items():
         for i in ips:
             p = plage(i)
             if p and ip(i) not in reserves:
-                r.append(f'{nom} pointe vers {i}, que le DHCP peut donner à un autre appareil (plage {p[2]} à {p[3]}). Réservez une adresse hors de cette plage.')
+                exposes.setdefault((p[2], p[3]), []).append(f'{nom} ({i})')
+    for (a, b), l in exposes.items():
+        suite = f' et {len(l) - 5} autres' if len(l) > 5 else ''
+        if len(l) == 1:
+            r.append(f'{l[0]} est dans une plage dynamique ({a} à {b}) : le DHCP peut donner cette adresse à un autre appareil. Choisissez une adresse hors de cette plage.')
+        else:
+            r.append(f"{len(l)} noms locaux pointent vers une plage dynamique ({a} à {b}) : le DHCP peut donner leur adresse à d'autres appareils. Choisissez des adresses hors de cette plage. Noms concernés : {', '.join(l[:5])}{suite}.")
     # ISC dhcpd peut donner une adresse reservee si elle est aussi dans une plage
     en_cours = {b['ip']: b for b in baux}
     for x in config['reservations']:
