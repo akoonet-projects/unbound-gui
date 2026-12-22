@@ -13,7 +13,7 @@ button.danger{color:var(--ko)}button.danger:hover{border-color:var(--ko)}
 button.lien{border:0;background:none;padding:4px 7px;color:var(--accent);text-decoration:underline;text-underline-offset:3px}button.lien.danger{color:var(--ko)}
 button:disabled{opacity:.55;cursor:default}
 :focus-visible{outline:3px solid #63b0c2;outline-offset:1px}
-input[type=text],input[type=password],input[type=search],input[type=url],textarea,select{width:100%;border:1px solid #a9babf;border-radius:7px;padding:8px 10px;background:#fff}
+input[type=text],input[type=password],input[type=search],input[type=url],textarea,select,input[type=number]{width:100%;border:1px solid #a9babf;border-radius:7px;padding:8px 10px;background:#fff}
 textarea{font-family:var(--mono);font-size:13px;line-height:1.55;resize:vertical}
 label{display:block;font-weight:600;margin:14px 0 4px}label.case{font-weight:400;display:flex;gap:9px;align-items:flex-start}label.case input{margin-top:5px;accent-color:var(--accent)}
 .aide{color:var(--doux);font-size:14px}.erreur{color:var(--ko);margin-top:10px}.mono{font-family:var(--mono);font-size:13.5px}
@@ -57,3 +57,6 @@ pre .retour{white-space:pre-wrap;overflow-wrap:anywhere}
 .pastille{display:inline-block;width:10px;height:10px;border-radius:3px;flex:none}.legende{display:flex;gap:16px;margin:4px 0 8px;font-size:14px}.legende span{display:inline-flex;align-items:center;gap:6px}
 .haute{max-height:300px;overflow:auto}details{margin-top:10px}summary{cursor:pointer;color:var(--accent)}
 .barres>div{display:grid;grid-template-columns:76px 1fr;gap:10px;align-items:center;padding:4px 0}.barres div div{display:flex;align-items:center;gap:8px}.barres i{height:16px;min-width:2px;background:#257de0;border-radius:0 4px 4px 0}.barres div div span{font-size:13px}
+h3{font-size:14px;margin:0 0 4px}fieldset{border:0;padding:0;margin:0}legend{font-weight:600;padding:0;margin-top:12px}
+.colonnes{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:22px}td.nombre{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}td button.lien{padding:0}
+label.ligne{margin:0}select.court{width:auto;max-width:100%}.espace{margin:14px 0 0}

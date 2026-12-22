@@ -703,6 +703,9 @@ DERNIERES = {}                            # derniere lecture de chaque serveur :
 def base():
     b = sqlite3.connect(DATA / 'stats.db', timeout=10)
     b.execute('CREATE TABLE IF NOT EXISTS mesures (serveur TEXT, ts INTEGER, valeurs TEXT, PRIMARY KEY (serveur, ts)) WITHOUT ROWID')
+    b.execute('PRAGMA secure_delete = ON')
+    b.execute('CREATE TABLE IF NOT EXISTS sites (heure INTEGER, site TEXT, appareil TEXT, n INTEGER, bloques INTEGER, PRIMARY KEY (heure, site, appareil)) WITHOUT ROWID')
+    b.execute('CREATE TABLE IF NOT EXISTS curseurs (serveur TEXT PRIMARY KEY, curseur TEXT)')
     return b
 
 
@@ -738,10 +741,91 @@ def mesurer():
         b.execute('DELETE FROM mesures WHERE ts < ?', (ts - 90 * 86400,))
 
 
+# ---------- sites demandes (journal d'Unbound) ----------
+
+MODES = ('non', 'sites', 'appareils')
+ETATS = {}                                # serveur -> 'ok' ou la raison de l'absence
+VERROU_SITES = threading.Lock()
+
+
+def reglages():
+    return {'mode': 'non', 'jours': 7, **lire_json('journal.json', {})}
+
+
+def relever_sites():
+    """Ajoute les demandes faites depuis le dernier releve. Rien n'est lu si le mode est « non »."""
+    with VERROU_SITES:
+        r = reglages()
+        if r['mode'] == 'non':
+            return
+        with contextlib.closing(base()) as b:
+            curseurs = dict(b.execute('SELECT serveur, curseur FROM curseurs'))
+
+        def un(nom):
+            try:
+                return ssh(nom, f"journal {r['mode']} {curseurs.get(nom, '-')}").decode('ascii', 'replace').splitlines()
+            except (Injoignable, Rejet) as e:
+                return ['etat=' + ('ancien' if 'Commande refusee' in str(e) else 'injoignable')]
+        heure = int(time.time()) // 3600 * 3600
+        with contextlib.closing(base()) as b, b:
+            for nom, l in zip(SERVEURS, POOL.map(un, SERVEURS)):
+                v = dict(x.split('=', 1) for x in l[:2] if '=' in x and '\t' not in x)
+                ETATS[nom] = v.get('etat', 'injoignable')
+                if ETATS[nom] != 'ok' or not v.get('curseur'):
+                    continue
+                lignes = [x.split('\t') for x in l[2:]]
+                b.executemany('INSERT INTO sites VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET n = n + excluded.n, bloques = bloques + excluded.bloques',
+                              [(heure, s[:253], a if r['mode'] == 'appareils' and R.est_ip(a) else '', int(n), int(q))
+                               for n, q, s, a in (x for x in lignes if len(x) == 4)])
+                b.execute('INSERT OR REPLACE INTO curseurs VALUES (?, ?)', (nom, v['curseur']))
+            b.execute('DELETE FROM sites WHERE heure < ?', (heure - r['jours'] * 86400,))
+
+
+@app.post('/api/journal')
+def journal():
+    c = corps()
+    mode, jours = c.get('mode'), c.get('jours')
+    if mode not in MODES or not isinstance(jours, int) or not 1 <= jours <= 30:
+        raise Refus('Choisissez une durée entre 1 et 30 jours')
+    if mode != 'non' and not MESURE:
+        raise Refus('Les relevés sont désactivés : mettez MESURE_MINUTES à 5 dans .env')
+    with VERROU_SITES:
+        avant = reglages()
+        ecrire_json('journal.json', {'mode': mode, 'jours': jours})
+        with contextlib.closing(base()) as b, b:
+            if mode == 'non':             # desactiver efface tout
+                b.execute('DELETE FROM sites')
+            elif mode == 'sites':         # oublie les appareils deja enregistres
+                l = b.execute('SELECT heure, site, SUM(n), SUM(bloques) FROM sites GROUP BY heure, site').fetchall()
+                b.execute('DELETE FROM sites')
+                b.executemany("INSERT INTO sites VALUES (?, ?, '', ?, ?)", l)
+            if mode == 'non' or avant['mode'] == 'non':
+                b.execute('DELETE FROM curseurs')   # on ne lit jamais ce qui precede l'activation
+        ETATS.clear()
+    relever_sites()
+    return jsonify(ok=True)
+
+
+@app.get('/api/sites')
+def sites():
+    r = reglages()
+    duree = PERIODES.get(request.args.get('periode'), PERIODES['24h'])[0]
+    appareil = request.args.get('appareil', '')
+    filtre, p = 'heure > ?', [int(time.time()) - duree - 3600]
+    if appareil:
+        filtre, p = filtre + ' AND appareil = ?', [*p, appareil]
+    with contextlib.closing(base()) as b:
+        haut = b.execute(f'SELECT site, SUM(n) t, SUM(bloques) FROM sites WHERE {filtre} GROUP BY site ORDER BY t DESC, site LIMIT 20', p).fetchall()
+        noirs = b.execute(f'SELECT site, SUM(bloques) t FROM sites WHERE {filtre} AND bloques > 0 GROUP BY site ORDER BY t DESC, site LIMIT 20', p).fetchall()
+        gens = b.execute("SELECT appareil, SUM(n) t, SUM(bloques) FROM sites WHERE heure > ? AND appareil != '' GROUP BY appareil ORDER BY t DESC LIMIT 100", p[:1]).fetchall()
+    return jsonify(**r, etats=ETATS, demandes=haut, bloques=noirs, appareils=gens, minutes=MESURE)
+
+
 def releveur():
     while True:
         try:
             mesurer()
+            relever_sites()
         except Exception as e:
             print('Statistiques :', e, flush=True)
         time.sleep(MESURE * 60)

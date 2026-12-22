@@ -1,6 +1,6 @@
 'use strict';
 const $ = s => document.querySelector(s);
-let D = null, jeton = '', onglet = 'noms', filtre = '', brouillon = null, essai = '', periode = '24h';
+let D = null, jeton = '', onglet = 'noms', filtre = '', brouillon = null, essai = '', periode = '24h', appareil = '';
 const ONGLETS = [['noms', 'Noms locaux'], ['inverse', 'Résolution inverse'], ['blacklist', 'Blacklist'], ['zones', 'Redirections'], ['reseaux', 'Réseaux autorisés'], ['tester', 'Tester un nom'], ['stats', 'Statistiques'], ['fichier', 'Fichier'], ['historique', 'Historique'], ['serveurs', 'Serveurs']];
 
 function h(tag, attrs = {}, ...enfants) {
@@ -100,6 +100,37 @@ function editerReseau(r) {
     h('label', { for: 'r-act' }, 'Accès'), h('select', { id: 'r-act' }, Object.entries(choix).map(([k, t]) => h('option', { value: k, selected: k === v.action }, t))),
     h('div', { class: 'aide' }, 'Refusé : l\'appareil reçoit une réponse de refus. Ignoré : il n\'en reçoit aucune.')
   ], 'Enregistrer', b => agir(b, 'reseau', { ancien: r && r.reseau, reseau: $('#r-net').value.trim(), action: $('#r-act').value, nom: $('#r-nom').value.trim() }, 'Réseau enregistré'));
+}
+
+const JOURNAL = { non: ['Désactivé', 'Rien n\'est enregistré. Choisir ce mode efface ce qui l\'a été.'], sites: ['Sites seulement', 'Les sites demandés, sans savoir par qui.'], appareils: ['Sites et appareils', 'Les sites demandés par chaque adresse IP.'] };
+function reglerJournal(r) {
+  boite('Sites demandés', [h('fieldset', {}, h('legend', {}, 'Que faut-il enregistrer ?'), Object.entries(JOURNAL).map(([k, [t, aide]]) => h('label', { class: 'case' }, h('input', { type: 'radio', name: 'j-mode', value: k, checked: k === r.mode }), h('span', {}, t, h('span', { class: 'aide' }, h('br'), aide))))),
+    h('label', { for: 'j-jours' }, 'Conservation, en jours'), h('input', { type: 'number', id: 'j-jours', min: 1, max: 30, value: r.jours, required: true }),
+    h('p', { class: 'aide espace' }, 'Ces données montrent la navigation des utilisateurs. Informez-les et, au travail, vérifiez vos obligations (RGPD).')
+  ], 'Enregistrer', async b => {
+    b.disabled = true;
+    try { await api('journal', { mode: $('input[name=j-mode]:checked').value, jours: Number($('#j-jours').value) }); appareil = ''; avis('Réglage enregistré'); dessiner(); } finally { b.disabled = false; }
+  });
+}
+function vueSites() {
+  const z = h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture…'));
+  const RAISONS = { 'sans-reponses': 'Unbound n\'écrit pas les réponses dans son journal. Ajoutez « log-replies: yes » dans la section server de unbound.conf.', introuvable: 'journal d\'Unbound introuvable.', ancien: 'agent à mettre à jour avec la commande de l\'onglet Serveurs.', injoignable: 'serveur injoignable au dernier relevé.' };
+  const lire = () => api(`sites?periode=${periode}&appareil=${encodeURIComponent(appareil)}`).then(x => {
+    const nomDe = ip => (D.ptr.find(p => p.ip === ip) || {}).nom;
+    const titre = h('div', { class: 'barre' }, h('div', {}, h('h2', {}, 'Sites demandés'), h('span', { class: 'aide' }, x.mode === 'non' ? 'Désactivé : aucun site n\'est enregistré.' : `${JOURNAL[x.mode][0]}, ${pl(x.jours, 'jour conservé', 'jours conservés')}.`)), h('button', { class: 'fin', onclick: () => reglerJournal(x) }, x.mode === 'non' ? 'Activer' : 'Régler'));
+    if (x.mode === 'non') return z.replaceChildren(titre);
+    const ko = Object.entries(x.etats).filter(([, e]) => e !== 'ok').map(([n, e]) => h('p', { class: 'erreur' }, `${n} : ${RAISONS[e] || e}`));
+    const table = (t, l, vide) => h('div', {}, h('h3', {}, t), l.length ? h('table', {}, h('tbody', {}, l)) : h('p', { class: 'aide' }, vide));
+    const choisir = ip => { appareil = ip; lire(); };
+    z.replaceChildren(titre, ...ko,
+      ...(x.mode === 'appareils' && x.appareils.length ? [h('div', { class: 'barre' }, h('label', { for: 'j-app', class: 'ligne' }, 'Appareil'), h('select', { id: 'j-app', class: 'court', onchange: e => choisir(e.target.value) }, h('option', { value: '' }, 'Tous'), x.appareils.map(([ip]) => h('option', { value: ip, selected: ip === appareil }, nomDe(ip) ? `${nomDe(ip)} (${ip})` : ip))))] : []),
+      h('div', { class: 'colonnes' },
+        table('Les plus demandés', x.demandes.map(([s, n]) => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, s)), h('td', { class: 'nombre' }, nb(n)))), x.minutes ? `Rien pour l'instant. Relevé toutes les ${x.minutes} minutes.` : 'Relevés désactivés.'),
+        table('Les plus bloqués', x.bloques.map(([s, n]) => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, s)), h('td', { class: 'nombre' }, nb(n)), h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': 'Ne plus bloquer ' + s, onclick: () => confirmer(`Ne plus bloquer ${s} ?`, 'Une exception sera ajoutée, valable aussi pour ses sous-domaines.', 'Ne plus bloquer', 'blocage', { liste: 'exceptions', ajouter: [s] }, s + ' autorisé') }, 'Débloquer')))), 'Aucun site bloqué.'),
+        x.mode === 'appareils' && !appareil && table('Appareils les plus actifs', x.appareils.slice(0, 20).map(([ip, n, q]) => h('tr', {}, h('td', {}, h('button', { class: 'lien', onclick: () => choisir(ip) }, nomDe(ip) || ip), nomDe(ip) && h('span', { class: 'mono aide' }, ip)), h('td', { class: 'nombre' }, nb(n), q ? h('div', { class: 'aide' }, pl(q, 'bloquée', 'bloquées')) : null))), 'Aucun appareil.')));
+  }).catch(e => z.replaceChildren(h('p', { class: 'erreur' }, e.message)));
+  lire();
+  return z;
 }
 
 /* ---------- graphiques ---------- */
@@ -263,9 +294,9 @@ const VUES = {
             [['Requêtes', v => nb(v.total.requetes)], ['Servies par le cache', v => pc(v.total.cache, v.total.requetes)], ['Temps moyen hors cache', v => v.duree == null ? '–' : dec(v.duree) + ' ms'], ['Réponses périmées servies', v => nb(v.total.expirees)], ['Inexistants ou bloqués', v => nb(v.total.nxdomain)], ['Échecs (SERVFAIL)', v => nb(v.total.servfail)], ['Accès refusés', v => nb(v.total.refusees)]]
               .map(([t, f]) => h('tr', {}, h('td', {}, t), x.serveurs.map(v => h('td', {}, f(v))))))))),
           h('section', { class: 'carte' }, h('h2', {}, 'Par type de demande'), x.types.length ? h('div', { class: 'barres' }, x.types.map(([t, n]) => { const b = h('i'); b.style.width = `calc((100% - 70px) * ${n / max})`; return h('div', { title: `${t} : ${nb(n)} requêtes, ${pc(n, q)}` }, h('span', { class: 'mono' }, t), h('div', {}, b, h('span', {}, nb(n)))); })) : h('p', { class: 'aide' }, 'Détail absent : ajoutez « extended-statistics: yes » dans unbound.conf.'))),
-        h('p', { class: 'aide' }, `Relevé toutes les ${x.minutes} minutes, gardé 90 jours. Unbound ne compte pas les blocages à part : ils sont inclus dans les noms inexistants.`));
+        h('p', { class: 'aide' }, `Relevé toutes les ${x.minutes} minutes, gardé 90 jours. Ces totaux ne séparent pas les blocages des noms inexistants.`));
     }).catch(e => z.replaceChildren(h('p', { class: 'erreur' }, e.message)));
-    return [choix, z];
+    return [choix, z, vueSites()];
   },
   tester() {
     const z = h('input', { type: 'text', class: 'mono', value: essai, placeholder: 'Nom ou adresse IP', 'aria-label': 'Nom ou adresse IP', autocomplete: 'off', spellcheck: 'false' });

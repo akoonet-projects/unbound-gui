@@ -110,8 +110,37 @@ assert c.get('/metrics').status_code == 401
 m = c.get('/metrics', headers={'Authorization': 'Bearer jeton-de-test'})
 assert m.status_code == 200 and 'unbound_queries_total{server="dns1"} ' in m.text and 'unbound_up{server="dns1"} 1' in m.text
 
+# Sites demandes : rien par defaut, puis sans appareils, puis avec
+assert c.get('/api/sites').json['mode'] == 'non'
+post('blocage', liste='bloques', ajouter=['pub.example'])
+reponse('avant.exemple.fr')
+A.time.sleep(1.2)
+post('journal', mode='sites', jours=7)
+for _ in range(3):
+    reponse('tv.exemple.fr')
+    reponse('www.pub.example')
+A.time.sleep(1.2)
+A.relever_sites()
+x = c.get('/api/sites').json
+assert x['etats'] == {'dns1': 'ok'}, x
+assert ['tv.exemple.fr', 3, 0] in x['demandes'] and x['bloques'] == [['www.pub.example', 3]], x
+assert x['appareils'] == [] and 'avant.exemple.fr' not in str(x), x
+post('journal', mode='appareils', jours=7)
+reponse('tv.exemple.fr')
+A.time.sleep(1.2)
+A.relever_sites()
+A.relever_sites()                         # rien n'est compte deux fois
+x = c.get('/api/sites?appareil=' + HOTE).json
+assert x['demandes'] == [['tv.exemple.fr', 1, 0]] and [a[:2] for a in x['appareils']] == [[HOTE, 1]], x
+post('journal', mode='sites', jours=7)
+x = c.get('/api/sites').json
+assert x['appareils'] == [] and ['tv.exemple.fr', 4, 0] in x['demandes'], x
+post('journal', 409, mode='sites', jours=99)
+post('journal', mode='non', jours=7)
+assert c.get('/api/sites').json['demandes'] == []
+
 # La cle ne permet rien d'autre
-for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x'):
+for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x', 'journal tout -', 'journal sites - x', 'etat x y'):
     p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui@{HOTE}', *([abus] if abus else [])],
                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert p.returncode and 'uid=' not in p.stdout, abus

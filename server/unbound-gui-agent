@@ -1,9 +1,11 @@
 #!/bin/bash
 # Agent installe sur chaque serveur Unbound, lance en root via sudo par la
-# cle SSH de l'interface. Il n'accepte que quatre commandes :
+# cle SSH de l'interface. Il n'accepte que cinq commandes :
 #   lire                 -> tar des fichiers geres
 #   etat                 -> version, statistiques, reseaux et redirections en vigueur
 #   stats                -> statistiques seules
+#   journal <mode> <curseur> -> sites demandes depuis le curseur, deja comptes ;
+#                           mode « sites » : sans l'adresse des appareils
 #   appliquer <sha256>   <- tar sur l'entree standard ; <sha256> = empreinte
 #                           des fichiers lus, pour ne pas ecraser une
 #                           modification faite entre-temps a la main
@@ -65,6 +67,75 @@ stats() {
   return 0
 }
 
+# Compte les lignes « log-replies » : nombre, bloquees, site, appareil.
+compter() {
+  local f listes=()
+  for f in blacklist/gestion-manuel.conf blacklist/gestion-listes.conf; do [ -f "$BASE/$f" ] && listes+=("$BASE/$f"); done
+  awk -v mode="$1" '
+    FILENAME != ARGV[ARGC - 1] {
+      if ($1 == "local-zone:") { d = $2; gsub(/"/, "", d); if ($3 == "always_nxdomain") noir[d] = 1; else if ($3 == "always_transparent") blanc[d] = 1 }
+      next
+    }
+    {
+      if (!match($0, /(info|reply): /)) next
+      n = split(substr($0, RSTART + RLENGTH), c, " ")
+      if (n < 6 || c[4] != "IN" || c[1] !~ /^[0-9a-fA-F.:]+$/ || c[2] !~ /^[!-~]+\.$/ || c[5] !~ /^[A-Z]+$/) next
+      site = tolower(substr(c[2], 1, length(c[2]) - 1))
+      if (site == "" || site ~ /\.arpa$/) next
+      bloque = 0
+      if (c[5] == "NXDOMAIN") {
+        d = site
+        while (1) {
+          if (d in blanc) break
+          if (d in noir) { bloque = 1; break }
+          i = index(d, "."); if (!i) break
+          d = substr(d, i + 1)
+        }
+      }
+      k = site "\t" (mode == "appareils" ? c[1] : "-")
+      total[k]++; bloques[k] += bloque
+    }
+    END { for (k in total) print total[k] "\t" bloques[k] "\t" k }
+  ' "${listes[@]}" "$2" | sort -rn | head -50000
+}
+
+journal() {
+  local mode="$1" curseur="$2" fichier inode taille suite=""
+  [[ "$mode" =~ ^(sites|appareils)$ ]] || erreur "Commande refusee"
+  if [ "$(unbound-checkconf -o log-replies 2>/dev/null)" != yes ]; then echo "etat=sans-reponses"; return 0; fi
+  TMP=$(mktemp -d) || erreur "Dossier temporaire impossible"
+  trap 'rm -rf "$TMP"' EXIT
+  : > "$TMP/lignes"
+  if [ "$(unbound-checkconf -o use-syslog 2>/dev/null)" = yes ]; then
+    command -v journalctl >/dev/null || { echo "etat=introuvable"; return 0; }
+    if [[ "$curseur" =~ ^j:([A-Za-z0-9=\;]+)$ ]] &&
+       journalctl -u unbound -o cat --no-pager -q --after-cursor="${BASH_REMATCH[1]}" --show-cursor > "$TMP/lignes" 2>/dev/null; then
+      suite=$(tail -1 "$TMP/lignes" | sed -n 's/^-- cursor: //p')
+      suite=${suite:-${BASH_REMATCH[1]}}
+    else
+      : > "$TMP/lignes"
+      suite=$(journalctl -n 1 -o cat --no-pager -q --show-cursor 2>/dev/null | sed -n 's/^-- cursor: //p' | tail -1)
+      [ -n "$suite" ] || { echo "etat=introuvable"; return 0; }
+    fi
+    suite="j:$suite"
+  else
+    fichier=$(unbound-checkconf -o logfile 2>/dev/null)
+    [ -n "$fichier" ] && [ -f "$fichier" ] || { echo "etat=introuvable"; return 0; }
+    read -r inode taille <<<"$(stat -Lc '%i %s' "$fichier")"
+    if [[ "$curseur" =~ ^f:([0-9]+):([0-9]+)$ ]]; then
+      if [ "${BASH_REMATCH[1]}" = "$inode" ] && [ "${BASH_REMATCH[2]}" -le "$taille" ]; then
+        tail -c "+$((BASH_REMATCH[2] + 1))" "$fichier" | head -c "$((taille - BASH_REMATCH[2]))" > "$TMP/lignes"
+      else                                 # fichier renouvele entre-temps
+        head -c "$taille" "$fichier" > "$TMP/lignes"
+      fi
+    fi
+    suite="f:$inode:$taille"
+  fi
+  echo "etat=ok"
+  echo "curseur=$suite"
+  compter "$mode" "$TMP/lignes"
+}
+
 appliquer() {
   [[ "$1" =~ ^[0-9a-f]{64}$ ]] || erreur "Empreinte invalide"
   exec 9>/run/unbound-gui.lock; flock -w 20 9 || erreur "Une autre modification est en cours"
@@ -108,12 +179,14 @@ appliquer() {
   empreinte
 }
 
-read -r cmd arg reste <<<"${1:-}"
+read -r cmd arg arg2 reste <<<"${1:-}"
 [ -z "${reste:-}" ] || erreur "Commande refusee"
+[ -z "${arg2:-}" ] || [ "$cmd" = journal ] || erreur "Commande refusee"
 case "${cmd:-}" in
   lire) lire ;;
   etat) etat ;;
   stats) stats ;;
+  journal) journal "${arg:-}" "${arg2:-}" ;;
   appliquer) appliquer "${arg:-}" ;;
   *) erreur "Commande refusee" ;;
 esac

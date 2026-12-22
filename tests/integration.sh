@@ -1,6 +1,7 @@
 #!/bin/bash
 # Test de bout en bout avec un vrai Unbound et un vrai serveur SSH.
 # ATTENTION : modifie /etc/unbound. A lancer en root dans un conteneur jetable :
+# (SYSTEMD=1 : sur une machine jetable avec systemd et journald)
 #   docker run --rm -v "$PWD:/src:ro" -w /src debian:trixie bash tests/integration.sh
 set -euo pipefail
 [ -f /.dockerenv ] || [ -n "${CI:-}" ] || { echo "A lancer dans un conteneur jetable" >&2; exit 1; }
@@ -16,7 +17,12 @@ server:
   access-control: $IP/32 allow # Conteneur
   access-control: 192.168.77.0/24 allow
   domain-insecure: "ancienne.lan"
+  log-replies: yes
 X
+if [ -z "${SYSTEMD:-}" ]; then
+  printf '  use-syslog: no\n  logfile: /var/log/unbound.log\n' >> /etc/unbound/unbound.conf
+  install -o unbound -m 640 /dev/null /var/log/unbound.log
+fi
 if [ -e /proc/net/if_inet6 ] && grep -q '^0\{31\}1' /proc/net/if_inet6; then printf '  interface: ::1\n' >> /etc/unbound/unbound.conf; export IPV6=1; fi
 cat >> /etc/unbound/unbound.conf <<X
 remote-control:
@@ -31,8 +37,12 @@ forward-zone:
   forward-tls-upstream: yes
   forward-addr: 192.0.2.54@853#dns.example
 X
-unbound -c /etc/unbound/unbound.conf
-mkdir -p /run/sshd; /usr/sbin/sshd
+if [ -n "${SYSTEMD:-}" ]; then
+  systemctl restart unbound; systemctl start ssh
+else
+  unbound -c /etc/unbound/unbound.conf
+  mkdir -p /run/sshd; /usr/sbin/sshd
+fi
 sleep 1
 export DATA=/tmp/donnees SERVEURS="dns1=$IP" MOT_DE_PASSE=mot-de-passe-de-test PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$DATA/ssh"
@@ -55,7 +65,8 @@ server:
 remote-control:
   control-enable: no
 X
-unbound -c /tmp/entreprise.conf
+install -m 755 "$(command -v unbound)" /tmp/faux-dns      # hors du profil AppArmor d'Unbound
+/tmp/faux-dns -c /tmp/entreprise.conf
 python3 tests/integration.py
 bash server/setup.sh --uninstall
 unbound-checkconf
