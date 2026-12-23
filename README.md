@@ -33,7 +33,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
 - **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
 - **Statistiques** : requêtes, cache, échecs et types de demandes sur 24 heures, 7 ou 30 jours, avec un accès pour Prometheus ou Zabbix.
-- **Sites demandés** (désactivé par défaut) : les sites les plus demandés et les plus bloqués, avec ou sans le détail par appareil.
+- **Sites demandés** (désactivé par défaut) : les sites les plus demandés et les plus bloqués, avec ou sans le détail par appareil, et une carte du monde des serveurs.
 - **Tester un nom** : voir ce que répond chaque serveur et quelle règle bloque un nom.
 - **Synchronisation** : si les serveurs diffèrent, l'interface montre l'écart et demande quelle version garder.
 - **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration.
@@ -173,7 +173,9 @@ Cette fonction se règle en bas de l'onglet Statistiques :
 | Sites seulement | Les sites demandés, sans l'adresse des appareils : elle ne quitte pas le serveur Unbound. |
 | Sites et appareils | Les sites demandés par chaque adresse IP. |
 
-Une option ajoute le **pays des serveurs** : l'interface demande à vos DNS l'adresse IPv4 de chaque site, puis cherche son pays dans une base téléchargée chaque mois ([ip-location-db](https://github.com/sapics/ip-location-db), domaine public). Aucun site n'est transmis à un service de géolocalisation. C'est le pays où l'adresse est déclarée : les grands services mondiaux y figurent souvent aux États-Unis, même s'ils répondent depuis un autre pays.
+En mode « Sites et appareils », cliquez sur un site pour voir quels appareils l'ont demandé et combien de fois, ou sur un appareil pour voir ses sites.
+
+Une option ajoute le **pays des serveurs** : l'interface demande à vos DNS l'adresse IPv4 de chaque site, puis cherche son pays dans une base téléchargée chaque mois ([ip-location-db](https://github.com/sapics/ip-location-db), domaine public). Aucun site n'est transmis à un service de géolocalisation. C'est le pays où l'adresse est déclarée : les grands services mondiaux y figurent souvent aux États-Unis, même s'ils répondent depuis un autre pays. Une **carte du monde** affiche la part de chaque pays, avec une vue Europe. Le fond de carte est inclus dans l'application (Natural Earth, domaine public).
 
 Les données sont comptées par heure et gardées 7 jours, réglables de 1 à 30. Rien de ce qui précède l'activation n'est lu.
 

@@ -33,7 +33,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
 - **Statistics**: queries, cache, failures and query types over 24 hours, 7 or 30 days, with an endpoint for Prometheus or Zabbix.
-- **Requested sites** (off by default): the most requested and most blocked sites, with or without per-device detail.
+- **Requested sites** (off by default): the most requested and most blocked sites, with or without per-device detail, and a world map of the servers.
 - **Test a name**: see what each server answers and which rule blocks a name.
 - **Synchronisation**: if the servers differ, the interface shows the difference and asks which version to keep.
 - **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked.
@@ -173,7 +173,9 @@ This feature is set at the bottom of the Statistiques tab:
 | Sites seulement | Requested sites, without device addresses: these never leave the Unbound server. |
 | Sites et appareils | Sites requested by each IP address. |
 
-An option adds the **country of the servers**: the interface asks your DNS for the IPv4 address of each site, then looks up its country in a database downloaded every month ([ip-location-db](https://github.com/sapics/ip-location-db), public domain). No site is sent to a geolocation service. It is the country where the address is registered: large global services often show as the United States even when they answer from elsewhere.
+In « Sites et appareils » mode, click a site to see which devices requested it and how many times, or click a device to see its sites.
+
+An option adds the **country of the servers**: the interface asks your DNS for the IPv4 address of each site, then looks up its country in a database downloaded every month ([ip-location-db](https://github.com/sapics/ip-location-db), public domain). No site is sent to a geolocation service. It is the country where the address is registered: large global services often show as the United States even when they answer from elsewhere. A **world map** shows each country's share, with a Europe view. The base map is included in the application (Natural Earth, public domain).
 
 Data is counted per hour and kept for 7 days, adjustable from 1 to 30. Nothing from before activation is read.
 

@@ -76,3 +76,7 @@ ul{margin:6px 0 0;padding-left:20px}li{margin:4px 0}p.note{display:block;padding
 .carte>button.principal{margin-top:4px}
 .pays{margin-top:22px}.barres.large>div{grid-template-columns:170px 1fr;padding:6px 0}.barres .exemples{grid-column:2;overflow-wrap:anywhere;margin-top:-6px}.pays .barres+.aide{margin-top:12px}@media(max-width:760px){.barres.large>div{grid-template-columns:1fr}.barres .exemples{grid-column:1}}
 .entier{white-space:nowrap}
+.monde{margin:0 0 6px;overflow:hidden}.monde svg{width:100%;background:#f6f9fa;border-radius:8px}.monde path,.monde circle{stroke:#fff;stroke-width:.6;vector-effect:non-scaling-stroke}.monde [data-pays]:hover{stroke:var(--encre);stroke-width:1.3}.monde .bulle div{display:block}
+.monde+.legende{flex-wrap:wrap;gap:4px 16px;margin-bottom:14px}.pays .choix{margin:8px 0 10px}
+button.lien.mono{text-align:left;white-space:normal;word-break:break-word}button.lien[aria-expanded=true]{font-weight:600}
+.detail>td{background:#f6f9fa;padding:4px 10px 8px}tbody tr.detail:hover{background:none}.detail caption{text-align:left;font-size:13px;color:var(--doux);padding:4px 10px;overflow-wrap:anywhere}

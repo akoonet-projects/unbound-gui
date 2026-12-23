@@ -124,6 +124,39 @@ function reglerJournal(r) {
     try { await api('journal', { mode: $('input[name=j-mode]:checked').value, jours: Number($('#j-jours').value), pays: $('#j-pays').checked }); appareil = ''; avis('Réglage enregistré'); dessiner(); } finally { b.disabled = false; }
   });
 }
+/* ---------- carte du monde ---------- */
+let fondMonde = null, vueMonde = 'monde';
+const PALIERS = [[0, '#9dc8f7', 'moins de 1 %'], [1, '#519ced', '1 à 5 %'], [5, '#2370cd', '5 à 20 %'], [20, '#0e3d7e', '20 % et plus']];
+function carteMonde(parpays, region) {
+  const zone = h('div', { class: 'graphe monde' }), total = parpays.reduce((n, p) => n + p[1], 0), de = new Map(parpays.map(p => [p[0], p]));
+  const part = c => 100 * de.get(c)[1] / total, couleur = c => de.has(c) ? PALIERS.filter(([min]) => part(c) >= min).pop()[1] : '#e3eaec';
+  (fondMonde || (fondMonde = fetch('monde.json').then(r => { if (!r.ok) throw new Error(); return r.json(); }))).then(m => {
+    const bulle = h('div', { class: 'bulle', hidden: true }), svg = s('svg', { viewBox: `0 0 ${m.largeur} ${m.hauteur}`, role: 'img', 'aria-label': 'Carte du monde : part des demandes par pays. Les mêmes chiffres sont dans la liste qui suit.' });
+    svg.append(s('path', { d: m.autres, fill: '#e3eaec' }));
+    for (const [c, d] of Object.entries(m.pays)) svg.append(s('path', { d, fill: couleur(c), 'data-pays': c }));
+    for (const [c, [x, y]] of Object.entries(m.points)) if (de.has(c)) svg.append(s('circle', { cx: x, cy: y, r: 5, fill: couleur(c), 'data-pays': c }));
+    const cadrer = () => {
+      const europe = vueMonde === 'europe', v = europe ? m.europe : [0, 0, m.largeur, m.hauteur];
+      svg.setAttribute('viewBox', v.join(' '));
+      for (const p of svg.querySelectorAll('circle')) p.setAttribute('r', 5 * v[2] / m.largeur);
+      for (const b of choix.children) b.setAttribute('aria-pressed', b.value === vueMonde);
+    };
+    const choix = h('div', { class: 'choix' }, [['monde', 'Monde'], ['europe', 'Europe']].map(([k, t]) => h('button', { value: k, onclick: () => { vueMonde = k; cadrer(); } }, t)));
+    const survol = e => {
+      const c = e.target.dataset && e.target.dataset.pays, p = c && de.get(c), r = zone.getBoundingClientRect();
+      bulle.hidden = !c; if (!c) return;
+      bulle.replaceChildren(h('b', {}, region(c)), h('div', {}, p ? `${pl(p[1], 'demande', 'demandes')} (${part(c).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %), ${pl(p[2], 'site', 'sites')}` : 'Aucune demande'));
+      const x = e.clientX - r.left, y = e.clientY - r.top;
+      bulle.style.left = Math.max(0, Math.min(r.width - bulle.offsetWidth, x + (x > r.width / 2 ? -bulle.offsetWidth - 14 : 14))) + 'px';
+      bulle.style.top = Math.max(0, Math.min(r.height - bulle.offsetHeight, y + 14)) + 'px';
+    };
+    svg.addEventListener('pointermove', survol); svg.addEventListener('pointerdown', survol); svg.addEventListener('pointerleave', () => { bulle.hidden = true; });
+    zone.append(svg, bulle);
+    zone.before(choix); zone.after(h('div', { class: 'legende' }, PALIERS.map(([, f, t]) => { const i = h('i', { class: 'pastille' }); i.style.background = f; return h('span', {}, i, t); })));
+    cadrer();
+  }).catch(() => { fondMonde = null; zone.replaceChildren(h('p', { class: 'aide' }, 'Carte non chargée. Actualisez la page.')); });
+  return zone;
+}
 function vueSites() {
   const z = h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture…'));
   const RAISONS = { 'sans-reponses': 'Unbound n\'écrit pas les réponses dans son journal. Ajoutez « log-replies: yes » dans la section server de unbound.conf.', introuvable: 'journal d\'Unbound introuvable.', ancien: 'agent à mettre à jour avec la commande de l\'onglet Serveurs.', injoignable: 'serveur injoignable au dernier relevé.' };
@@ -133,6 +166,7 @@ function vueSites() {
     if (!x.pays) return [];
     const total = x.parpays.reduce((n, p) => n + p[1], 0), max = Math.max(1, ...x.parpays.map(p => p[1])), l = x.parpays.slice(0, 15);
     return [h('div', { class: 'pays' }, h('h3', {}, 'Pays des serveurs'), x.erreur_pays && h('p', { class: 'erreur' }, x.erreur_pays),
+      x.parpays.some(p => !REGIONS[p[0]]) && carteMonde(x.parpays, region),
       l.length ? h('div', { class: 'barres large' }, l.map(([c, n, nbSites, ex]) => { const b = h('i'); b.style.width = `calc((100% - 130px) * ${n / max})`; return h('div', {}, h('span', {}, region(c)), h('div', {}, b, h('span', {}, `${nb(n)} (${(100 * n / total).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %)`)), h('span', { class: 'aide exemples' }, `${pl(nbSites, 'site', 'sites')} : ${ex.join(', ')}${nbSites > ex.length ? '…' : ''}`)); })) : h('p', { class: 'aide' }, 'Rien pour l\'instant.'),
       h('p', { class: 'aide' }, 'Pays où l\'adresse du serveur est déclarée. Les grands services mondiaux y figurent souvent aux États-Unis, même s\'ils vous répondent depuis la France. Les demandes bloquées ne sont pas comptées.'))];
   };
@@ -143,12 +177,31 @@ function vueSites() {
     const ko = Object.entries(x.etats).filter(([, e]) => e !== 'ok').map(([n, e]) => h('p', { class: 'erreur' }, `${n} : ${RAISONS[e] || e}`));
     const table = (t, l, vide) => h('div', {}, h('h3', {}, t), l.length ? h('table', {}, h('tbody', {}, l)) : h('p', { class: 'aide' }, vide));
     const choisir = ip => { appareil = ip; lire(); };
+    /* bouton qui ouvre, ou referme, un detail sous sa ligne */
+    const deplier = (texte, aide, contenu, classe = '') => h('button', { class: 'lien ' + classe, 'aria-expanded': 'false', title: aide, onclick: async e => {
+      const b = e.currentTarget, tr = b.closest('tr'), ouvert = b.getAttribute('aria-expanded') === 'true';
+      b.setAttribute('aria-expanded', String(!ouvert));
+      if (ouvert) { if (tr.nextSibling && tr.nextSibling.className === 'detail') tr.nextSibling.remove(); return; }
+      const td = h('td', { colspan: tr.children.length }, h('span', { class: 'aide' }, 'Lecture…'));
+      tr.after(h('tr', { class: 'detail' }, td));
+      try { td.replaceChildren(...await contenu()); } catch (err) { td.replaceChildren(h('span', { class: 'erreur' }, err.message)); }
+    } }, texte);
+    const nombre = (n, q) => h('td', { class: 'nombre' }, nb(n), q ? h('div', { class: 'aide' }, pl(q, 'bloquée', 'bloquées')) : null);
+    const detail = (titre, lignes) => lignes.length ? h('table', {}, h('caption', {}, titre), h('tbody', {}, lignes)) : h('span', { class: 'aide' }, 'Rien sur cette période.');
+    const siteDe = nom => x.mode !== 'appareils' ? h('span', { class: 'mono' }, nom) : deplier(nom, 'Voir les appareils', async () => {
+      const l = await api(`sites/appareils?periode=${periode}&site=${encodeURIComponent(nom)}`);
+      return [detail(`Demandes de ${nom} par appareil`, l.map(([ip, n, q]) => h('tr', {}, h('td', {}, ip ? [h('button', { class: 'lien', title: 'Voir toutes les demandes de cet appareil', onclick: () => choisir(ip) }, nomDe(ip) || ip), nomDe(ip) && h('span', { class: 'mono aide' }, ip)] : 'Appareil non enregistré'), nombre(n, q))))];
+    }, 'mono');
+    const appareilDe = ip => deplier(nomDe(ip) || ip, 'Voir les sites demandés', async () => {
+      const l = (await api(`sites?periode=${periode}&appareil=${encodeURIComponent(ip)}`)).demandes;
+      return [detail('Sites les plus demandés par ' + (nomDe(ip) || ip), l.map(([s, n, q]) => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, s)), nombre(n, q)))), h('button', { class: 'lien', onclick: () => choisir(ip) }, 'Limiter toute la page à cet appareil')];
+    });
     z.replaceChildren(titre, ...ko,
       ...(x.mode === 'appareils' && x.appareils.length ? [h('div', { class: 'barre' }, h('label', { for: 'j-app', class: 'ligne' }, 'Appareil'), h('select', { id: 'j-app', class: 'court', onchange: e => choisir(e.target.value) }, h('option', { value: '' }, 'Tous'), x.appareils.map(([ip]) => h('option', { value: ip, selected: ip === appareil }, nomDe(ip) ? `${nomDe(ip)} (${ip})` : ip))))] : []),
       h('div', { class: 'colonnes' },
-        table('Les plus demandés', x.demandes.map(([s, n]) => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, s)), h('td', { class: 'nombre' }, nb(n)))), x.minutes ? `Rien pour l'instant. Relevé toutes les ${x.minutes} minutes.` : 'Relevés désactivés.'),
-        table('Les plus bloqués', x.bloques.map(([s, n]) => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, s)), h('td', { class: 'nombre' }, nb(n)), h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': 'Ne plus bloquer ' + s, onclick: () => confirmer(`Ne plus bloquer ${s} ?`, 'Une exception sera ajoutée, valable aussi pour ses sous-domaines.', 'Ne plus bloquer', 'blocage', { liste: 'exceptions', ajouter: [s] }, s + ' autorisé') }, 'Débloquer')))), 'Aucun site bloqué.'),
-        x.mode === 'appareils' && !appareil && table('Appareils les plus actifs', x.appareils.slice(0, 20).map(([ip, n, q]) => h('tr', {}, h('td', {}, h('button', { class: 'lien', onclick: () => choisir(ip) }, nomDe(ip) || ip), nomDe(ip) && h('span', { class: 'mono aide' }, ip)), h('td', { class: 'nombre' }, nb(n), q ? h('div', { class: 'aide' }, pl(q, 'bloquée', 'bloquées')) : null))), 'Aucun appareil.')), ...vuePays(x));
+        table('Les plus demandés', x.demandes.map(([s, n]) => h('tr', {}, h('td', {}, siteDe(s)), h('td', { class: 'nombre' }, nb(n)))), x.minutes ? `Rien pour l'instant. Relevé toutes les ${x.minutes} minutes.` : 'Relevés désactivés.'),
+        table('Les plus bloqués', x.bloques.map(([s, n]) => h('tr', {}, h('td', {}, siteDe(s)), h('td', { class: 'nombre' }, nb(n)), h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': 'Ne plus bloquer ' + s, onclick: () => confirmer(`Ne plus bloquer ${s} ?`, 'Une exception sera ajoutée, valable aussi pour ses sous-domaines.', 'Ne plus bloquer', 'blocage', { liste: 'exceptions', ajouter: [s] }, s + ' autorisé') }, 'Débloquer')))), 'Aucun site bloqué.'),
+        x.mode === 'appareils' && !appareil && table('Appareils les plus actifs', x.appareils.slice(0, 20).map(([ip, n, q]) => h('tr', {}, h('td', {}, appareilDe(ip), nomDe(ip) && h('span', { class: 'mono aide' }, ip)), nombre(n, q))), 'Aucun appareil.')), ...vuePays(x));
   }).catch(e => z.replaceChildren(h('p', { class: 'erreur' }, e.message)));
   lire();
   if (!baux) lireBaux().then(x => { if (x.appareils.length && z.isConnected) lire(); }).catch(() => {});   // noms des appareils, sans retarder l'affichage

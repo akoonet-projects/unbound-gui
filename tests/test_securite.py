@@ -307,3 +307,27 @@ def test_redemarrage_un_par_un(monkeypatch):
     assert vus == [('dns1', 'redemarrer')] and [x['ok'] for x in r] == [False, False]      # dns2 continue de repondre
     r = c.post('/api/redemarrer', json={'nom': 'dns2'}, headers={'X-Jeton': jeton}).json['resultats']
     assert r == [{'serveur': 'dns2', 'ok': True, 'message': 'Unbound redémarré'}]
+
+
+# ---------- sites demandes ----------
+
+def test_appareils_d_un_site():
+    c, _ = ouvrir()
+    h = int(A.time.time()) // 3600 * 3600
+    with A.contextlib.closing(A.base()) as b, b:
+        b.executemany('INSERT INTO sites VALUES (?, ?, ?, ?, ?)', [
+            (h, 'a.fr', '192.0.2.1', 3, 0), (h - 3600, 'a.fr', '192.0.2.1', 4, 1), (h, 'a.fr', '192.0.2.2', 5, 0), (h, 'b.fr', '192.0.2.3', 9, 0), (h - 9 * 86400, 'a.fr', '192.0.2.4', 9, 0)])
+    try:
+        assert c.get('/api/sites/appareils?site=a.fr').json == [['192.0.2.1', 7, 1], ['192.0.2.2', 5, 0]]
+        assert [x[0] for x in c.get('/api/sites/appareils?site=a.fr&periode=30j').json] == ['192.0.2.4', '192.0.2.1', '192.0.2.2']
+        assert c.get("/api/sites/appareils?site=' OR 1=1 --").json == []
+    finally:
+        with A.contextlib.closing(A.base()) as b, b:
+            b.execute('DELETE FROM sites')
+
+
+def test_carte_du_monde():
+    r = A.app.test_client().get('/monde.json')
+    m = r.get_json(force=True)
+    assert r.status_code == 200 and len(r.data) < 200_000 and {'FR', 'US', 'DE', 'JP', 'BR', 'AU'} <= set(m['pays']) and {'SG', 'MT', 'RE'} <= set(m['points'])
+    assert all(re.fullmatch(r'[A-Z]{2}', k) for k in [*m['pays'], *m['points']])

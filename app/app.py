@@ -39,7 +39,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.7'
+VERSION = '2026.12.8'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -1210,6 +1210,16 @@ def sites():
                     x[3].append(site)
     parpays = sorted(pays.values(), key=lambda x: (x[0] in ('?', 'ZZ'), -x[1]))
     return jsonify(**{**r, 'pays': r['pays']}, parpays=parpays, erreur_pays=ERREUR_PAYS['texte'], etats=ETATS, demandes=haut, bloques=noirs, appareils=gens, minutes=MESURE)
+
+
+@app.get('/api/sites/appareils')
+def sites_appareils():
+    """Qui a demande ce site, et combien de fois."""
+    debut = int(time.time()) - PERIODES.get(request.args.get('periode'), PERIODES['24h'])[0] - 3600
+    with contextlib.closing(base()) as b:
+        l = b.execute('SELECT appareil, SUM(n) t, SUM(bloques) FROM sites WHERE heure > ? AND site = ? GROUP BY appareil ORDER BY t DESC, appareil LIMIT 100',
+                      (debut, request.args.get('site', ''))).fetchall()
+    return jsonify(l)
 
 
 def releveur():
