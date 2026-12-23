@@ -17,7 +17,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - [Sites demandés et vie privée](#sites-demandés-et-vie-privée)
 - [Serveurs racine](#serveurs-racine)
 - [Prometheus, Grafana et Zabbix](#prometheus-grafana-et-zabbix)
-- [Mot de passe](#mot-de-passe)
+- [Utilisateurs et mots de passe](#utilisateurs-et-mots-de-passe)
 - [Captures](#captures)
 - [Ce qui est installé sur les serveurs Unbound](#ce-qui-est-installé-sur-les-serveurs-unbound)
 - [Sécurité](#sécurité)
@@ -37,7 +37,8 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Tester un nom** : voir ce que répond chaque serveur et quelle règle bloque un nom.
 - **Synchronisation** : si les serveurs diffèrent, l'interface montre l'écart et demande quelle version garder.
 - **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration.
-- **Historique** : comparer et restaurer une version précédente.
+- **Historique** : savoir qui a modifié quoi, comparer et restaurer une version précédente.
+- **Utilisateurs** : plusieurs comptes, en lecture seule ou en lecture et écriture, avec le choix des pages de chacun.
 
 Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se recharge pas, l'ancienne version est remise.
 
@@ -55,7 +56,7 @@ cd unbound-gui
 ./install.sh
 ```
 
-Le script demande l'adresse des serveurs Unbound et un mot de passe, démarre l'interface, puis affiche la commande de l'étape 2.
+Le script demande l'adresse des serveurs Unbound et le mot de passe du compte `admin`, démarre l'interface, puis affiche la commande de l'étape 2.
 
 **2. Sur chaque serveur Unbound, en root**
 
@@ -219,15 +220,31 @@ scrape_configs:
 
 Dans Zabbix, utilisez un agent HTTP sur `/metrics` avec l'en-tête `Authorization: Bearer VOTRE_JETON`. Les valeurs changent au rythme de `MESURE_MINUTES`.
 
-## Mot de passe
+## Utilisateurs et mots de passe
 
-Il se change dans l'onglet Serveurs. S'il est oublié, sur le serveur Docker :
+Le mot de passe choisi à l'installation est celui du compte principal, `admin`. Il est toujours administrateur et ne peut pas être supprimé. L'onglet Utilisateurs, visible des administrateurs, sert à créer d'autres comptes :
+
+| Droits | Ce que le compte peut faire |
+|---|---|
+| Lecture seule | voir les pages choisies |
+| Lecture et écriture | voir et modifier les pages choisies |
+| Administrateur | tout, y compris les utilisateurs, la liste des serveurs, la liaison DHCP et l'enregistrement des sites demandés |
+
+![Droits d'un utilisateur](docs/screenshots/utilisateur.png)
+
+- Les droits sont contrôlés par le serveur, à chaque demande : une page non permise n'est ni affichée, ni envoyée au navigateur. Un changement s'applique aussitôt, sans attendre une nouvelle connexion.
+- **Sites demandés** se règle à part de **Statistiques**, car cette partie montre la navigation des utilisateurs. Elle n'est pas cochée au départ.
+- **Historique** liste les modifications de toutes les pages. Comparer deux versions demande aussi l'accès à Noms locaux, Résolution inverse, Blacklist, Redirections et Réseaux autorisés ; restaurer demande de pouvoir les modifier.
+- Modifier un nom local met aussi à jour sa résolution inverse, même sans accès à la page Résolution inverse.
+- L'historique indique qui a fait chaque modification.
+
+Chacun change son mot de passe en cliquant sur son nom, en haut de la page. Un administrateur peut en donner un nouveau à un autre utilisateur. Pour le compte `admin`, en cas d'oubli, sur le serveur Docker :
 
 ```bash
 docker compose exec unbound-gui python app.py motdepasse
 ```
 
-Seule une empreinte (scrypt) est gardée, dans le volume `donnees` : le mot de passe n'est ni dans `.env`, ni dans l'environnement du conteneur. Le changer ferme toutes les autres sessions.
+Seules des empreintes (scrypt) sont gardées, dans le volume `donnees` : aucun mot de passe n'est dans `.env`, ni dans l'environnement du conteneur. Changer un mot de passe ferme les autres sessions de ce compte.
 
 ## Captures
 
@@ -238,6 +255,8 @@ Seule une empreinte (scrypt) est gardée, dans le volume `donnees` : le mot de p
 | ![Redirections](docs/screenshots/redirections.png) | ![Réseaux autorisés](docs/screenshots/reseaux.png) |
 | **Serveurs différents** | **Relier un serveur** |
 | ![Écart](docs/screenshots/ecart.png) | ![Serveurs](docs/screenshots/serveurs.png) |
+| **Utilisateurs** | **Noms locaux, en lecture seule** |
+| ![Utilisateurs](docs/screenshots/utilisateurs.png) | ![Lecture seule](docs/screenshots/lecture-seule.png) |
 
 ## Ce qui est installé sur les serveurs Unbound
 

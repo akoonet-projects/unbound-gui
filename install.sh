@@ -59,7 +59,7 @@ if grep -q '^MOT_DE_PASSE=.' .env; then   # laisse l'interface reprendre celui d
 fi
 if ! outil motdepasse --present </dev/null; then
   while :; do
-    read -rsp "Mot de passe de l'interface (12 caracteres minimum, Entree pour en generer un) : " mdp; echo
+    read -rsp "Mot de passe du compte admin (12 caracteres minimum, Entree pour en generer un) : " mdp; echo
     if [ -z "$mdp" ]; then
       mdp=$(head -c 256 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-20)
       echo "Mot de passe genere, a noter maintenant : $mdp"

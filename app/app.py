@@ -30,7 +30,7 @@ import dns.message
 import dns.query
 import dns.rcode
 import dns.reversename
-from flask import Flask, Response, has_request_context, jsonify, request, send_from_directory, session
+from flask import Flask, Response, g, has_request_context, jsonify, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
 
 import dhcp as H
@@ -39,7 +39,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.9'
+VERSION = '2026.12.10'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -124,8 +124,8 @@ def scrypt(mdp, sel, n=32768, r=8, p=1):
     return f'scrypt:{n}:{r}:{p}${sel}${h.hex()}'
 
 
-def bon_mdp(mdp):
-    e = empreinte_mdp()
+def bon_mdp(mdp, e=None):
+    e = e or empreinte_mdp()
     if not e:
         return False
     try:
@@ -142,17 +142,80 @@ def empreinte_mdp():
         return ''
 
 
-def definir_mdp(mdp):
+def empreinte_de(mdp):
     if len(mdp) < 12:
         raise Refus('Mot de passe trop court : 12 caractères au minimum')
     if len(mdp) > 200:
         raise Refus('Mot de passe trop long : 200 caractères au plus')
-    ecrire('motdepasse', scrypt(mdp, secrets.token_urlsafe(16)))
+    return scrypt(mdp, secrets.token_urlsafe(16))
 
 
-def marque_mdp():
+def definir_mdp(mdp):
+    """Mot de passe du compte principal."""
+    ecrire('motdepasse', empreinte_de(mdp))
+
+
+# ---------- utilisateurs ----------
+
+PRINCIPAL = 'admin'                       # toujours administrateur ; son mot de passe se redefinit en ligne de commande
+PAGES = ('noms', 'inverse', 'dhcp', 'blacklist', 'zones', 'reseaux', 'tester', 'stats', 'sites', 'historique', 'serveurs')
+CONTENU = ('noms', 'inverse', 'blacklist', 'zones', 'reseaux')      # tout ce que contient une version de l'historique
+ROLES = ('lecture', 'ecriture', 'admin')
+LEURRE = scrypt('', 'leurre')             # pour qu'un nom inconnu prenne autant de temps qu'un mauvais mot de passe
+VERROU_COMPTES = threading.RLock()
+
+
+def comptes():
+    """Les autres utilisateurs : nom -> {mdp, role, pages}"""
+    return lire_json('utilisateurs.json', {})
+
+
+def compte(nom):
+    """-> {nom, mdp, role, pages} ou None. Relu a chaque demande : un changement de droits est immediat."""
+    if nom == PRINCIPAL:
+        return {'nom': nom, 'mdp': empreinte_mdp(), 'role': 'admin', 'pages': list(PAGES)} if empreinte_mdp() else None
+    x = comptes().get(nom)
+    if not x or x.get('role') not in ROLES or not x.get('mdp'):
+        return None
+    return {'nom': nom, 'mdp': x['mdp'], 'role': x['role'], 'pages': list(PAGES) if x['role'] == 'admin' else [p for p in PAGES if p in x.get('pages', [])]}
+
+
+def marque(x):
     """Change avec le mot de passe : les sessions ouvertes avant ne valent plus rien."""
-    return hashlib.sha256(empreinte_mdp().encode()).hexdigest()[:24]
+    return hashlib.sha256(x['mdp'].encode()).hexdigest()[:24]
+
+
+def nom_compte(nom):
+    nom = str(nom or '').strip().lower()
+    if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,31}', nom):
+        raise Refus('Nom d\'utilisateur invalide : lettres sans accent, chiffres, point et tiret, 32 caractères au plus')
+    return nom
+
+
+# Droit demande par chaque route : (niveau, pages), avec toutes les pages citees.
+# Une route absente d'ici est refusee a tout le monde.
+LIRE, ECRIRE, ADMIN = 'lire', 'ecrire', 'admin'
+ACCES = {
+    'tout': (LIRE, ()), 'changer_mdp': (LIRE, ()), 'deconnexion': (LIRE, ()),      # puis filtre page par page
+    'etat': (LIRE, ()),
+    'nom': (ECRIRE, ('noms',)), 'nom_supprimer': (ECRIRE, ('noms',)), 'ptr': (ECRIRE, ('inverse',)), 'fichier': (ECRIRE, ('noms', 'inverse')),
+    'zone': (ECRIRE, ('zones',)), 'zone_supprimer': (ECRIRE, ('zones',)), 'reseau': (ECRIRE, ('reseaux',)), 'reseau_supprimer': (ECRIRE, ('reseaux',)),
+    'blocage': (ECRIRE, ('blacklist',)), 'source': (ECRIRE, ('blacklist',)), 'sources_actualiser': (ECRIRE, ('blacklist',)),
+    'synchroniser': (ECRIRE, CONTENU), 'tester': (LIRE, ('tester',)),
+    'historique': (LIRE, ('historique',)), 'historique_diff': (LIRE, ('historique', *CONTENU)), 'historique_restaurer': (ECRIRE, ('historique', *CONTENU)),
+    'racine': (LIRE, ('serveurs',)), 'racine_agir': (ECRIRE, ('serveurs',)), 'redemarrer': (ECRIRE, ('serveurs',)),
+    'serveur': (ADMIN, ()), 'serveur_supprimer': (ADMIN, ()), 'modele': (ADMIN, ()), 'journal': (ADMIN, ()), 'dhcp_regler': (ADMIN, ()),
+    'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
+    'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
+    'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)),
+    'utilisateurs': (ADMIN, ()), 'utilisateur': (ADMIN, ()), 'utilisateur_supprimer': (ADMIN, ()),
+}
+
+
+def permis(x, niveau, pages=()):
+    if x['role'] == 'admin':
+        return True
+    return niveau != ADMIN and (niveau == LIRE or x['role'] == 'ecriture') and set(pages) <= set(x['pages'])
 
 
 def commande_mdp():
@@ -267,10 +330,11 @@ def lire_version(f):
         return None
 
 
-def historiser(action, f, resultat):
+def historiser(action, f, resultat, dehors=False):
+    par = g.moi['nom'] if has_request_context() and 'moi' in g and not dehors else ''
     d = datetime.datetime.now()
     ecrire_json(f"historique/{d:%Y%m%d-%H%M%S-%f}.json",
-                {'date': d.isoformat(timespec='seconds'), 'action': action, 'resultat': resultat, **{k: f[k] for k in SUIVIS}})
+                {'date': d.isoformat(timespec='seconds'), 'action': action, 'par': par, 'resultat': resultat, **{k: f[k] for k in SUIVIS}})
     for vieux in sorted((DATA / 'historique').glob('*.json'))[:-200]:
         vieux.unlink()
 
@@ -285,7 +349,7 @@ def pousser(tous, neuf, action, cibles=None, avant=None):
         liste = sorted((DATA / 'historique').glob('*.json'))
         dernier = lire_version(liste[-1]) if liste else None
         if not dernier or any(dernier.get(k) != avant[k] for k in SUIVIS):
-            historiser('Modifié hors de l\'interface' if dernier else 'État initial', avant, [])
+            historiser('Modifié hors de l\'interface' if dernier else 'État initial', avant, [], True)
     if not autorise(neuf) and any(x['ok'] and autorise(x['f']) for x in tous.values()):
         raise Refus('Cette version n\'autorise aucun réseau : l\'appliquer couperait le DNS à vos appareils')
     donnees, res, refus = paquet(neuf), [], False
@@ -351,9 +415,9 @@ class Redirection(urllib.request.HTTPRedirectHandler):
 def ouvreur():
     """http et https seulement : ni file:, ni ftp:, ni data:, meme apres une redirection."""
     o = urllib.request.OpenerDirector()
-    for g in (urllib.request.ProxyHandler, urllib.request.HTTPHandler, urllib.request.HTTPSHandler, Redirection,
-              urllib.request.HTTPDefaultErrorHandler, urllib.request.HTTPErrorProcessor, urllib.request.UnknownHandler):
-        o.add_handler(g())
+    for gestion in (urllib.request.ProxyHandler, urllib.request.HTTPHandler, urllib.request.HTTPSHandler, Redirection,
+                    urllib.request.HTTPDefaultErrorHandler, urllib.request.HTTPErrorProcessor, urllib.request.UnknownHandler):
+        o.add_handler(gestion())
     return o
 
 
@@ -480,11 +544,15 @@ def fermees():
 
 
 def session_ouverte():
-    return bool(session.get('ok') and session.get('jeton') and hmac.compare_digest(str(session.get('marque')), marque_mdp())
-                and time.time() - session.get('debut', 0) < SESSION_MAX and hashlib.sha256(session['jeton'].encode()).hexdigest() not in fermees())
+    """-> le compte connecte, ou None"""
+    x = compte(session.get('nom', PRINCIPAL)) if session.get('ok') and session.get('jeton') else None
+    if (x and hmac.compare_digest(str(session.get('marque')), marque(x)) and time.time() - session.get('debut', 0) < SESSION_MAX
+            and hashlib.sha256(session['jeton'].encode()).hexdigest() not in fermees()):
+        return x
+    return None
 
 
-def essai_mdp(mdp):
+def essai_mdp(nom, mdp):
     """-> None si le mot de passe est bon, sinon la reponse a renvoyer. Un essai a la fois : sans
     ce verrou, des essais simultanes passeraient tous avant d'etre comptes."""
     with VERROU_MDP:
@@ -492,21 +560,25 @@ def essai_mdp(mdp):
         ECHECS[:] = [x for x in ECHECS if t - x[0] < 300]
         if len(ECHECS) >= 40 or sum(x[1] == qui for x in ECHECS) >= 8:
             return jsonify(erreur='Trop d\'essais, réessayez dans 5 minutes'), 429
-        if bon_mdp(mdp):
+        x = compte(nom)
+        if bon_mdp(mdp, x['mdp'] if x else LEURRE) and x:
             return None
         ECHECS.append((t, qui))
-        return jsonify(erreur='Mot de passe incorrect'), 403
+        return jsonify(erreur='Nom ou mot de passe incorrect'), 403
 
 
 @app.before_request
 def controle():
     if not request.path.startswith('/api/') or request.path == '/api/connexion':
         return
-    if not session_ouverte():
+    g.moi = session_ouverte()
+    if not g.moi:
         session.clear()                   # sinon la reponse prolongerait le cookie refuse
         return jsonify(erreur='Connexion nécessaire'), 401
     if request.method != 'GET' and not hmac.compare_digest(request.headers.get('X-Jeton', '').encode(), session['jeton'].encode()):
         return jsonify(erreur='Session expirée, rechargez la page'), 403
+    if request.url_rule and not (request.endpoint in ACCES and permis(g.moi, *ACCES[request.endpoint])):
+        return jsonify(erreur='Votre compte n\'a pas ce droit'), 403
 
 
 @app.after_request
@@ -555,22 +627,85 @@ def corps():
 def connexion():
     if not empreinte_mdp():
         return jsonify(erreur='Aucun mot de passe défini. Sur le serveur Docker : docker compose exec unbound-gui python app.py motdepasse'), 403
-    if non := essai_mdp(str(corps().get('mot_de_passe', ''))):
+    c = corps()
+    nom = str(c.get('nom') or PRINCIPAL).strip().lower()[:64]
+    if non := essai_mdp(nom, str(c.get('mot_de_passe', ''))):
         return non
     session.clear()
     session.permanent = True
     session['debut'] = int(time.time())
-    session['ok'], session['jeton'], session['marque'] = True, secrets.token_hex(16), marque_mdp()
+    session['ok'], session['nom'], session['jeton'], session['marque'] = True, nom, secrets.token_hex(16), marque(compte(nom))
     return jsonify(jeton=session['jeton'])
 
 
 @app.post('/api/motdepasse')
 def changer_mdp():
     c = corps()
-    if non := essai_mdp(str(c.get('actuel', ''))):
+    nom = g.moi['nom']
+    if non := essai_mdp(nom, str(c.get('actuel', ''))):
         return non
-    definir_mdp(str(c.get('nouveau', '')))
-    session['marque'] = marque_mdp()      # cette session reste ouverte, les autres se ferment
+    neuf = empreinte_de(str(c.get('nouveau', '')))
+    with VERROU_COMPTES:
+        if nom == PRINCIPAL:
+            ecrire('motdepasse', neuf)
+        else:
+            l = comptes()
+            if nom not in l:
+                raise Refus('Ce compte n\'existe plus')
+            l[nom]['mdp'] = neuf
+            ecrire_json('utilisateurs.json', l)
+    session['marque'] = marque({'mdp': neuf})     # cette session reste ouverte, les autres se ferment
+    return jsonify(ok=True)
+
+
+@app.get('/api/utilisateurs')
+def utilisateurs():
+    l = [compte(PRINCIPAL), *(compte(n) for n in sorted(comptes()))]
+    return jsonify([{'nom': x['nom'], 'role': x['role'], 'pages': x['pages'], 'principal': x['nom'] == PRINCIPAL} for x in l if x])
+
+
+@app.post('/api/utilisateur')
+def utilisateur():
+    """Cree ou modifie un compte. Personne ne change ses propres droits : il reste toujours un administrateur."""
+    c = corps()
+    nom, ancien, role = nom_compte(c.get('nom')), str(c.get('ancien') or ''), c.get('role')
+    pages = c.get('pages')
+    if role not in ROLES or not isinstance(pages, list):
+        raise Refus('Choisissez les droits de cet utilisateur')
+    pages = [p for p in PAGES if p in pages]
+    if role != 'admin' and not pages:
+        raise Refus('Choisissez au moins une page')
+    mdp = empreinte_de(str(c['mot_de_passe'])) if c.get('mot_de_passe') else ''
+    with VERROU_COMPTES:
+        l = comptes()
+        if ancien and (ancien == PRINCIPAL or ancien not in l):
+            raise Refus('Ce compte n\'existe plus, ou ne se modifie pas ici')
+        if ancien and ancien == g.moi['nom']:
+            raise Refus('Vous ne pouvez pas changer vos propres droits')
+        if nom == PRINCIPAL or nom in l and nom != ancien:
+            raise Refus(f'Le nom {nom} est déjà pris')
+        if not ancien and len(l) >= 100:
+            raise Refus('100 utilisateurs au plus')
+        mdp = mdp or (l[ancien]['mdp'] if ancien else '')
+        if not mdp:
+            raise Refus('Indiquez un mot de passe')
+        if ancien:
+            del l[ancien]
+        l[nom] = {'mdp': mdp, 'role': role, 'pages': list(PAGES) if role == 'admin' else pages}
+        ecrire_json('utilisateurs.json', l)
+    return jsonify(ok=True)
+
+
+@app.post('/api/utilisateur/supprimer')
+def utilisateur_supprimer():
+    nom = corps().get('nom')
+    with VERROU_COMPTES:
+        l = comptes()
+        if nom == g.moi['nom'] or nom == PRINCIPAL:
+            raise Refus('Ce compte ne peut pas être supprimé')
+        if not isinstance(nom, str) or l.pop(nom, None) is None:
+            raise Refus('Ce compte n\'existe plus')
+        ecrire_json('utilisateurs.json', l)
     return jsonify(ok=True)
 
 
@@ -582,6 +717,31 @@ def deconnexion():
     return jsonify(ok=True)
 
 
+def filtrer(r, moi):
+    """Retire de /api/tout ce que ce compte n'a pas le droit de voir."""
+    voit = set(moi['pages'])
+    if moi['role'] != 'admin':
+        r.update(commande='', mdp_env=False)
+    if 'serveurs' not in voit:
+        r['serveurs'] = [{**s, 'adresse': '', 'port': 0, 'erreur': 'injoignable' if s['erreur'] else ''} for s in r['serveurs']]
+    if 'noms' not in voit:
+        r['noms'] = []
+    if 'inverse' not in voit:
+        r['ptr'] = []
+    if not {'noms', 'inverse'} <= voit:
+        r.update(fichier='', fichier_sha='')
+    if 'blacklist' not in voit:
+        r.update(bloques=[], exceptions=[], nb_listes=0, sources=[])
+    if 'zones' not in voit:
+        r['zones'] = []
+    if 'reseaux' not in voit:
+        r.update(reseaux=[], docker='')
+    if r['ecart'] and not set(CONTENU) <= voit:
+        r['ecart'] = {'serveurs': r['ecart']['serveurs']}
+    r['moi'] = {k: moi[k] for k in ('nom', 'role', 'pages')}
+    return jsonify(r)
+
+
 @app.get('/api/tout')
 def tout():
     tous = lire_tous()
@@ -590,7 +750,7 @@ def tout():
          'serveurs': [{'nom': n, 'adresse': s['hote'], 'port': s['port'], 'ok': x['ok'], 'erreur': x.get('erreur', '')} for n, x in tous.items() if (s := SERVEURS.get(n))],
          'ecart': None, 'zones': [], 'reseaux': [], 'docker': '', 'noms': [], 'ptr': [], 'fichier': '', 'bloques': [], 'exceptions': [], 'nb_listes': 0}
     if not ok:
-        return jsonify(r)
+        return filtrer(r, g.moi)
     n0, f = next(iter(ok.items()))
     r.update(R.analyser(f['a']))
     r['fichier'] = f['a'].encode('utf-8', 'surrogateescape').decode('utf-8', 'replace')
@@ -600,18 +760,18 @@ def tout():
     r['zones'], r['reseaux'] = R.lire_zones(f['zones']), R.lire_reseaux(f['reseaux'])
     if r['reseaux'] and R.est_ip(IP_DOCKER) and not R.acces_de(r['reseaux'], IP_DOCKER).startswith('allow'):
         r['docker'] = IP_DOCKER
-    autres = [(n, g) for n, g in ok.items() if g['sha'] != f['sha']]
+    autres = [(n, v) for n, v in ok.items() if v['sha'] != f['sha']]
     if autres:
-        n1, g = autres[0]
+        n1, v = autres[0]
         lignes = []
         for k in SUIVIS:
-            lignes += list(difflib.unified_diff(f[k].splitlines(), g[k].splitlines(), f'{n0} : {FICHIERS[k]}', f'{n1} : {FICHIERS[k]}', lineterm='', n=1))
-        if f['listes'] != g['listes']:
-            lignes.append(f"Listes : {len(R.lire_blocs(f['listes'])[0])} domaines sur {n0}, {len(R.lire_blocs(g['listes'])[0])} sur {n1}")
+            lignes += list(difflib.unified_diff(f[k].splitlines(), v[k].splitlines(), f'{n0} : {FICHIERS[k]}', f'{n1} : {FICHIERS[k]}', lineterm='', n=1))
+        if f['listes'] != v['listes']:
+            lignes.append(f"Listes : {len(R.lire_blocs(f['listes'])[0])} domaines sur {n0}, {len(R.lire_blocs(v['listes'])[0])} sur {n1}")
         def resume(f):
             return [len(R.analyser(f['a'])['noms']), len(R.lire_blocs(f['manuel'])[0]), len(R.lire_zones(f['zones'])), len(R.lire_reseaux(f['reseaux']))]
-        r['ecart'] = {'contenu': [resume(f), resume(g)], 'serveurs': [n0, n1], 'diff': [l.encode('utf-8', 'replace').decode() for l in lignes[:400]]}
-    return jsonify(r)
+        r['ecart'] = {'contenu': [resume(f), resume(v)], 'serveurs': [n0, n1], 'diff': [l.encode('utf-8', 'replace').decode() for l in lignes[:400]]}
+    return filtrer(r, g.moi)
 
 
 @app.get('/api/etat')
@@ -633,7 +793,12 @@ def etat():
         return {'nom': nom, 'version': l[0].replace('Version ', '') if l else '?', 'actif': v.get('actif') == 'oui',
                 'requetes': int(q), 'cache': round(100 * h / q, 1) if q else None, 'duree': int(float(v.get('time.up', 0))),
                 'racine': dict(zip(('etat', 'date', 'empreinte'), rac)) if len(rac) == 3 else None, 'acl': sorted(acl), 'redirections': [{'nom': R.cle(m[0]), 'adresses': [a for a in m[1:] if R.ADRESSE.match(a.split('#')[0])]} for m in red if m]}
-    return jsonify(list(POOL.map(un, list(SERVEURS))))
+    voit = set(g.moi['pages'])
+    if not voit & {'serveurs', 'zones', 'reseaux'}:
+        return jsonify(erreur='Votre compte n\'a pas ce droit'), 403
+    champs = {'nom', *(('version', 'actif', 'requetes', 'cache', 'duree', 'racine', 'erreur') if 'serveurs' in voit else ()),
+              *(['acl'] if 'reseaux' in voit else ()), *(['redirections'] if 'zones' in voit else ())}
+    return jsonify([{k: v for k, v in x.items() if k in champs} for x in POOL.map(un, list(SERVEURS))])
 
 
 def modifier(action, fonction):
@@ -888,7 +1053,7 @@ def historique():
     for f in sorted((DATA / 'historique').glob('*.json'), reverse=True)[:100]:
         x = lire_version(f)
         if x:
-            r.append({'id': f.stem, 'date': x['date'], 'action': x['action'], 'resultat': x['resultat']})
+            r.append({'id': f.stem, 'date': x['date'], 'action': x['action'], 'par': x.get('par', ''), 'resultat': x['resultat']})
     return jsonify(r)
 
 
@@ -1497,7 +1662,7 @@ def adresses_dns():
 def dhcp():
     """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
     s = lire_json('dhcp.json', None)
-    r = {'serveur': s, 'commande': commande('setup-dhcp.sh'), 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}}
+    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}}
     if not s:
         return jsonify(r)
     try:
@@ -1505,6 +1670,8 @@ def dhcp():
         if texte.startswith('{'):
             r['type'] = 'kea'
             c, baux, r['notes'], r['droits'] = H.lire_kea(json.loads(texte))
+            if g.moi['role'] == 'lecture':
+                r['droits'] = {}
         else:
             r['type'] = 'dhcpd'
             x = re.split(r'^#=(\w+)=#$', texte, flags=re.M)
@@ -1516,7 +1683,7 @@ def dhcp():
             baux = H.lire_baux(x['baux4']) + H.lire_baux6(x['baux6'])
         r['appareils'] = H.appareils(c, baux)
         ok = [x['f'] for x in lire_tous().values() if x['ok']]
-        noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok else {}
+        noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok and 'noms' in g.moi['pages'] else {}
         r['alertes'] = H.alertes(c, noms, adresses_dns(), baux, r['type'] == 'kea')
     except (Injoignable, Rejet) as e:
         r['erreur'] = str(e)

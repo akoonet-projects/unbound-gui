@@ -17,7 +17,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - [Requested sites and privacy](#requested-sites-and-privacy)
 - [Root servers](#root-servers)
 - [Prometheus, Grafana and Zabbix](#prometheus-grafana-and-zabbix)
-- [Password](#password)
+- [Users and passwords](#users-and-passwords)
 - [Screenshots](#screenshots)
 - [What is installed on the Unbound servers](#what-is-installed-on-the-unbound-servers)
 - [Security](#security)
@@ -37,7 +37,8 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Test a name**: see what each server answers and which rule blocks a name.
 - **Synchronisation**: if the servers differ, the interface shows the difference and asks which version to keep.
 - **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked.
-- **History**: compare and restore an earlier version.
+- **History**: see who changed what, compare and restore an earlier version.
+- **Users**: several accounts, read-only or read and write, with a choice of pages for each.
 
 Every change goes through `unbound-checkconf`. If Unbound rejects it or fails to reload, the previous version is put back.
 
@@ -55,7 +56,7 @@ cd unbound-gui
 ./install.sh
 ```
 
-The script asks for the addresses of your Unbound servers and a password, starts the interface, then prints the command for step 2.
+The script asks for the addresses of your Unbound servers and a password for the `admin` account, starts the interface, then prints the command for step 2.
 
 **2. On each Unbound server, as root**
 
@@ -219,15 +220,31 @@ scrape_configs:
 
 In Zabbix, use an HTTP agent item on `/metrics` with the header `Authorization: Bearer YOUR_TOKEN`. Values change every `MESURE_MINUTES`.
 
-## Password
+## Users and passwords
 
-Change it in the Serveurs tab. If you forget it, on the Docker server:
+The password chosen at installation belongs to the main account, `admin`. It is always an administrator and cannot be deleted. The Utilisateurs (users) tab, visible to administrators, creates other accounts:
+
+| Rights | What the account can do |
+|---|---|
+| Read only (« Lecture seule ») | view the chosen pages |
+| Read and write (« Lecture et écriture ») | view and edit the chosen pages |
+| Administrator (« Administrateur ») | everything, including users, the list of servers, the DHCP connection and the recording of requested sites |
+
+![A user's rights](docs/screenshots/utilisateur.png)
+
+- Rights are checked by the server on every request: a page that is not allowed is neither displayed nor sent to the browser. A change applies at once, without waiting for a new login.
+- **Requested sites** (« Sites demandés ») is separate from **Statistics**, because it shows what people browse. It is not ticked by default.
+- **History** (« Historique ») lists the changes made on every page. Comparing two versions also requires access to local names, reverse lookups, blacklist, forwarding and allowed networks; restoring requires being able to edit them.
+- Editing a local name also updates its reverse lookup, even without access to the reverse lookups page.
+- The history shows who made each change.
+
+Everyone changes their own password by clicking their name at the top of the page. An administrator can give another user a new one. For the `admin` account, if the password is forgotten, on the Docker server:
 
 ```bash
 docker compose exec unbound-gui python app.py motdepasse
 ```
 
-Only a hash (scrypt) is kept, in the `donnees` volume: the password is neither in `.env` nor in the container's environment. Changing it closes all other sessions.
+Only hashes (scrypt) are kept, in the `donnees` volume: no password is in `.env` or in the container's environment. Changing a password closes that account's other sessions.
 
 ## Screenshots
 
@@ -238,6 +255,8 @@ Only a hash (scrypt) is kept, in the `donnees` volume: the password is neither i
 | ![Forwarding](docs/screenshots/redirections.png) | ![Allowed networks](docs/screenshots/reseaux.png) |
 | **Servers that differ** | **Connecting a server** |
 | ![Difference](docs/screenshots/ecart.png) | ![Servers](docs/screenshots/serveurs.png) |
+| **Users** | **Local names, read-only** |
+| ![Users](docs/screenshots/utilisateurs.png) | ![Read-only](docs/screenshots/lecture-seule.png) |
 
 ## What is installed on the Unbound servers
 

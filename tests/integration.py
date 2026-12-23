@@ -317,6 +317,26 @@ if Path('/usr/local/sbin/unbound-gui-dhcp-agent').exists():
     assert c.get('/api/dhcp').json['serveur'] is None
     print('DHCP : OK')
 
+# Utilisateurs : en lecture, rien ne change sur le serveur ; en ecriture, seulement les pages permises
+def compte(nom, role, pages):
+    post('utilisateur', nom=nom, mot_de_passe='mot-de-passe-de-' + nom, role=role, pages=pages)
+    u = A.app.test_client()
+    return u, {'X-Jeton': u.post('/api/connexion', json={'nom': nom, 'mot_de_passe': 'mot-de-passe-de-' + nom}).json['jeton']}
+
+
+avant = A.lire('dns1')['sha']
+lea, tl = compte('lea', 'lecture', ['noms', 'tester'])
+hugo, th = compte('hugo', 'ecriture', ['noms'])
+nouveau = {'nom': 'hugo.exemple.fr', 'a': ['192.168.1.89'], 'aaaa': [], 'sous_domaines': False, 'inverse': False}
+assert lea.post('/api/nom', json=nouveau, headers=tl).status_code == 403
+assert hugo.post('/api/blocage', json={'liste': 'bloques', 'ajouter': ['interdit.example']}, headers=th).status_code == 403
+assert A.lire('dns1')['sha'] == avant
+assert hugo.post('/api/nom', json=nouveau, headers=th).status_code == 200 and reponse('hugo.exemple.fr')[1] == ['192.168.1.89']
+assert any(n['nom'] == 'hugo.exemple.fr' for n in lea.get('/api/tout').json['noms']) and lea.get('/api/tout').json['zones'] == []
+assert lea.get('/api/tester?nom=hugo.exemple.fr').status_code == 200 and hugo.get('/api/tester?nom=x.fr').status_code == 403
+assert c.get('/api/historique').json[0]['par'] == 'hugo'
+print('Utilisateurs : OK')
+
 # Redemarrage : nouveau processus ; refuse sans rien arreter si la configuration est invalide
 pid = lambda: subprocess.run(['pidof', 'unbound'], capture_output=True, text=True).stdout.split()  # noqa: E731
 avant = pid()
