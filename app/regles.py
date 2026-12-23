@@ -86,10 +86,10 @@ def ligne(texte):
         mots = (m[1] if m[1] is not None else m[2]).split()
         if len(mots) < 3:
             return None
-        nom, reste = mots[0].rstrip('.'), mots[1:]
-        while len(reste) > 2 and (reste[0].isdigit() or reste[0].upper() == 'IN'):
-            reste = reste[1:]
-        return ('donnee', nom, reste[0].upper(), ' '.join(reste[1:]))
+        i = 1                             # apres le nom : duree et classe, facultatives
+        while len(mots) - i > 2 and (mots[i].isdigit() or mots[i].upper() == 'IN'):
+            i += 1
+        return ('donnee', mots[0].rstrip('.'), mots[i].upper(), ' '.join(mots[i + 1:]))
     if m := PTR.match(texte):
         mots = (m[1] if m[1] is not None else m[2]).split()
         if len(mots) >= 2:

@@ -122,6 +122,11 @@ def faux_serveurs():
     return {f'dns{n}': {'ok': True, 'f': f(n), 'erreur': ''} for n in (1, 2)}
 
 
+def faux_serveurs_egaux():
+    x = faux_serveurs()
+    return {**x, 'dns2': x['dns1']}
+
+
 MARQUES = {'noms': 'secretnom', 'inverse': 'secretptr', 'blacklist': 'secretbloque', 'zones': 'secretzone', 'reseaux': 'secretreseau', 'serveurs': '192.0.2.1'}
 
 

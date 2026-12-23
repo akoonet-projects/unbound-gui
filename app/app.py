@@ -1,4 +1,5 @@
 """unbound-gui : gestion de plusieurs serveurs Unbound depuis une seule page."""
+import collections
 import contextlib
 import datetime
 import difflib
@@ -6,7 +7,9 @@ import functools
 import getpass
 import hashlib
 import hmac
+import http.client
 import io
+import ipaddress
 import json
 import math
 import os
@@ -30,6 +33,7 @@ import dns.message
 import dns.query
 import dns.rcode
 import dns.reversename
+import itsdangerous
 from flask import Flask, Response, g, has_request_context, jsonify, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
 
@@ -39,7 +43,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.10'
+VERSION = '2026.12.11'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -55,9 +59,11 @@ MESURE = min(int(MESURE), 60) if MESURE.isdigit() else 5
 JETON_METRIQUES = os.environ.get('JETON_METRIQUES', '').strip()
 CLE = DATA / 'ssh' / 'id_ed25519'
 VERROU = threading.RLock()
-POOL = ThreadPoolExecutor(16)
+POOL = ThreadPoolExecutor(32)
 POOL_LENT = ThreadPoolExecutor(8)         # telechargements et pays : ne doivent jamais retarder le reste
 TAILLE_MAX = 200_000_000                  # d'un fichier recu d'un serveur, une fois decompresse
+RECU_MAX = 100_000_000                    # d'une reponse SSH : un serveur pirate ne doit pas remplir la memoire
+SITES_MAX = 1_000_000                     # lignes gardees dans « Sites demandes », environ 100 Mo
 
 
 def serveur_valide(nom, hote, port=''):
@@ -252,26 +258,60 @@ def ssh(nom, commande, entree=b''):
     return ssh_vers(s, 'unboundgui', commande, entree)
 
 
+def executer(args, entree, delai=120):
+    """Comme subprocess.run, avec une limite a ce qui est recu. -> (code, sortie, erreurs)"""
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        def envoyer():
+            with contextlib.suppress(OSError), p.stdin:
+                p.stdin.write(entree)
+        erreurs, trop_long = bytearray(), threading.Event()
+
+        def ecouter():
+            while x := p.stderr.read1(4096):
+                erreurs.extend(x[:max(0, 20_000 - len(erreurs))])
+
+        def arreter():
+            trop_long.set()
+            p.kill()
+        fils = [threading.Thread(target=f, daemon=True) for f in (envoyer, ecouter)]
+        minuteur = threading.Timer(delai, arreter)
+        try:
+            for f in (*fils, minuteur):
+                f.start()
+            sortie = p.stdout.read(RECU_MAX + 1)
+            if len(sortie) > RECU_MAX:
+                raise Injoignable('Réponse anormale de ce serveur : trop longue')
+            for f in fils:
+                f.join()
+            code = p.wait()
+        finally:
+            p.kill()
+            minuteur.cancel()
+    if trop_long.is_set():
+        raise subprocess.TimeoutExpired(args, delai)
+    return code, sortie, bytes(erreurs)
+
+
 def ssh_vers(s, compte, commande, entree=b''):
     try:
-        p = subprocess.run(
+        code, sortie, err = executer(
             ['ssh', '-F', 'none', '-T', '-o', 'ClearAllForwardings=yes', '-i', str(CLE), '-p', str(s['port']), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
              '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3',
              '-o', 'StrictHostKeyChecking=accept-new', '-o', f'UserKnownHostsFile={DATA}/ssh/known_hosts',
-             '-o', 'LogLevel=ERROR', f"{compte}@{s['hote']}", commande],
-            input=entree, capture_output=True, timeout=120)
+             '-o', 'LogLevel=ERROR', f"{compte}@{s['hote']}", commande], entree)
     except subprocess.TimeoutExpired:
         raise Injoignable('Pas de réponse en 2 minutes') from None
-    err = p.stderr.decode(errors='replace').strip()
-    if p.returncode == 255:
+    # L'adresse du serveur ne regarde que ceux qui voient la page Serveurs
+    err = re.sub(r'^ssh: (connect to host \S+ port \d+|Could not resolve hostname \S+): ', 'Connexion SSH impossible : ', err.decode(errors='replace').strip(), flags=re.M)
+    if code == 255:
         if 'Permission denied' in err:
             err = 'Clé SSH refusée : lancez sur ce serveur la commande de l\'onglet ' + ('Serveurs' if compte == 'unboundgui' else 'DHCP')
         elif 'HOST KEY' in err or 'Host key verification' in err:
             err = 'La clé SSH du serveur a changé. Si c\'est normal (réinstallation), retirez ce serveur puis ajoutez-le à nouveau'
         raise Injoignable(err.splitlines()[-1] if err else 'Connexion SSH impossible')
-    if p.returncode:
-        raise Rejet(err or 'Erreur inconnue', p.returncode)
-    return p.stdout
+    if code:
+        raise Rejet(err or 'Erreur inconnue', code)
+    return sortie
 
 
 def lire(nom):
@@ -412,19 +452,71 @@ class Redirection(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def ouvreur():
-    """http et https seulement : ni file:, ni ftp:, ni data:, meme apres une redirection."""
+NAT64 = ipaddress.ip_network('64:ff9b::/96')
+
+
+def est_publique(ip):
+    """Adresse d'Internet, y compris quand une adresse IPv4 est cachee dans une adresse IPv6."""
+    x = ipaddress.ip_address(ip)
+    if x.version == 6:
+        cachee = x.ipv4_mapped or x.sixtofour or (ipaddress.IPv4Address(int(x) & 0xffffffff) if x in NAT64 else None)
+        if cachee or x.teredo:
+            return bool(cachee) and est_publique(str(cachee))
+    return x.is_global and not x.is_multicast
+
+
+def connecter_public(adresse, delai=30, source=None):
+    """Verifie l'adresse puis s'y connecte, sans nouvelle question au DNS entre les deux."""
+    if adresse[1] not in (80, 443):
+        raise Refus('Seuls les ports 80 et 443 sont acceptés. Un administrateur peut ajouter cette liste')
+    trouvees = [x[4] for x in socket.getaddrinfo(adresse[0], adresse[1], type=socket.SOCK_STREAM)]
+    if not all(est_publique(x[0]) for x in trouvees):
+        raise Refus('Cette adresse est dans votre réseau. Un administrateur peut ajouter cette liste')
+    for i, x in enumerate(trouvees):
+        try:
+            return socket.create_connection(x[:2], delai, source)
+        except OSError:
+            if i == len(trouvees) - 1:
+                raise
+    raise OSError('adresse introuvable')
+
+
+class HTTPPublic(http.client.HTTPConnection):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._create_connection = connecter_public
+
+
+class HTTPSPublic(http.client.HTTPSConnection):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._create_connection = connecter_public
+
+
+class GestionHTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(HTTPPublic, req)
+
+
+class GestionHTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(HTTPSPublic, req)
+
+
+def ouvreur(public=False):
+    """http et https seulement : ni file:, ni ftp:, ni data:, meme apres une redirection.
+    public : refuse aussi les adresses du reseau local, pour une liste ajoutee par un compte non administrateur."""
     o = urllib.request.OpenerDirector()
-    for gestion in (urllib.request.ProxyHandler, urllib.request.HTTPHandler, urllib.request.HTTPSHandler, Redirection,
+    for gestion in (urllib.request.ProxyHandler, GestionHTTP if public else urllib.request.HTTPHandler, GestionHTTPS if public else urllib.request.HTTPSHandler, Redirection,
                     urllib.request.HTTPDefaultErrorHandler, urllib.request.HTTPErrorProcessor, urllib.request.UnknownHandler):
         o.add_handler(gestion())
     return o
 
 
-def recuperer(url):
+def recuperer(url, public=False):
     req = urllib.request.Request(url, headers={'User-Agent': 'unbound-gui'})
     brut, limite = bytearray(), time.monotonic() + 120
-    with ouvreur().open(req, timeout=30) as r:
+    with ouvreur(public).open(req, timeout=30) as r:
         while morceau := r.read(1 << 20):
             brut += morceau
             if len(brut) > 50_000_000:
@@ -435,7 +527,7 @@ def recuperer(url):
 
 
 def telecharger(s):
-    d = R.extraire(recuperer(s['url']).decode('utf-8', 'replace'))
+    d = R.extraire(recuperer(s['url'], bool(s.get('public'))).decode('utf-8', 'replace'))
     avant = len(cache(s))
     if not d:
         raise Refus('Aucun domaine trouvé dans ce fichier')
@@ -532,8 +624,12 @@ app = Flask(__name__, static_folder=None)
 app.config.update(MAX_CONTENT_LENGTH=2_000_000, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
                   SESSION_COOKIE_NAME='unbound_gui', SESSION_COOKIE_SECURE=os.environ.get('HTTPS', '').lower() == 'oui',
                   PERMANENT_SESSION_LIFETIME=datetime.timedelta(hours=12))
-ECHECS = []                               # (heure, adresse) des mots de passe refuses
+ECHECS = []                               # (heure, origine) des mots de passe refuses
+EN_COURS = collections.Counter()          # demandes en cours de traitement, par compte
+PARALLELE = 6                             # au plus, par compte : un navigateur n'en envoie pas davantage
 VERROU_MDP = threading.Lock()
+VERROU_COURS = threading.Lock()
+CONNU_MAX = 180 * 86400                   # un navigateur deja connecte garde ses propres essais
 SESSION_MAX = 7 * 86400                   # au-dela, il faut se reconnecter, meme sans interruption
 
 
@@ -552,18 +648,40 @@ def session_ouverte():
     return None
 
 
+def noter(texte):
+    """Journal du conteneur : qui se connecte, et ce que l'historique ne garde pas. Une ligne par evenement, meme si
+    le texte vient d'un inconnu."""
+    print('[securite]', json.dumps(texte, ensure_ascii=False)[1:-1].replace('\x7f', ''), flush=True)
+
+
+def signataire():
+    return itsdangerous.URLSafeTimedSerializer(app.secret_key, salt='navigateur-connu')
+
+
+def navigateur_connu(nom):
+    """Identifiant du navigateur s'il a deja ouvert une session avec ce compte, sinon None."""
+    try:
+        x = signataire().loads(request.cookies.get('unbound_gui_connu', ''), max_age=CONNU_MAX)
+        return x[1] if x[0] == nom else None
+    except (itsdangerous.BadData, TypeError, IndexError, KeyError):
+        return None
+
+
 def essai_mdp(nom, mdp):
     """-> None si le mot de passe est bon, sinon la reponse a renvoyer. Un essai a la fois : sans
-    ce verrou, des essais simultanes passeraient tous avant d'etre comptes."""
+    ce verrou, des essais simultanes passeraient tous avant d'etre comptes. Un navigateur connu, ou une
+    session ouverte, a son propre compte d'essais : les erreurs des autres ne le bloquent pas."""
     with VERROU_MDP:
-        t, qui = time.time(), request.remote_addr
+        t, connu = time.time(), 'session ' + nom if 'moi' in g else navigateur_connu(nom)
+        qui = ('connu', connu) if connu else ('adresse', request.remote_addr)
         ECHECS[:] = [x for x in ECHECS if t - x[0] < 300]
-        if len(ECHECS) >= 40 or sum(x[1] == qui for x in ECHECS) >= 8:
+        if sum(x[1] == qui for x in ECHECS) >= 8 or not connu and sum(x[1][0] == 'adresse' for x in ECHECS) >= 40:
             return jsonify(erreur='Trop d\'essais, réessayez dans 5 minutes'), 429
         x = compte(nom)
         if bon_mdp(mdp, x['mdp'] if x else LEURRE) and x:
             return None
         ECHECS.append((t, qui))
+        noter(f'Mot de passe refusé pour {nom} depuis {request.remote_addr}')
         return jsonify(erreur='Nom ou mot de passe incorrect'), 403
 
 
@@ -579,6 +697,20 @@ def controle():
         return jsonify(erreur='Session expirée, rechargez la page'), 403
     if request.url_rule and not (request.endpoint in ACCES and permis(g.moi, *ACCES[request.endpoint])):
         return jsonify(erreur='Votre compte n\'a pas ce droit'), 403
+    with VERROU_COURS:
+        if EN_COURS[g.moi['nom']] >= PARALLELE:
+            return jsonify(erreur='Trop de demandes en même temps, réessayez dans un instant'), 429
+        EN_COURS[g.moi['nom']] += 1
+        g.compte_en_cours = g.moi['nom']
+
+
+@app.teardown_request
+def terminer(_):
+    if nom := g.pop('compte_en_cours', None):
+        with VERROU_COURS:
+            EN_COURS[nom] -= 1
+            if EN_COURS[nom] <= 0:
+                del EN_COURS[nom]
 
 
 @app.after_request
@@ -612,11 +744,26 @@ def statique(nom):
     return send_from_directory('static', nom)
 
 
+LISTES = {'a', 'aaaa', 'adresses', 'ajouter', 'retirer', 'pages'}      # champs qui contiennent une liste de textes
+OBJETS = {'ancien', 'neuf', 'droits'}                                  # texte, ou objet simple
+
+
+def simple(v):
+    return v is None or isinstance(v, (str, bool, int))
+
+
+def textes(v):
+    return v is None or isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
 def corps():
-    x = request.get_json()
-    if not isinstance(x, dict):
-        raise Refus('Demande invalide')
+    """Le JSON recu, dont chaque champ a la forme attendue."""
     try:
+        x = request.get_json()
+        if not isinstance(x, dict) or not all(
+                textes(v) if k in LISTES else simple(v) or k in OBJETS and isinstance(v, dict) and all(simple(y) or textes(y) for y in v.values())
+                for k, v in x.items()):
+            raise Refus('Demande invalide')
         json.dumps(x, ensure_ascii=False).encode()
     except (UnicodeError, RecursionError):
         raise Refus('Demande invalide') from None
@@ -635,7 +782,11 @@ def connexion():
     session.permanent = True
     session['debut'] = int(time.time())
     session['ok'], session['nom'], session['jeton'], session['marque'] = True, nom, secrets.token_hex(16), marque(compte(nom))
-    return jsonify(jeton=session['jeton'])
+    noter(f'{nom} connecté depuis {request.remote_addr}')
+    r = jsonify(jeton=session['jeton'])
+    r.set_cookie('unbound_gui_connu', signataire().dumps([nom, navigateur_connu(nom) or secrets.token_hex(8)]), max_age=CONNU_MAX, httponly=True,
+                 samesite='Strict', secure=app.config['SESSION_COOKIE_SECURE'], path='/api/')
+    return r
 
 
 @app.post('/api/motdepasse')
@@ -693,6 +844,7 @@ def utilisateur():
             del l[ancien]
         l[nom] = {'mdp': mdp, 'role': role, 'pages': list(PAGES) if role == 'admin' else pages}
         ecrire_json('utilisateurs.json', l)
+    noter(f"{g.moi['nom']} a {'modifié' if ancien else 'créé'} l'utilisateur {nom} ({role})")
     return jsonify(ok=True)
 
 
@@ -706,6 +858,7 @@ def utilisateur_supprimer():
         if not isinstance(nom, str) or l.pop(nom, None) is None:
             raise Refus('Ce compte n\'existe plus')
         ecrire_json('utilisateurs.json', l)
+    noter(f"{g.moi['nom']} a supprimé l'utilisateur {nom}")
     return jsonify(ok=True)
 
 
@@ -849,6 +1002,8 @@ def ptr():
     a = c.get('ancien')
     if not a and not c.get('ip'):
         raise Refus('Adresse IP manquante')
+    if a and not (isinstance(a, dict) and isinstance(a.get('ip'), str) and isinstance(a.get('nom'), str)):
+        raise Refus('Demande invalide')
     action = f"Résolution inverse {c.get('ip')} → {c.get('nom')}" if c.get('ip') else f"Suppression de la résolution inverse {a['ip']}"
     return modifier(action, lambda x: {'a': R.definir_ptr(x['a'], a, c.get('ip'), c.get('nom'))})
 
@@ -932,7 +1087,7 @@ def source():
         if not re.fullmatch(r'https?://[^\s"\']{3,500}', url):
             raise Refus('Adresse invalide : elle doit commencer par https://')
         neuve = {'id': secrets.token_hex(6), 'nom': str(c.get('nom') or '').strip()[:60] or url.split('/')[2], 'url': url,
-                 'active': True, 'nombre': 0, 'date': '', 'erreur': ''}
+                 'active': True, 'nombre': 0, 'date': '', 'erreur': '', 'public': g.moi['role'] != 'admin'}
         if any(s['url'] == url for s in sources()):
             raise Refus('Cette liste est déjà présente')
         try:
@@ -940,7 +1095,7 @@ def source():
         except Refus:
             raise
         except Exception as e:
-            raise Refus(f'Téléchargement impossible : {e}') from e
+            raise Refus('Téléchargement impossible' + ('' if neuve['public'] else f' : {e}')) from e
         neuve['date'] = datetime.datetime.now().isoformat(timespec='seconds')
     with VERROU:
         avant = sources()
@@ -1257,6 +1412,9 @@ def relever_sites():
                                       for x in lignes if len(x) == 6 and all(re.fullmatch(r'[0-9]{1,15}', i) for i in x[:4])])
                 b.execute('INSERT OR REPLACE INTO curseurs VALUES (?, ?)', (nom, v['curseur']))
             b.execute('DELETE FROM sites WHERE heure < ?', (heure - r['jours'] * 86400,))
+            # Un appareil peut demander sans fin des noms au hasard : les moins demandes partent en premier
+            if (trop := b.execute('SELECT COUNT(*) FROM sites').fetchone()[0] - SITES_MAX) > 0:
+                b.execute('DELETE FROM sites WHERE (heure, site, appareil) IN (SELECT heure, site, appareil FROM sites ORDER BY n, heure LIMIT ?)', (trop,))
 
 
 BASE_PAYS = {'date': 0, 'base': None}
@@ -1787,6 +1945,20 @@ def preparer():
         print('Aucun mot de passe défini : docker compose exec unbound-gui python app.py motdepasse', flush=True)
 
 
+def limiter(serveur, maximum=100):
+    """Refuse plus de 100 connexions ouvertes a la fois depuis une meme adresse, pour qu'une machine ne bloque pas l'interface."""
+    accepter = serveur.accept
+
+    def accept():
+        r = accepter()
+        if r and sum(c.addr[0] == r[1][0] for c in list(serveur.active_channels.values()) if c.addr) >= maximum:
+            r[0].close()
+            return None
+        return r
+    serveur.accept = accept
+    return serveur
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     if sys.argv[1:] == ['motdepasse']:
@@ -1797,11 +1969,12 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['commande']:
         print(commande())
         sys.exit()
-    from waitress import serve
+    from waitress import create_server
     preparer()
     threading.Thread(target=planificateur, daemon=True).start()
     if MESURE:
         threading.Thread(target=releveur, daemon=True).start()
     print('À lancer en root sur chaque serveur Unbound :\n' + commande(), flush=True)
-    serve(app, host='0.0.0.0', port=int(os.environ.get('PORT', 8080)), threads=8, ident=None,
-          max_request_body_size=2_000_000)   # sans cela, waitress garde jusqu'a 1 Go par demande, meme sans connexion
+    # Sans max_request_body_size, waitress garde jusqu'a 1 Go par demande, meme sans connexion
+    limiter(create_server(app, host='0.0.0.0', port=int(os.environ.get('PORT', 8080)), threads=16, ident=None, max_request_body_size=2_000_000,
+                          connection_limit=800, channel_timeout=30, cleanup_interval=10, asyncore_use_poll=True)).run()

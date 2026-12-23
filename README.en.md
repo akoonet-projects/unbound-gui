@@ -162,6 +162,7 @@ In `.env`, then `docker compose up -d` to apply them:
 | `HEURE_LISTES` | hour at which lists are updated, 0 to 23 |
 | `MESURE_MINUTES` | minutes between two statistics readings, 5 by default, 0 to turn them off |
 | `JETON_METRIQUES` | token that enables and protects `/metrics`; empty by default |
+| `MEMOIRE` | memory limit of the container, `2g` by default; 1.5 million blocked domains need about 1 GB |
 | `HTTPS` | `oui` if access is only over HTTPS, behind a proxy |
 
 ## Requested sites and privacy
@@ -278,8 +279,10 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 - **Do not expose the interface to the Internet**: whoever gets in controls your DNS. Without HTTPS, the password travels in clear text on your network: put the interface behind an HTTPS proxy, then set `HTTPS=oui`.
 - The SSH key only allows reading Unbound's configuration (without keys), status, statistics and log, updating `root.hints`, restarting Unbound, and applying a checked change. The agent repeats the check itself: it only accepts the expected directives.
 - On the DHCP server, the same key only allows reading the configuration without its passwords, the leases and, with Kea, editing reservations.
-- After 8 rejected passwords from one address, you have to wait 5 minutes. A session lasts 7 days at most, and 12 hours without activity; « Se déconnecter » (log out) really closes it, even if its cookie was copied.
+- After 8 rejected passwords from one address, you have to wait 5 minutes. A browser that has already logged in to that account keeps its own attempts, so nobody can lock you out by failing on purpose. A session lasts 7 days at most, and 12 hours without activity; « Se déconnecter » (log out) really closes it, even if its cookie was copied.
 - Python packages are pinned with their hashes (`requirements.txt`), and each version is checked against known vulnerabilities. `./install.sh` also pulls the latest Python image: run it again from time to time, even without a new version.
+- A non-administrator account can only subscribe to a list published on the Internet. A list hosted on your network must be added by an administrator: otherwise, that account could use the interface to reach your other machines.
+- Logins, rejected passwords and user changes are written to the container log, on lines starting with `[securite]`: `docker compose logs | grep securite`. A tool such as Wazuh or fail2ban can read them. Behind a proxy, the address recorded is the proxy's.
 - A server's key is remembered on first connection; if it changes later, the interface refuses to connect.
 - The `donnees` volume holds the private SSH key, and `.env` may hold `JETON_METRIQUES`: do not share them. Whoever administers Docker on that server also controls the interface.
 

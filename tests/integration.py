@@ -182,9 +182,9 @@ import hashlib  # noqa: E402
 
 vrai = A.recuperer
 base_test = ('1.0.0.0,1.0.0.255,AU\n' + ''.join(f'2.{i // 256}.{i % 256}.0,2.{i // 256}.{i % 256}.255,FR\n' for i in range(1200))).encode()
-A.recuperer = lambda u: base_test if u == A.P.URL else b'mauvaise'
+A.recuperer = lambda u, public=False: base_test if u == A.P.URL else b'mauvaise'
 post('journal', 409, mode='sites', jours=7, pays=True)
-A.recuperer = lambda u: base_test if u == A.P.URL else hashlib.sha256(base_test).hexdigest().encode()
+A.recuperer = lambda u, public=False: base_test if u == A.P.URL else hashlib.sha256(base_test).hexdigest().encode()
 post('nom', nom='loin.exemple.fr', a=['1.0.0.7'], aaaa=[], sous_domaines=False)
 post('journal', mode='sites', jours=7, pays=True)
 for _ in range(2):
@@ -202,16 +202,30 @@ assert ['loin.exemple.fr', 2, 0] in c.get('/api/sites').json['demandes'], 'quest
 avant = Path('/etc/unbound/root.hints').read_text()
 liste = avant.replace('199.9.14.201', '170.247.170.2').replace('October 01, 2020', 'December 22, 2026')
 assert c.get('/api/etat').json[0]['racine']['date'] == 'October 01, 2020'
-A.recuperer = lambda u: b'<html>erreur</html>'
+A.recuperer = lambda u, public=False: b'<html>erreur</html>'
 post('racine', 409)
 assert Path('/etc/unbound/root.hints').read_text() == avant
-A.recuperer = lambda u: liste.encode()
+A.recuperer = lambda u, public=False: liste.encode()
 assert post('racine')['resultats'][0]['message'] == 'Mis à jour' and '170.247.170.2' in Path('/etc/unbound/root.hints').read_text()
 assert post('racine')['resultats'][0]['message'] == 'Déjà à jour'
 e = c.get('/api/etat').json[0]['racine']
 assert e['date'] == 'December 22, 2026' and e['empreinte'] == c.get('/api/racine').json['empreinte'], e
 p = subprocess.run(['/usr/local/sbin/unbound-gui-agent', 'racine'], input=b'. 1 NS evil.fr.\n', capture_output=True)
 assert p.returncode and '170.247.170.2' in Path('/etc/unbound/root.hints').read_text()
+# Le compte unbound possede /var/lib/unbound : un lien pose par lui ne doit pas faire ecrire root ailleurs
+conf, chemin, vital = Path('/etc/unbound/unbound.conf').read_text(), Path('/var/lib/unbound/root.hints'), Path('/root/vital')
+assert '"/etc/unbound/root.hints"' in conf
+Path('/etc/unbound/unbound.conf').write_text(conf.replace('"/etc/unbound/root.hints"', f'"{chemin}"'))
+subprocess.run('chown unbound /var/lib/unbound; runuser -u unbound -- sh -c "cat > /var/lib/unbound/root.hints"', input=avant, text=True, shell=True, check=True)
+subprocess.run(['unbound-control', 'reload'], check=True, capture_output=True)
+assert post('racine')['resultats'][0]['message'] == 'Mis à jour' and '170.247.170.2' in chemin.read_text() and chemin.owner() == 'unbound'
+chemin.unlink()
+vital.write_text('vital')
+chemin.symlink_to(vital)
+assert post('racine')['resultats'][0]['message'] == A.MESSAGES_RACINE['ailleurs'] and vital.read_text() == 'vital'
+chemin.unlink()
+Path('/etc/unbound/unbound.conf').write_text(conf)
+subprocess.run(['unbound-control', 'reload'], check=True, capture_output=True)
 # Vrais telechargements : signales, sans faire echouer le test si le reseau manque
 A.recuperer = vrai
 for nom, f in (('root.hints', A.maj_racine), ('base des pays', A.maj_pays), ('red.flag.domains', lambda: A.telecharger({'id': 'reel', 'url': 'https://dl.red.flag.domains/pihole/red.flag.domains.txt'}))):

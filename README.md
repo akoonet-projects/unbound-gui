@@ -162,6 +162,7 @@ Dans `.env`, puis `docker compose up -d` pour les appliquer :
 | `HEURE_LISTES` | heure de mise à jour des listes, de 0 à 23 |
 | `MESURE_MINUTES` | intervalle entre deux relevés de statistiques, 5 par défaut, 0 pour les désactiver |
 | `JETON_METRIQUES` | active `/metrics` et le protège ; vide par défaut |
+| `MEMOIRE` | mémoire au plus pour le conteneur, `2g` par défaut ; 1,5 million de domaines bloqués en demandent environ 1 Go |
 | `HTTPS` | `oui` si l'accès se fait uniquement en HTTPS, derrière un proxy |
 
 ## Sites demandés et vie privée
@@ -278,8 +279,10 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 - **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Sans HTTPS, le mot de passe circule en clair sur votre réseau : placez l'interface derrière un proxy HTTPS, puis mettez `HTTPS=oui`.
 - La clé SSH ne permet que de lire la configuration d'Unbound (sans les clés), son état, ses statistiques et son journal, de mettre à jour `root.hints`, de redémarrer Unbound et d'appliquer une modification contrôlée. L'agent refait lui-même le contrôle : il n'accepte que les directives prévues.
 - Sur le serveur DHCP, la même clé ne permet que de lire la configuration sans ses mots de passe, les baux et, avec Kea, de modifier les réservations.
-- Après 8 mots de passe refusés depuis une adresse, il faut attendre 5 minutes. Une session dure 7 jours au plus, et 12 heures sans activité ; « Se déconnecter » la ferme vraiment, même si son cookie a été copié.
+- Après 8 mots de passe refusés depuis une adresse, il faut attendre 5 minutes. Un navigateur qui a déjà ouvert une session avec ce compte garde ses propres essais : personne ne peut donc vous bloquer en se trompant exprès. Une session dure 7 jours au plus, et 12 heures sans activité ; « Se déconnecter » la ferme vraiment, même si son cookie a été copié.
 - Les paquets Python sont figés avec leur empreinte (`requirements.txt`), et chaque version est comparée à la base des failles connues. `./install.sh` reprend aussi la dernière image Python : relancez-le de temps en temps, même sans nouvelle version.
+- Un compte non administrateur ne peut s'abonner qu'à une liste publiée sur Internet. Une liste hébergée dans votre réseau doit être ajoutée par un administrateur : sinon, ce compte pourrait se servir de l'interface pour joindre vos autres machines.
+- Les connexions, les mots de passe refusés et les changements d'utilisateurs sont écrits dans le journal du conteneur, sur des lignes qui commencent par `[securite]` : `docker compose logs | grep securite`. Un outil comme Wazuh ou fail2ban peut les lire. Derrière un proxy, l'adresse notée est celle du proxy.
 - La clé d'un serveur est mémorisée à la première connexion ; si elle change ensuite, l'interface refuse de s'y connecter.
 - Le volume `donnees` contient la clé SSH privée, et `.env` peut contenir `JETON_METRIQUES` : ne les partagez pas. Qui administre Docker sur ce serveur contrôle aussi l'interface.
 

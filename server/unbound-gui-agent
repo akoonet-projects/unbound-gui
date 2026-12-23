@@ -78,6 +78,8 @@ stats() {
 # Fichier root.hints utilise par Unbound, et s'il nous revient de le modifier
 chemin_racine() {
   RACINE=$(unbound-checkconf -o root-hints 2>/dev/null | tr -d '"' | head -1)
+  # Le vrai fichier : /var/lib/unbound appartient au compte unbound, qui peut y poser un lien vers n'importe quoi
+  [ -z "$RACINE" ] || RACINE=$(readlink -m "$RACINE")
   case "$RACINE" in
     "") ETAT_RACINE=integre ;;
     /usr/*) ETAT_RACINE=paquet ;;
@@ -101,8 +103,18 @@ etat_racine() {
   fi
 }
 
+# Agit avec les droits du proprietaire du dossier : dans un dossier que root ne possede pas, un lien
+# pose au dernier moment ne donne ainsi acces a rien de plus.
+comme_proprietaire() {
+  local qui
+  qui=$(stat -c %U "$(dirname "$1")") || return 1
+  if [ "$qui" = root ]; then sh -c "$2" - "$1"; else runuser -u "$qui" -- sh -c "$2" - "$1"; fi
+}
+# shellcheck disable=SC2016  # $1 est lu par le sh lance ci-dessus
+ecrire_racine() { comme_proprietaire "$1" 'umask 022; rm -f "$1.nouveau"; cat > "$1.nouveau" && mv -f "$1.nouveau" "$1"'; }
+
 racine() {
-  local utiles cible
+  local utiles
   chemin_racine
   [ "$ETAT_RACINE" = ok ] || { echo "$ETAT_RACINE"; return 0; }
   TMP=$(mktemp -d) || erreur "Dossier temporaire impossible"
@@ -116,11 +128,11 @@ racine() {
     erreur "Ce n'est pas la liste des serveurs racine"
   fi
   if [ -f "$RACINE" ] && cmp -s "$TMP/neuf" "$RACINE"; then echo inchange; return 0; fi
-  cible=$(readlink -m "$RACINE")
-  [ ! -f "$cible" ] || cp -p "$cible" "$TMP/ancien"
-  if ! install -m 644 "$TMP/neuf" "$cible.nouveau" || ! mv -f "$cible.nouveau" "$cible"; then erreur "Ecriture impossible"; fi
+  # shellcheck disable=SC2016
+  [ ! -f "$RACINE" ] || comme_proprietaire "$RACINE" 'cat "$1"' > "$TMP/ancien" || erreur "Lecture impossible"
+  ecrire_racine "$RACINE" < "$TMP/neuf" || erreur "Ecriture impossible"
   if ! unbound-checkconf >/dev/null 2>&1 || ! recharger leger || ! vivant; then
-    if [ -f "$TMP/ancien" ]; then cp -p "$TMP/ancien" "$cible"; else rm -f "$cible"; fi
+    if [ -f "$TMP/ancien" ]; then ecrire_racine "$RACINE" < "$TMP/ancien"; else rm -f "$RACINE"; fi
     recharger complet
     erreur "Liste refusee par Unbound, ancienne version remise"
   fi

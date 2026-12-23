@@ -5,7 +5,7 @@ import ipaddress
 import re
 import time
 
-JETON = re.compile(r'"((?:\\.|[^"\\])*)"|([{};])|#[^\n]*|([^\s{};"#]+)', re.S)
+JETON = re.compile(r'"((?:\\.|[^"\\])*)(?:"|\\?\Z)|([{};])|#[^\n]*|([^\s{};"#]+)', re.S)
 
 
 def blocs(texte):
