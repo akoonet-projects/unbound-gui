@@ -31,6 +31,7 @@ def pids():
 
 
 post('dhcp', adresse=HOTE)
+assert c.get('/api/agents').json['dhcp'] == 'ok'
 x, avant, stats = lire(), pids(), {v: (f.stat().st_uid, f.stat().st_gid, f.stat().st_mode) for v, f in CONF.items()}
 origine = {v: f.read_text() for v, f in CONF.items()}
 assert [(a['ip'], a['nom'], [i['ip'] for i in a['ip6']]) for a in x['appareils']] == [('192.168.1.20', 'nas', ['2001:db8:1::20', '2001:db8:1::21']), ('192.168.1.41', 'tablette', [])], x

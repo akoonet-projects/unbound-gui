@@ -310,7 +310,18 @@ function domaineCourant() {
   return ([...n].sort((a, b) => b[1] - a[1])[0] || [''])[0];
 }
 
-async function serveurChange(chemin, corps, ok) { await api(chemin, corps); await charger(); avis(ok); }
+async function serveurChange(chemin, corps, ok) { await api(chemin, corps); await charger(); verifierAgents(); avis(ok); }
+/* Bandeau pour l'administrateur : agents plus anciens que cette version. Verifie a part, pour ne pas retarder l'affichage. */
+async function verifierAgents() {
+  if (!admin()) return $('#agents').replaceChildren();
+  let x;
+  try { x = await api('agents'); } catch { return; }
+  const l = Object.keys(x.serveurs).filter(n => x.serveurs[n] === 'ancien'), liste = new Intl.ListFormat('fr').format(l);
+  const bandeau = (titre, ou, commande) => h('div', { class: 'bandeau carte' }, h('h2', {}, titre), h('p', {}, `Il peut contenir des erreurs ou des failles déjà corrigées. Lancez cette commande en root ${ou}, puis cliquez sur «\u00a0Relire les serveurs\u00a0».`),
+    h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, commande)), h('button', { onclick: copier }, 'Copier la commande'));
+  $('#agents').replaceChildren(...(l.length ? [bandeau(`L'agent de ${liste} n'est pas à jour`, l.length > 1 ? 'sur chacun de ces serveurs' : 'sur ce serveur', D.commande)] : []),
+    ...(x.dhcp === 'ancien' ? [bandeau('L\'agent du serveur DHCP n\'est pas à jour', 'sur ce serveur', x.commande_dhcp)] : []));
+}
 /* Commande a lancer sur un serveur pas encore relie, avec ou sans les reglages d'un autre */
 function relier(s) {
   const sources = D.serveurs.filter(x => x.ok && x.nom !== s.nom), d = $('#boite');
@@ -325,7 +336,7 @@ function relier(s) {
     catch (e) { if (choix.value === source) { cmd.textContent = ''; err.textContent = e.message; } }
   };
   d.replaceChildren(h('div', {}, h('h2', {}, 'Relier ' + s.nom), h('p', { class: 'aide' }, 'Unbound et SSH doivent déjà être installés sur ce serveur.'), h('label', { for: 'l-src' }, 'Réglages d\'Unbound'), choix, aide, h('p', {}, 'Lancez en root sur ce serveur :'), h('pre', { tabindex: 0 }, cmd), err,
-    h('div', { class: 'pied' }, h('button', { type: 'button', onclick: async () => { d.close(); try { await charger(); } catch (e) { avis(e.message, true); } } }, 'C\'est fait, relire les serveurs'))));
+    h('div', { class: 'pied' }, h('button', { type: 'button', onclick: async () => { d.close(); try { await charger(); verifierAgents(); } catch (e) { avis(e.message, true); } } }, 'C\'est fait, relire les serveurs'))));
   d.querySelector('pre').after(bouton);
   if (!d.open) d.showModal();
   preparer();
@@ -701,12 +712,12 @@ $('#connexion').addEventListener('submit', async e => {
     await api('connexion', { nom, mot_de_passe: $('#mdp').value }); $('#mdp').value = '';
     try { localStorage.setItem('utilisateur', nom); } catch { /* sans stockage : a retaper */ }
     if (D && D.moi.nom !== nom) return location.reload();      // rien ne doit rester de l'utilisateur precedent
-    await charger();
+    await charger(); verifierAgents();
   } catch (x) { $('#cx-erreur').textContent = x.message; }
 });
-$('#recharger').addEventListener('click', async e => { const b = e.target; b.disabled = true; try { await charger(); avis('Serveurs relus'); } catch (x) { avis(x.message, true); } b.disabled = false; });
+$('#recharger').addEventListener('click', async e => { const b = e.target; b.disabled = true; try { await charger(); verifierAgents(); avis('Serveurs relus'); } catch (x) { avis(x.message, true); } b.disabled = false; });
 $('#compte').addEventListener('click', changerMdp);
 $('#utilisateur').value = (() => { try { return localStorage.getItem('utilisateur'); } catch { return ''; } })() || 'admin';
 $('#sortir').addEventListener('click', async () => { try { await api('deconnexion', {}); } catch { } location.reload(); });
 if (VUES[location.hash.slice(1)]) onglet = location.hash.slice(1);
-charger().catch(e => { if (e.message !== 'Reconnectez-vous') { montrerConnexion(); $('#cx-erreur').textContent = e.message; } });
+charger().then(verifierAgents).catch(e => { if (e.message !== 'Reconnectez-vous') { montrerConnexion(); $('#cx-erreur').textContent = e.message; } });

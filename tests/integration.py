@@ -331,6 +331,15 @@ if Path('/usr/local/sbin/unbound-gui-dhcp-agent').exists():
     assert c.get('/api/dhcp').json['serveur'] is None
     print('DHCP : OK')
 
+# Agent a jour, ou modifie
+agent = Path('/usr/local/sbin/unbound-gui-agent')
+code = agent.read_text()
+assert c.get('/api/agents').json['serveurs'] == {'dns1': 'ok'}, c.get('/api/agents').json
+agent.write_text(code + '# ancien\n')
+assert c.get('/api/agents').json['serveurs'] == {'dns1': 'ancien'}
+agent.write_text(code)
+print('Agents : OK')
+
 # Utilisateurs : en lecture, rien ne change sur le serveur ; en ecriture, seulement les pages permises
 def compte(nom, role, pages):
     post('utilisateur', nom=nom, mot_de_passe='mot-de-passe-de-' + nom, role=role, pages=pages)

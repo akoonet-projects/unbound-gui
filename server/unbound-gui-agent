@@ -1,6 +1,6 @@
 #!/bin/bash
 # Agent installe sur chaque serveur Unbound, lance en root via sudo par la
-# cle SSH de l'interface. Il n'accepte que neuf commandes :
+# cle SSH de l'interface. Il n'accepte que dix commandes :
 #   lire                 -> tar des fichiers geres
 #   etat                 -> version, statistiques, reseaux et redirections en vigueur
 #   stats                -> statistiques seules
@@ -11,6 +11,7 @@
 #   ecoute               -> adresses d'ecoute d'Unbound
 #   racine               <- nouvelle liste des serveurs racine (root.hints)
 #   redemarrer           -> redemarre Unbound, si sa configuration est valide
+#   version              -> empreinte de ce script, pour savoir s'il est a jour
 #   appliquer <sha256>   <- tar sur l'entree standard ; <sha256> = empreinte
 #                           des fichiers lus, pour ne pas ecraser une
 #                           modification faite entre-temps a la main
@@ -289,6 +290,7 @@ case "${cmd:-}" in
   stats) stats ;;
   modele) modele ;;
   racine) racine ;;
+  version) sha256sum < "${BASH_SOURCE[0]}" | cut -d' ' -f1 ;;
   redemarrer) [ -z "${arg:-}" ] || erreur "Commande refusee"; redemarrer ;;
   ecoute) unbound-checkconf -o interface 2>/dev/null ;;
   journal) journal "${arg:-}" "${arg2:-}" ;;

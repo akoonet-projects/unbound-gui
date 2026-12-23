@@ -43,7 +43,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.12'
+VERSION = '2026.12.13'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -214,6 +214,7 @@ ACCES = {
     'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
     'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
     'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)),
+    'agents': (ADMIN, ()),
     'utilisateurs': (ADMIN, ()), 'utilisateur': (ADMIN, ()), 'utilisateur_supprimer': (ADMIN, ()),
 }
 
@@ -1317,6 +1318,50 @@ def commande(script='setup.sh'):
             f'&& tar -xf $d/l.tar -C $d && bash $d/{script} "{cle}" {IP_DOCKER}').strip()
 
 
+def etat_agents():
+    """-> {'serveurs': {nom: etat}, 'dhcp': etat ou None} ; etat : 'ok', 'ancien' ou 'injoignable'.
+    Chaque agent donne son empreinte, comparee a celle du script fourni avec cette version."""
+    def attendue(*noms):
+        return [hashlib.sha256((AGENTS / n).read_bytes()).hexdigest() for n in noms]
+
+    def un(s, compte, *possibles):
+        try:
+            return 'ok' if ssh_vers(s, compte, 'version').decode('ascii', 'replace').split() in possibles else 'ancien'
+        except Rejet as e:
+            return 'ancien' if 'Commande refusee' in str(e) else 'injoignable'
+        except Injoignable:
+            return 'injoignable'
+    srv, d = SERVEURS, lire_json('dhcp.json', None)
+    dhcp = POOL.submit(un, d, 'unboundgui-dhcp', attendue('unbound-gui-dhcp-agent'), attendue('unbound-gui-dhcp-agent', 'unbound-gui-kea')) if d else None
+    r = dict(zip(srv, POOL.map(lambda s: un(s, 'unboundgui', attendue('unbound-gui-agent')), srv.values())))
+    return {'serveurs': r, 'dhcp': dhcp.result() if dhcp else None}
+
+
+@app.get('/api/agents')
+def agents():
+    return jsonify(**etat_agents(), commande_dhcp=commande('setup-dhcp.sh'))
+
+
+def commande_agents():
+    """python app.py agents : ce qu'il reste a lancer sur les serveurs, affiche a la fin de install.sh."""
+    global SERVEURS
+    SERVEURS = lire_json('serveurs.json', None) or serveurs_env()
+    e = etat_agents()
+    anciens, absents = ([n for n, x in e['serveurs'].items() if x == quoi] for quoi in ('ancien', 'injoignable'))
+    if anciens:
+        print(f"ATTENTION : l'agent n'est pas à jour sur {', '.join(anciens)}.")
+    if absents:
+        print(f"Pas encore relié, ou injoignable : {', '.join(absents)}.")
+    if anciens or absents:
+        print(f"\nLancez cette commande en root sur {'ce serveur' if len(anciens + absents) == 1 else 'chacun de ces serveurs'} :\n\n{commande()}")
+    else:
+        print('Agents à jour : rien à faire sur vos serveurs Unbound.')
+    if e['dhcp'] == 'ancien':
+        print(f"\nATTENTION : l'agent du serveur DHCP n'est pas à jour. Lancez-y cette commande en root :\n\n{commande('setup-dhcp.sh')}")
+    elif e['dhcp']:
+        print('Serveur DHCP : ' + ('agent à jour.' if e['dhcp'] == 'ok' else 'injoignable, agent non vérifié.'))
+
+
 # ---------- statistiques ----------
 
 COMPTEURS = {'requetes': 'total.num.queries', 'cache': 'total.num.cachehits', 'expirees': 'total.num.expired', 'prechargees': 'total.num.prefetch',
@@ -1976,6 +2021,9 @@ if __name__ == '__main__':
         sys.exit()
     if sys.argv[1:] == ['motdepasse', '--present']:
         sys.exit(0 if empreinte_mdp() else 1)
+    if sys.argv[1:] == ['agents']:
+        commande_agents()
+        sys.exit()
     if sys.argv[1:] == ['commande']:
         print(commande())
         sys.exit()

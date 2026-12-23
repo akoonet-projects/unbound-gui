@@ -80,8 +80,7 @@ fi
 lire() { sed -n "s/^$1=//p" .env; }
 adresse=$(lire IP_DOCKER)
 echo
-echo "1. Lancez cette commande en root sur CHAQUE serveur Unbound :"
+# Dit quels serveurs sont a relier, ou ont un agent a mettre a jour
+outil agents </dev/null || { echo "Lancez cette commande en root sur CHAQUE serveur Unbound :"; echo; echo "$commande"; }
 echo
-echo "$commande"
-echo
-echo "2. Ouvrez http://${adresse:-IP_DE_CE_SERVEUR}:$(lire PORT_WEB)"
+echo "Ouvrez ensuite http://${adresse:-IP_DE_CE_SERVEUR}:$(lire PORT_WEB)"
