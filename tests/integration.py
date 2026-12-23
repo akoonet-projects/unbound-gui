@@ -145,6 +145,34 @@ A.relever_sites()
 A.relever_sites()                         # rien n'est compte deux fois
 x = c.get('/api/sites?appareil=' + HOTE).json
 assert x['demandes'] == [['tv.exemple.fr', 1, 0]] and [a[:2] for a in x['appareils']] == [[HOTE, 1]], x
+# DNSSEC : compteurs presents ; reponse verifiee si le reseau le permet
+s = A.ssh('dns1', 'stats').decode()
+assert 'num.answer.secure=' in s and 'num.answer.bogus=' in s, s
+for nom in ('internetsociety.org', 'dnssec-failed.org'):
+    try:
+        reponse(nom)
+    except Exception as err:
+        print('DNSSEC', nom, err)
+print('DNSSEC reel :', [x for x in A.ssh('dns1', 'stats').decode().split() if 'secure=' in x or 'bogus=' in x])
+# Echecs, domaines et efficacite des listes
+A.ecrire_json('sources.json', [{'id': 'une', 'nom': 'Une', 'url': 'http://a.fr/', 'active': True}, {'id': 'deux', 'nom': 'Deux', 'url': 'http://b.fr/', 'active': True}])
+A.ecrire('listes/une.txt', 'pub.example\nautre.example')
+A.ecrire('listes/deux.txt', 'rien.example')
+for _ in range(2):
+    reponse('absent.invalid')
+A.time.sleep(1.2)
+A.relever_sites()
+x = c.get('/api/sites?grouper=1').json
+assert ['absent.invalid', 2, 0] in x['echecs'] and not x['anciens'] and 'www.pub.example' not in str(x['echecs']), x['echecs']
+assert ['exemple.fr', 4, 0, 1] in x['demandes'], x['demandes']
+assert c.get('/api/sites/appareils?site=absent.invalid').json == [[HOTE, 2, 0, 2]]
+assert c.get('/api/sites/domaine?domaine=exemple.fr').json == {'sites': [['tv.exemple.fr', 4, 0]], 'appareils': [[HOTE, 1, 0]]}
+assert c.get('/api/sites/domaine?domaine=xemple.fr').json['sites'] == []
+x = c.get('/api/sites/listes').json
+assert x == {'total': 3, 'autres': 0, 'listes': [{'nom': 'Une', 'demandes': 3, 'sites': 1, 'seule': 0}, {'nom': 'Domaines bloqués à la main', 'demandes': 3, 'sites': 1, 'seule': 0},
+                                                 {'nom': 'Deux', 'demandes': 0, 'sites': 0, 'seule': 0}]}, x
+A.ecrire_json('sources.json', [])
+print('Echecs, domaines, listes : OK')
 post('journal', mode='sites', jours=7)
 x = c.get('/api/sites').json
 assert x['appareils'] == [] and ['tv.exemple.fr', 4, 0] in x['demandes'], x

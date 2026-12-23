@@ -135,3 +135,8 @@ def test_garde_fous_reseaux():
         with pytest.raises(R.Refus):
             f()
     assert R.lire_reseaux(R.definir_reseau(RESEAUX, None, '90.1.1.0/24', 'allow'))[0]['public']
+
+
+def test_domaine_de():
+    for nom, d in {'www.exemple.fr': 'exemple.fr', 'a.b.exemple.co.uk': 'exemple.co.uk', 'exemple.fr': 'exemple.fr', 'co.uk': 'co.uk', 'nas': 'nas', 'x.gouv.fr': 'x.gouv.fr', 'a.com.example': 'com.example'}.items():
+        assert R.domaine_de(nom) == d

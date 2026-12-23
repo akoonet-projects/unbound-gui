@@ -19,6 +19,7 @@ server:
   access-control: 192.168.77.0/24 allow
   domain-insecure: "ancienne.lan"
   log-replies: yes
+  extended-statistics: yes
   root-hints: "/etc/unbound/root.hints"
 X
 cp tests/root.hints /etc/unbound/root.hints

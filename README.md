@@ -32,7 +32,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Blacklist** : bloquer un domaine à la main, s'abonner à des listes mises à jour chaque nuit, ajouter des exceptions.
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
 - **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
-- **Statistiques** : requêtes, cache, échecs et types de demandes sur 24 heures, 7 ou 30 jours, avec un accès pour Prometheus ou Zabbix.
+- **Statistiques** : requêtes, cache, échecs, DNSSEC et types de demandes sur 24 heures, 7 ou 30 jours, activité par heure et par jour de la semaine, avec un accès pour Prometheus ou Zabbix.
 - **Sites demandés** (désactivé par défaut) : les sites les plus demandés et les plus bloqués, avec ou sans le détail par appareil, et une carte du monde des serveurs.
 - **Tester un nom** : voir ce que répond chaque serveur et quelle règle bloque un nom.
 - **Synchronisation** : si les serveurs diffèrent, l'interface montre l'écart et demande quelle version garder.
@@ -175,6 +175,12 @@ Cette fonction se règle en bas de l'onglet Statistiques :
 
 En mode « Sites et appareils », cliquez sur un site pour voir quels appareils l'ont demandé et combien de fois, ou sur un appareil pour voir ses sites.
 
+L'onglet montre aussi :
+
+- **Par domaine ou par site** : tous les sous-domaines d'un site regroupés, ou séparés.
+- **En échec** : les noms qui n'existent pas et ceux qui finissent en erreur, avec les appareils qui les demandent. Utile pour trouver un appareil mal réglé.
+- **Efficacité des listes** : ce que chaque liste a bloqué, et ce qu'elle a été seule à bloquer.
+
 Une option ajoute le **pays des serveurs** : l'interface demande à vos DNS l'adresse IPv4 de chaque site, puis cherche son pays dans une base téléchargée chaque mois ([ip-location-db](https://github.com/sapics/ip-location-db), domaine public). Aucun site n'est transmis à un service de géolocalisation. C'est le pays où l'adresse est déclarée : les grands services mondiaux y figurent souvent aux États-Unis, même s'ils répondent depuis un autre pays. Une **carte du monde** affiche la part de chaque pays, avec une vue Europe. Le fond de carte est inclus dans l'application (Natural Earth, domaine public).
 
 Les données sont comptées par heure et gardées 7 jours, réglables de 1 à 30. Rien de ce qui précède l'activation n'est lu.
@@ -190,6 +196,8 @@ Ce journal existe sur chaque serveur indépendamment de l'interface : la désact
 **Ces données montrent la navigation des utilisateurs.** Informez-les et, dans un cadre professionnel, vérifiez vos obligations (RGPD).
 
 ![Sites demandés](docs/screenshots/sites.png)
+
+![Activité par heure](docs/screenshots/activite.png)
 
 ## Serveurs racine
 

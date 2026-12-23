@@ -71,7 +71,7 @@ etat() {
 }
 
 stats() {
-  unbound-control stats_noreset 2>/dev/null | grep -E '^(total\.num\.|total\.recursion\.time\.avg|time\.up|num\.query\.type\.|num\.answer\.rcode\.)'
+  unbound-control stats_noreset 2>/dev/null | grep -E '^(total\.num\.|total\.recursion\.time\.avg|time\.up|num\.query\.type\.|num\.answer\.rcode\.|num\.answer\.(secure|bogus)=)'
   return 0
 }
 
@@ -153,7 +153,7 @@ modele() {
     tar --null --no-recursion -T - -chzf -
 }
 
-# Compte les lignes « log-replies » : nombre, bloquees, site, appareil.
+# Compte les lignes « log-replies » : nombre, bloquees, inexistantes, en erreur, site, appareil.
 compter() {
   local f listes=()
   for f in blacklist/gestion-manuel.conf blacklist/gestion-listes.conf; do [ -f "$BASE/$f" ] && listes+=("$BASE/$f"); done
@@ -182,8 +182,9 @@ compter() {
       }
       k = site "\t" (mode == "appareils" ? c[1] : "-")
       total[k]++; bloques[k] += bloque
+      if (c[5] == "NXDOMAIN" && !bloque) absents[k]++; else if (c[5] == "SERVFAIL") pannes[k]++
     }
-    END { for (k in total) print total[k] "\t" bloques[k] "\t" k }
+    END { for (k in total) print total[k] "\t" bloques[k] "\t" absents[k] + 0 "\t" pannes[k] + 0 "\t" k }
   ' "${listes[@]}" "$2" | sort -rn | head -50000
 }
 

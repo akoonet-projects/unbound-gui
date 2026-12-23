@@ -39,7 +39,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.8'
+VERSION = '2026.12.9'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -994,11 +994,18 @@ COMPTEURS = {'requetes': 'total.num.queries', 'cache': 'total.num.cachehits', 'e
 DERNIERES = {}                            # derniere lecture de chaque serveur : (heure, valeurs)
 
 
+VERROU_BASE = threading.Lock()
+
+
 def base():
     b = sqlite3.connect(DATA / 'stats.db', timeout=10)
     b.execute('CREATE TABLE IF NOT EXISTS mesures (serveur TEXT, ts INTEGER, valeurs TEXT, PRIMARY KEY (serveur, ts)) WITHOUT ROWID')
     b.execute('PRAGMA secure_delete = ON')
     b.execute('CREATE TABLE IF NOT EXISTS sites (heure INTEGER, site TEXT, appareil TEXT, n INTEGER, bloques INTEGER, PRIMARY KEY (heure, site, appareil)) WITHOUT ROWID')
+    if len(b.execute('PRAGMA table_info(sites)').fetchall()) == 5:      # avant 2026.12.9
+        with VERROU_BASE:
+            for c in {'inexistants', 'pannes'} - {x[1] for x in b.execute('PRAGMA table_info(sites)')}:
+                b.execute(f'ALTER TABLE sites ADD COLUMN {c} INTEGER NOT NULL DEFAULT 0')
     b.execute('CREATE TABLE IF NOT EXISTS curseurs (serveur TEXT PRIMARY KEY, curseur TEXT)')
     b.execute('CREATE TABLE IF NOT EXISTS pays (site TEXT PRIMARY KEY, pays TEXT, ts INTEGER) WITHOUT ROWID')
     return b
@@ -1011,6 +1018,8 @@ def difference(avant, v):
     d = {k: max(0, v.get(c, 0) - avant.get(c, 0)) for k, c in COMPTEURS.items()}
     d['manquees'] = max(0, v.get('total.num.cachemiss', 0) - avant.get('total.num.cachemiss', 0))
     d['duree'] = v.get('total.recursion.time.avg', 0)
+    if 'num.answer.secure' in v:          # absent sans extended-statistics, ou avec un ancien agent
+        d['dnssec'] = [max(0, v.get(c, 0) - avant.get(c, 0)) for c in ('num.answer.secure', 'num.answer.bogus')]
     d['types'] = {c[15:]: n - avant.get(c, 0) for c, n in v.items() if c.startswith('num.query.type.') and n > avant.get(c, 0)}
     return d
 
@@ -1039,12 +1048,17 @@ def mesurer():
 # ---------- sites demandes (journal d'Unbound) ----------
 
 MODES = ('non', 'sites', 'appareils')
+ANCIENS = set()                           # serveurs dont l'agent ne releve pas encore les echecs
 ETATS = {}                                # serveur -> 'ok' ou la raison de l'absence
 VERROU_SITES = threading.Lock()
 
 
 def reglages():
     return {'mode': 'non', 'jours': 7, 'pays': False, **lire_json('journal.json', {})}
+
+
+AJOUT = '''INSERT INTO sites (heure, site, appareil, n, bloques, inexistants, pannes) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET
+    n = n + excluded.n, bloques = bloques + excluded.bloques, inexistants = inexistants + excluded.inexistants, pannes = pannes + excluded.pannes'''
 
 
 def relever_sites():
@@ -1069,9 +1083,13 @@ def relever_sites():
                 if ETATS[nom] != 'ok' or not v.get('curseur'):
                     continue
                 lignes = [x.split('\t') for x in l[2:]]
-                b.executemany('INSERT INTO sites VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET n = n + excluded.n, bloques = bloques + excluded.bloques',
-                              [(heure, s[:253], a if r['mode'] == 'appareils' and R.est_ip(a) else '', int(n), int(q))
-                               for n, q, s, a in (x for x in lignes if len(x) == 4 and re.fullmatch(r'\d{1,15}\t\d{1,15}', f'{x[0]}\t{x[1]}'))])
+                if any(len(x) == 4 for x in lignes):       # agent d'avant 2026.12.9
+                    ANCIENS.add(nom)
+                    lignes = [[*x[:2], '0', '0', *x[2:]] for x in lignes if len(x) == 4]
+                elif lignes:
+                    ANCIENS.discard(nom)
+                b.executemany(AJOUT, [(heure, x[4][:253], x[5] if r['mode'] == 'appareils' and R.est_ip(x[5]) else '', *map(int, x[:4]))
+                                      for x in lignes if len(x) == 6 and all(re.fullmatch(r'[0-9]{1,15}', i) for i in x[:4])])
                 b.execute('INSERT OR REPLACE INTO curseurs VALUES (?, ?)', (nom, v['curseur']))
             b.execute('DELETE FROM sites WHERE heure < ?', (heure - r['jours'] * 86400,))
 
@@ -1174,9 +1192,9 @@ def journal():
             if mode == 'non':             # desactiver efface tout
                 b.execute('DELETE FROM sites')
             elif mode == 'sites':         # oublie les appareils deja enregistres
-                l = b.execute('SELECT heure, site, SUM(n), SUM(bloques) FROM sites GROUP BY heure, site').fetchall()
+                l = b.execute("SELECT heure, site, '', SUM(n), SUM(bloques), SUM(inexistants), SUM(pannes) FROM sites GROUP BY heure, site").fetchall()
                 b.execute('DELETE FROM sites')
-                b.executemany("INSERT INTO sites VALUES (?, ?, '', ?, ?)", l)
+                b.executemany(AJOUT, l)
             if mode == 'non' or avant['mode'] == 'non':
                 b.execute('DELETE FROM curseurs')   # on ne lit jamais ce qui precede l'activation
         ETATS.clear()
@@ -1195,7 +1213,17 @@ def sites():
     if appareil:
         filtre, p = filtre + ' AND appareil = ?', [*p, appareil]
     with contextlib.closing(base()) as b:
-        haut = b.execute(f'SELECT site, SUM(n) t, SUM(bloques) FROM sites WHERE {filtre} GROUP BY site ORDER BY t DESC, site LIMIT 20', p).fetchall()
+        if request.args.get('grouper'):
+            domaines = {}
+            for site, n, q in b.execute(f'SELECT site, SUM(n), SUM(bloques) FROM sites WHERE {filtre} GROUP BY site', p):
+                d = domaines.setdefault(R.domaine_de(site), [0, 0, 0])
+                d[0] += n
+                d[1] += q
+                d[2] += 1
+            haut = sorted(([k, *v] for k, v in domaines.items()), key=lambda x: (-x[1], x[0]))[:20]
+        else:
+            haut = b.execute(f'SELECT site, SUM(n) t, SUM(bloques) FROM sites WHERE {filtre} GROUP BY site ORDER BY t DESC, site LIMIT 20', p).fetchall()
+        echecs = b.execute(f'SELECT site, SUM(inexistants) i, SUM(pannes) e FROM sites WHERE {filtre} GROUP BY site HAVING i + e > 0 ORDER BY i + e DESC, site LIMIT 20', p).fetchall()
         noirs = b.execute(f'SELECT site, SUM(bloques) t FROM sites WHERE {filtre} AND bloques > 0 GROUP BY site ORDER BY t DESC, site LIMIT 20', p).fetchall()
         gens = b.execute("SELECT appareil, SUM(n) t, SUM(bloques) FROM sites WHERE heure > ? AND appareil != '' GROUP BY appareil ORDER BY t DESC LIMIT 100", p[:1]).fetchall()
     pays = {}
@@ -1209,7 +1237,7 @@ def sites():
                 if len(x[3]) < 4:
                     x[3].append(site)
     parpays = sorted(pays.values(), key=lambda x: (x[0] in ('?', 'ZZ'), -x[1]))
-    return jsonify(**{**r, 'pays': r['pays']}, parpays=parpays, erreur_pays=ERREUR_PAYS['texte'], etats=ETATS, demandes=haut, bloques=noirs, appareils=gens, minutes=MESURE)
+    return jsonify(**{**r, 'pays': r['pays']}, parpays=parpays, erreur_pays=ERREUR_PAYS['texte'], etats=ETATS, demandes=haut, bloques=noirs, echecs=echecs, anciens=sorted(ANCIENS & set(SERVEURS)), appareils=gens, minutes=MESURE)
 
 
 @app.get('/api/sites/appareils')
@@ -1217,9 +1245,56 @@ def sites_appareils():
     """Qui a demande ce site, et combien de fois."""
     debut = int(time.time()) - PERIODES.get(request.args.get('periode'), PERIODES['24h'])[0] - 3600
     with contextlib.closing(base()) as b:
-        l = b.execute('SELECT appareil, SUM(n) t, SUM(bloques) FROM sites WHERE heure > ? AND site = ? GROUP BY appareil ORDER BY t DESC, appareil LIMIT 100',
+        l = b.execute('SELECT appareil, SUM(n) t, SUM(bloques), SUM(inexistants + pannes) FROM sites WHERE heure > ? AND site = ? GROUP BY appareil ORDER BY t DESC, appareil LIMIT 100',
                       (debut, request.args.get('site', ''))).fetchall()
     return jsonify(l)
+
+
+@app.get('/api/sites/domaine')
+def sites_domaine():
+    """Les sites d'un domaine, et les appareils qui les demandent."""
+    d, appareil = request.args.get('domaine', '')[:253], request.args.get('appareil', '')
+    filtre = 'heure > ? AND (site = ? OR substr(site, ?) = ?)'
+    p = [int(time.time()) - PERIODES.get(request.args.get('periode'), PERIODES['24h'])[0] - 3600, d, -len(d) - 1, '.' + d]
+    if appareil:
+        filtre, p = filtre + ' AND appareil = ?', [*p, appareil]
+    with contextlib.closing(base()) as b:
+        l = b.execute(f'SELECT site, SUM(n) t, SUM(bloques) FROM sites WHERE {filtre} GROUP BY site ORDER BY t DESC, site LIMIT 20', p).fetchall()
+        gens = b.execute(f"SELECT appareil, SUM(n) t, SUM(bloques) FROM sites WHERE {filtre} AND appareil != '' GROUP BY appareil ORDER BY t DESC, appareil LIMIT 100", p).fetchall()
+    return jsonify(sites=l, appareils=gens)
+
+
+@app.get('/api/sites/listes')
+def sites_listes():
+    """Ce que chaque liste a bloque, d'apres son contenu actuel."""
+    debut = int(time.time()) - PERIODES.get(request.args.get('periode'), PERIODES['24h'])[0] - 3600
+    with contextlib.closing(base()) as b:
+        bloques = dict(b.execute('SELECT site, SUM(bloques) t FROM sites WHERE heure > ? GROUP BY site HAVING t > 0 ORDER BY t DESC LIMIT 20000', (debut,)))
+    parents = {s: set(R.parents(s)) for s in bloques}
+    cherches = set().union(*parents.values())
+    qui = {s: set() for s in bloques}
+    listes = [{'id': s['id'], 'nom': s['nom']} for s in sources() if s['active']]
+    for x in listes:                      # lecture ligne a ligne : les listes peuvent etre tres longues
+        f = DATA / 'listes' / (x['id'] + '.txt')
+        trouves = set()
+        if f.exists():
+            with open(f) as t:
+                trouves = {l for l in map(str.strip, t) if l in cherches}
+        for s, p in parents.items():
+            if p & trouves:
+                qui[s].add(x['id'])
+    ok = [x['f'] for x in lire_tous().values() if x['ok']]
+    manuel = set(R.lire_blocs(ok[0]['manuel'])[0]) if ok else set()
+    for s, p in parents.items():
+        if p & manuel:
+            qui[s].add('')
+    for x in [*listes, *([{'id': '', 'nom': 'Domaines bloqués à la main'}] if manuel else [])]:
+        siens = [s for s in bloques if x['id'] in qui[s]]
+        x.update(demandes=sum(bloques[s] for s in siens), sites=len(siens), seule=sum(bloques[s] for s in siens if len(qui[s]) == 1))
+        if x['id'] == '':
+            listes.append(x)
+    return jsonify(listes=[{k: v for k, v in x.items() if k != 'id'} for x in sorted(listes, key=lambda x: -x['demandes'])],
+                   total=sum(bloques.values()), autres=sum(n for s, n in bloques.items() if not qui[s]))
 
 
 def releveur():
@@ -1246,13 +1321,16 @@ def stats():
     r, types = {}, {}
     for nom in SERVEURS:
         r[nom] = {'nom': nom, 'courbe': [None] * n, 'total': dict.fromkeys([*COMPTEURS, 'manquees'], 0), 'duree': None}
-    sommes, durees = {}, {}
+    sommes, durees, dnssec = {}, {}, {}
     for nom, ts, v in lignes:
         if nom not in r:
             continue
         v = json.loads(v)
         for k in r[nom]['total']:
             r[nom]['total'][k] += int(v.get(k, 0))
+        if 'dnssec' in v:                 # [requetes mesurees, verifiees, rejetees]
+            y = dnssec.setdefault(nom, [0, 0, 0])
+            y[:] = [y[0] + int(v['requetes']), y[1] + int(v['dnssec'][0]), y[2] + int(v['dnssec'][1])]
         for t, x in v['types'].items():
             types[t] = types.get(t, 0) + int(x)
         s = sommes.setdefault((nom, (ts - 1 - debut) // pas), [0, 0])
@@ -1266,9 +1344,27 @@ def stats():
             r[nom]['courbe'][i] = round(60 * q / s, 2)
     for nom, (d, q) in durees.items():
         r[nom]['duree'] = round(1000 * d / q, 1) if q else None
+    for nom in r:
+        r[nom]['dnssec'] = dnssec.get(nom)
     tries = sorted(types.items(), key=lambda x: -x[1])
     haut = tries[:7] + ([('Autres', sum(x for _, x in tries[7:]))] if len(tries) > 7 else [])
     return jsonify(debut=debut, pas=pas, serveurs=list(r.values()), types=haut, mesures=len(lignes), minutes=MESURE)
+
+
+@app.get('/api/stats/activite')
+def activite():
+    """Requetes par heure sur 28 jours : [debut de l'heure, requetes, secondes mesurees]. Le navigateur
+    en fait une moyenne par jour de la semaine, dans son fuseau horaire."""
+    heures = {}
+    with contextlib.closing(base()) as b:
+        for nom, ts, v in b.execute('SELECT serveur, ts, valeurs FROM mesures WHERE ts > ?', (int(time.time()) - 28 * 86400,)):
+            if nom not in SERVEURS:
+                continue
+            v = json.loads(v)
+            x = heures.setdefault(int(ts - v['secondes'] / 2) // 3600 * 3600, [0, {}])
+            x[0] += v['requetes']
+            x[1][nom] = x[1].get(nom, 0) + v['secondes']
+    return jsonify([[h, int(n), int(max(s.values()))] for h, (n, s) in sorted(heures.items())])
 
 
 @app.get('/metrics')

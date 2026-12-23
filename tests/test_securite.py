@@ -315,10 +315,10 @@ def test_appareils_d_un_site():
     c, _ = ouvrir()
     h = int(A.time.time()) // 3600 * 3600
     with A.contextlib.closing(A.base()) as b, b:
-        b.executemany('INSERT INTO sites VALUES (?, ?, ?, ?, ?)', [
+        b.executemany('INSERT INTO sites (heure, site, appareil, n, bloques) VALUES (?, ?, ?, ?, ?)', [
             (h, 'a.fr', '192.0.2.1', 3, 0), (h - 3600, 'a.fr', '192.0.2.1', 4, 1), (h, 'a.fr', '192.0.2.2', 5, 0), (h, 'b.fr', '192.0.2.3', 9, 0), (h - 9 * 86400, 'a.fr', '192.0.2.4', 9, 0)])
     try:
-        assert c.get('/api/sites/appareils?site=a.fr').json == [['192.0.2.1', 7, 1], ['192.0.2.2', 5, 0]]
+        assert c.get('/api/sites/appareils?site=a.fr').json == [['192.0.2.1', 7, 1, 0], ['192.0.2.2', 5, 0, 0]]
         assert [x[0] for x in c.get('/api/sites/appareils?site=a.fr&periode=30j').json] == ['192.0.2.4', '192.0.2.1', '192.0.2.2']
         assert c.get("/api/sites/appareils?site=' OR 1=1 --").json == []
     finally:
@@ -331,3 +331,37 @@ def test_carte_du_monde():
     m = r.get_json(force=True)
     assert r.status_code == 200 and len(r.data) < 200_000 and {'FR', 'US', 'DE', 'JP', 'BR', 'AU'} <= set(m['pays']) and {'SG', 'MT', 'RE'} <= set(m['points'])
     assert all(re.fullmatch(r'[A-Z]{2}', k) for k in [*m['pays'], *m['points']])
+
+
+def test_ancienne_base_et_ancien_agent(monkeypatch):
+    """Une base d'avant 2026.12.9 est completee, et un agent pas encore mis a jour reste compris."""
+    f = Path(DOSSIER, 'stats.db')
+    f.unlink(missing_ok=True)
+    with A.contextlib.closing(A.sqlite3.connect(f)) as b, b:
+        b.execute('CREATE TABLE sites (heure INTEGER, site TEXT, appareil TEXT, n INTEGER, bloques INTEGER, PRIMARY KEY (heure, site, appareil)) WITHOUT ROWID')
+        b.execute("INSERT INTO sites VALUES (?, 'vieux.fr', '192.0.2.1', 2, 0)", (int(A.time.time()) // 3600 * 3600,))
+    A.ecrire_json('journal.json', {'mode': 'appareils', 'jours': 7, 'pays': False})
+    r = {'dns1': '3\t1\ta.fr\t192.0.2.1', 'dns2': '5\t1\t2\t1\tb.fr\t192.0.2.2\n9\t9\tx\t1\tfaux.fr\t192.0.2.2'}
+    monkeypatch.setattr(A, 'ssh', lambda nom, *a: f'etat=ok\ncurseur=f:1:1\n{r[nom]}\n'.encode())
+    try:
+        A.relever_sites()
+        x = ouvrir()[0].get('/api/sites').json
+        assert x['demandes'] == [['b.fr', 5, 1], ['a.fr', 3, 1], ['vieux.fr', 2, 0]] and x['echecs'] == [['b.fr', 2, 1]] and x['anciens'] == ['dns1']
+    finally:
+        A.ANCIENS.clear()
+        A.ecrire_json('journal.json', {})
+        f.unlink()
+
+
+def test_activite_et_dnssec():
+    c, _ = ouvrir()
+    t = int(A.time.time())
+    v = {**dict.fromkeys([*A.COMPTEURS, 'manquees', 'duree'], 0), 'types': {}, 'requetes': 60, 'secondes': 300}
+    with A.contextlib.closing(A.base()) as b, b:
+        b.executemany('INSERT INTO mesures VALUES (?, ?, ?)', [('dns1', t, A.json.dumps({**v, 'dnssec': [30, 2]})), ('dns2', t, A.json.dumps(v))])
+    try:
+        l = c.get('/api/stats/activite').json
+        assert [x[1:] for x in l] == [[120, 300]]
+        assert [s['dnssec'] for s in c.get('/api/stats').json['serveurs']] == [[60, 30, 2], None]
+    finally:
+        Path(DOSSIER, 'stats.db').unlink()

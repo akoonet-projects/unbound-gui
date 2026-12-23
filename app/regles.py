@@ -274,6 +274,15 @@ def compacter(domaines, exclus=(), deja=()):
     return {d for d in tous if not any(p in tous or p in deja for p in parents(d)[1:])}
 
 
+DOUBLES = {'co', 'com', 'net', 'org', 'gov', 'gouv', 'asso', 'ac', 'edu'}
+
+
+def domaine_de(nom):
+    """www.exemple.co.uk -> exemple.co.uk. Meme regle que domaineDe dans app.js."""
+    x = nom.split('.')
+    return '.'.join(x[-3:] if len(x) > 2 and x[-2] in DOUBLES and len(x[-1]) == 2 else x[-2:])
+
+
 def extraire(texte):
     """Domaines d'une liste : hosts, domaines simples, adblock, dnsmasq, unbound, RPZ."""
     trouves = set()

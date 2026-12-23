@@ -32,7 +32,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Blacklist**: block a domain by hand, subscribe to lists updated every night, add exceptions.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
-- **Statistics**: queries, cache, failures and query types over 24 hours, 7 or 30 days, with an endpoint for Prometheus or Zabbix.
+- **Statistics**: queries, cache, failures, DNSSEC and query types over 24 hours, 7 or 30 days, activity by hour and day of the week, with an endpoint for Prometheus or Zabbix.
 - **Requested sites** (off by default): the most requested and most blocked sites, with or without per-device detail, and a world map of the servers.
 - **Test a name**: see what each server answers and which rule blocks a name.
 - **Synchronisation**: if the servers differ, the interface shows the difference and asks which version to keep.
@@ -175,6 +175,12 @@ This feature is set at the bottom of the Statistiques tab:
 
 In « Sites et appareils » mode, click a site to see which devices requested it and how many times, or click a device to see its sites.
 
+The tab also shows:
+
+- **By domain or by site** (« Par domaine », « Par site »): all subdomains grouped together, or listed separately.
+- **Failures** (« En échec »): names that do not exist and names ending in an error, with the devices requesting them. Useful to find a misconfigured device.
+- **List effectiveness** (« Efficacité des listes »): what each list blocked, and what it was the only one to block.
+
 An option adds the **country of the servers**: the interface asks your DNS for the IPv4 address of each site, then looks up its country in a database downloaded every month ([ip-location-db](https://github.com/sapics/ip-location-db), public domain). No site is sent to a geolocation service. It is the country where the address is registered: large global services often show as the United States even when they answer from elsewhere. A **world map** shows each country's share, with a Europe view. The base map is included in the application (Natural Earth, public domain).
 
 Data is counted per hour and kept for 7 days, adjustable from 1 to 30. Nothing from before activation is read.
@@ -190,6 +196,8 @@ That log exists on each server independently of the interface: turning the featu
 **This data shows what people browse.** Tell them and, at work, check your legal obligations (GDPR).
 
 ![Requested sites](docs/screenshots/sites.png)
+
+![Activity by hour](docs/screenshots/activite.png)
 
 ## Root servers
 

@@ -28,7 +28,7 @@ nav button:focus-visible{outline-offset:-3px}
 main,#ecart{max-width:1240px;margin:0 auto;padding:22px 28px}#ecart{padding-bottom:0}#ecart:empty{display:none}
 .carte{background:var(--carte);border:1px solid var(--trait);border-radius:10px;padding:18px 20px;margin-bottom:18px}
 .barre{display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap}.barre input[type=search],.barre input[type=text]{flex:1 1 230px;width:auto;max-width:440px}.barre .fin{margin-left:auto}
-.table{overflow-x:auto}
+.table{overflow-x:auto;position:relative}
 table{border-collapse:collapse;width:100%}
 th{text-align:left;font-size:13px;color:var(--doux);font-weight:600;padding:6px 10px;border-bottom:1px solid var(--trait)}
 td{padding:8px 10px;border-bottom:1px solid #e8eef0;vertical-align:top}tr:last-child td{border-bottom:0}tbody tr:hover{background:#f8fbfb}
@@ -80,3 +80,6 @@ ul{margin:6px 0 0;padding-left:20px}li{margin:4px 0}p.note{display:block;padding
 .monde+.legende{flex-wrap:wrap;gap:4px 16px;margin-bottom:14px}.pays .choix{margin:8px 0 10px}
 button.lien.mono{text-align:left;white-space:normal;word-break:break-word}button.lien[aria-expanded=true]{font-weight:600}
 .detail>td{background:#f6f9fa;padding:4px 10px 8px}tbody tr.detail:hover{background:none}.detail caption{text-align:left;font-size:13px;color:var(--doux);padding:4px 10px;overflow-wrap:anywhere}
+.chaleur{border-collapse:separate;border-spacing:2px;table-layout:fixed;min-width:640px;margin-top:10px}.chaleur th{border:0;padding:2px 0;font-weight:400;white-space:nowrap;overflow:visible}.chaleur tr>th:first-child{width:44px}.chaleur td{height:22px;padding:0;border:0;border-radius:3px;background:#f0f3f4}.chaleur td:hover{outline:2px solid var(--encre)}.chaleur tbody tr:hover{background:none}
+.rampe{gap:2px!important}.rampe i{width:16px;height:12px;border-radius:2px}.cache{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}th.nombre{text-align:right}
+.pile{display:grid;gap:22px;align-content:start}
