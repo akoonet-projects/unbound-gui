@@ -9,6 +9,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 ## Contents
 
 - [Features](#features)
+- [Disclaimer](#disclaimer)
 - [Installation](#installation)
 - [Adding a server](#adding-a-server)
 - [Connecting a DHCP server](#connecting-a-dhcp-server)
@@ -44,6 +45,13 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 Every change goes through `unbound-checkconf`. If Unbound rejects it or fails to reload, the previous version is put back.
 
 ![Statistics](docs/screenshots/statistiques.png)
+
+## Disclaimer
+
+- **Use at your own risk.** This application is provided as is, without any warranty. It changes the configuration of your DNS servers and can change the reservations of your DHCP server: back them up before installing it, and try it on a test server first.
+- **Liability.** The author accepts no liability for any bug, service outage, data loss or other damage related to its use.
+- **Independent project.** The author is not affiliated with Unbound or with NLnet Labs, which develops it. This project is neither endorsed nor supported by them. Unbound is named only to identify the software that the application manages.
+- **Compatibility.** A major version change of Unbound may stop the application from working. Before updating Unbound, check this project's release notes and try the update on a single server.
 
 ## Installation
 

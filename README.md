@@ -9,6 +9,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 ## Sommaire
 
 - [Fonctions](#fonctions)
+- [Avertissement](#avertissement)
 - [Installation](#installation)
 - [Ajouter un serveur](#ajouter-un-serveur)
 - [Relier un serveur DHCP](#relier-un-serveur-dhcp)
@@ -44,6 +45,13 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se recharge pas, l'ancienne version est remise.
 
 ![Statistiques](docs/screenshots/statistiques.png)
+
+## Avertissement
+
+- **Utilisation à vos risques et périls.** Cette application est fournie telle quelle, sans aucune garantie. Elle modifie la configuration de vos serveurs DNS et peut modifier les réservations de votre serveur DHCP : sauvegardez-les avant de l'installer et essayez-la d'abord sur un serveur de test.
+- **Responsabilité.** L'auteur dégage toute responsabilité en cas de bug, de coupure de service, de perte de données ou de tout autre dommage lié à son utilisation.
+- **Projet indépendant.** L'auteur n'est pas affilié à Unbound ni à NLnet Labs, qui le développe. Ce projet n'est ni approuvé ni soutenu par eux. Unbound est cité uniquement pour indiquer le logiciel que l'application gère.
+- **Compatibilité.** Un changement majeur de version d'Unbound peut empêcher l'application de fonctionner. Avant de mettre à jour Unbound, consultez les notes de version de ce projet et faites l'essai sur un seul serveur.
 
 ## Installation
 
