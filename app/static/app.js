@@ -1,7 +1,7 @@
 'use strict';
 const $ = s => document.querySelector(s);
 let D = null, jeton = '', onglet = 'noms', filtre = '', brouillon = null, essai = '', periode = '24h', appareil = '';
-const ONGLETS = [['noms', 'Noms locaux'], ['inverse', 'Résolution inverse'], ['appareils', 'Appareils'], ['blacklist', 'Blacklist'], ['zones', 'Redirections'], ['reseaux', 'Réseaux autorisés'], ['tester', 'Tester un nom'], ['stats', 'Statistiques'], ['historique', 'Historique'], ['serveurs', 'Serveurs']];
+const ONGLETS = [['noms', 'Noms locaux'], ['inverse', 'Résolution inverse'], ['dhcp', 'DHCP'], ['blacklist', 'Blacklist'], ['zones', 'Redirections'], ['reseaux', 'Réseaux autorisés'], ['tester', 'Tester un nom'], ['stats', 'Statistiques'], ['historique', 'Historique'], ['serveurs', 'Serveurs']];
 
 function h(tag, attrs = {}, ...enfants) {
   const e = document.createElement(tag);
@@ -354,7 +354,7 @@ const VUES = {
     return h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche('Chercher une adresse ou un nom', maj), h('button', { class: 'principal fin', onclick: () => editerPtr() }, 'Ajouter')),
       h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, ['Adresse IP', 'Nom renvoyé', ''].map(t => h('th', {}, t)))), corps)));
   },
-  appareils() {
+  dhcp() {
     const z = h('div', {}, h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture du serveur DHCP…')));
     const montrer = x => {
       if (!x.serveur) return z.replaceChildren(h('section', { class: 'carte' }, h('h2', {}, 'Appareils du réseau'), h('p', {}, 'En reliant votre serveur DHCP, vous verrez ici les appareils connectés et leurs réservations. Ils porteront aussi leur nom dans les statistiques.'), h('button', { class: 'principal', onclick: () => relierDhcp() }, 'Relier un serveur DHCP')));

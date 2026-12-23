@@ -28,7 +28,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 
 - **Local names**: search, add, edit and delete entries in `a-records.conf`, grouped by domain. Your comments are kept and likely typos are flagged.
 - **Reverse lookups**: find a name from an IP address.
-- **Devices** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations.
+- **DHCP** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations.
 - **Blacklist**: block a domain by hand, subscribe to lists updated every night, add exceptions.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
@@ -106,7 +106,7 @@ Optional, for IPv4 and IPv6:
 
 If both are installed, the agent picks Kea as soon as it is running. To connect your server:
 
-1. In the Appareils tab, click « Relier un serveur DHCP » and enter its address.
+1. In the DHCP tab, click « Relier un serveur DHCP » and enter its address.
 2. Run the command shown, as root, on the DHCP server.
 
 You get:
@@ -117,11 +117,11 @@ You get:
 
 The device list is read each time it is shown and is not stored by the interface. Secrets in the DHCP configuration are masked before being sent. A device's IPv6 addresses are attached to its IPv4 address through its MAC address, when its DHCPv6 identifier contains it. Devices that pick their own IPv6 address (SLAAC) are not listed.
 
-![Devices](docs/screenshots/appareils.png)
+![DHCP](docs/screenshots/dhcp.png)
 
 ### Managing Kea reservations
 
-In the Appareils tab, « Réserver » (reserve) fixes the address of a device that is already connected. « Ajouter une réservation » (add), « Modifier » (edit) and « Supprimer » (delete) do the rest. The address may be inside a dynamic range: Kea will not give it to any other device.
+In the DHCP tab, « Réserver » (reserve) fixes the address of a device that is already connected. « Ajouter une réservation » (add), « Modifier » (edit) and « Supprimer » (delete) do the rest. The address may be inside a dynamic range: Kea will not give it to any other device.
 
 ![Reservation](docs/screenshots/reservation.png)
 

@@ -3,7 +3,7 @@
 # modification des reservations. En root :
 #   setup-dhcp.sh "ssh-ed25519 AAAA... unbound-gui" [IP du serveur Docker]
 #   setup-dhcp.sh --uninstall
-# La commande exacte est affichee dans l'interface, onglet Appareils.
+# La commande exacte est affichee dans l'interface, onglet DHCP.
 set -euo pipefail
 umask 022
 
@@ -32,7 +32,7 @@ desinstaller() {
 
 installer() {
   local cle="${1:-}" source="${2:-}" ici tmp opt droits="en lecture seule"
-  [[ "$cle" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9._@-]+)?$ ]] || stop "cle publique attendue : copiez la commande affichee dans l'interface, onglet Appareils"
+  [[ "$cle" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9._@-]+)?$ ]] || stop "cle publique attendue : copiez la commande affichee dans l'interface, onglet DHCP"
   [[ -z "$source" || "$source" =~ ^[0-9a-fA-F.:]+$ ]] || stop "adresse IP du serveur Docker invalide"
   [ -x /usr/sbin/dhcpd ] || [ -x /usr/sbin/kea-dhcp4 ] || [ -x /usr/sbin/kea-dhcp6 ] || stop "ni Kea ni ISC dhcpd n'est installe sur ce serveur"
   [ -x /usr/sbin/sshd ] || command -v sshd >/dev/null || stop "le serveur SSH n'est pas installe (apt install openssh-server)"

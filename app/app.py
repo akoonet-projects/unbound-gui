@@ -202,7 +202,7 @@ def ssh_vers(s, compte, commande, entree=b''):
     err = p.stderr.decode(errors='replace').strip()
     if p.returncode == 255:
         if 'Permission denied' in err:
-            err = 'Clé SSH refusée : lancez sur ce serveur la commande de l\'onglet ' + ('Serveurs' if compte == 'unboundgui' else 'Appareils')
+            err = 'Clé SSH refusée : lancez sur ce serveur la commande de l\'onglet ' + ('Serveurs' if compte == 'unboundgui' else 'DHCP')
         elif 'HOST KEY' in err or 'Host key verification' in err:
             err = 'La clé SSH du serveur a changé. Si c\'est normal (réinstallation), retirez ce serveur puis ajoutez-le à nouveau'
         raise Injoignable(err.splitlines()[-1] if err else 'Connexion SSH impossible')

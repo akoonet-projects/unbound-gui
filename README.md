@@ -28,7 +28,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 
 - **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`, regroupées par domaine. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
 - **Résolution inverse** : retrouver un nom à partir d'une adresse IP.
-- **Appareils** (facultatif) : relier votre serveur DHCP, Kea ou ISC dhcpd, pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses. Avec Kea, vous gérez aussi les réservations.
+- **DHCP** (facultatif) : relier votre serveur DHCP, Kea ou ISC dhcpd, pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses. Avec Kea, vous gérez aussi les réservations.
 - **Blacklist** : bloquer un domaine à la main, s'abonner à des listes mises à jour chaque nuit, ajouter des exceptions.
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
 - **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
@@ -106,7 +106,7 @@ Facultatif, en IPv4 et IPv6 :
 
 Si les deux sont installés, l'agent choisit Kea dès qu'il est en marche. Pour relier votre serveur :
 
-1. Dans l'onglet Appareils, cliquez sur « Relier un serveur DHCP » et indiquez son adresse.
+1. Dans l'onglet DHCP, cliquez sur « Relier un serveur DHCP » et indiquez son adresse.
 2. Lancez en root, sur le serveur DHCP, la commande affichée.
 
 Vous obtenez :
@@ -117,11 +117,11 @@ Vous obtenez :
 
 La liste des appareils est lue à chaque affichage et n'est pas enregistrée par l'interface. Les secrets de la configuration DHCP sont masqués avant l'envoi. Les adresses IPv6 d'un appareil sont rattachées à son adresse IPv4 grâce à son adresse MAC, quand son identifiant DHCPv6 la contient. Les appareils qui choisissent seuls leur adresse IPv6 (SLAAC) n'y figurent pas.
 
-![Appareils](docs/screenshots/appareils.png)
+![DHCP](docs/screenshots/dhcp.png)
 
 ### Gérer les réservations de Kea
 
-Dans l'onglet Appareils, « Réserver » fixe l'adresse d'un appareil déjà connecté. « Ajouter une réservation », « Modifier » et « Supprimer » font le reste. L'adresse peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.
+Dans l'onglet DHCP, « Réserver » fixe l'adresse d'un appareil déjà connecté. « Ajouter une réservation », « Modifier » et « Supprimer » font le reste. L'adresse peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.
 
 ![Réservation](docs/screenshots/reservation.png)
 
