@@ -55,7 +55,26 @@ def test_navigateur_connu_pour_son_compte_seulement():
 
 def test_journal_sur_une_ligne(capsys):
     essayer('faux', '192.0.2.30', nom='x\n[securite] admin connecté\x1b[2J')
-    assert len(capsys.readouterr().out.splitlines()) == 1
+    assert capsys.readouterr().out == '[securite] Mot de passe refusé pour un compte inconnu depuis 192.0.2.30\n'
+
+
+def test_fichier_journal(monkeypatch):
+    f = A.DATA / 'securite.log'
+    f.unlink(missing_ok=True)
+    essayer('faux', '192.0.2.31')
+    essayer('un-mot-de-passe', '192.0.2.31', nom='un-mot-de-passe depuis 9.9.9.9')
+    l = f.read_text().splitlines()
+    assert len(l) == 2 and l[0].endswith(' interface-dns: Mot de passe refusé pour admin depuis 192.0.2.31')
+    assert 'un-mot-de-passe' not in f.read_text() and '9.9.9.9' not in f.read_text() and f.stat().st_mode & 0o77 == 0
+    monkeypatch.setattr(A, 'JOURNAL_MAX', 10)
+    A.noter('essai')
+    assert len(f.read_text().splitlines()) == 1 and len((A.DATA / 'securite.log.1').read_text().splitlines()) == 2
+    f.unlink()
+    f.mkdir()                                                     # ecriture impossible : la connexion marche quand meme
+    try:
+        assert essayer(MDP, '192.0.2.32') == 200
+    finally:
+        f.rmdir()
 
 
 def test_connexions_par_adresse():

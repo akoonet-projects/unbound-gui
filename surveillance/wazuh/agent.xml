@@ -1,0 +1,6 @@
+<!-- Sur le serveur Docker, dans /var/ossec/etc/ossec.conf de l'agent Wazuh, avant la derniere balise </ossec_config>.
+     Si vous avez clone l'interface dans un autre dossier : docker volume ls -->
+<localfile>
+  <log_format>syslog</log_format>
+  <location>/var/lib/docker/volumes/unbound-gui_donnees/_data/securite.log</location>
+</localfile>

@@ -43,7 +43,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.11'
+VERSION = '2026.12.12'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -629,6 +629,8 @@ EN_COURS = collections.Counter()          # demandes en cours de traitement, par
 PARALLELE = 6                             # au plus, par compte : un navigateur n'en envoie pas davantage
 VERROU_MDP = threading.Lock()
 VERROU_COURS = threading.Lock()
+VERROU_JOURNAL = threading.Lock()
+JOURNAL_MAX = 1_000_000
 CONNU_MAX = 180 * 86400                   # un navigateur deja connecte garde ses propres essais
 SESSION_MAX = 7 * 86400                   # au-dela, il faut se reconnecter, meme sans interruption
 
@@ -649,9 +651,16 @@ def session_ouverte():
 
 
 def noter(texte):
-    """Journal du conteneur : qui se connecte, et ce que l'historique ne garde pas. Une ligne par evenement, meme si
-    le texte vient d'un inconnu."""
-    print('[securite]', json.dumps(texte, ensure_ascii=False)[1:-1].replace('\x7f', ''), flush=True)
+    """Qui se connecte, et ce que l'historique ne garde pas : dans le journal du conteneur, et dans securite.log pour
+    fail2ban ou Wazuh (« interface-dns », car Wazuh attribue a Unbound ce qui commence par « unbound »). Une ligne par evenement ; l'ancien fichier est garde une fois, au-dela de 1 Mo."""
+    texte = json.dumps(texte, ensure_ascii=False)[1:-1].replace('\x7f', '')
+    print('[securite]', texte, flush=True)
+    f = DATA / 'securite.log'
+    with VERROU_JOURNAL, contextlib.suppress(OSError):    # disque plein : la connexion doit rester possible
+        if f.exists() and f.stat().st_size > JOURNAL_MAX:
+            os.replace(f, DATA / 'securite.log.1')
+        with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), 'a', encoding='utf-8') as s:
+            s.write(f"{datetime.datetime.now().astimezone().isoformat(timespec='seconds')} interface-dns: {texte}\n")
 
 
 def signataire():
@@ -681,7 +690,8 @@ def essai_mdp(nom, mdp):
         if bon_mdp(mdp, x['mdp'] if x else LEURRE) and x:
             return None
         ECHECS.append((t, qui))
-        noter(f'Mot de passe refusé pour {nom} depuis {request.remote_addr}')
+        # Un nom inconnu n'est pas ecrit : c'est parfois un mot de passe tape dans la mauvaise case
+        noter(f'Mot de passe refusé pour {nom if x else "un compte inconnu"} depuis {request.remote_addr}')
         return jsonify(erreur='Nom ou mot de passe incorrect'), 403
 
 

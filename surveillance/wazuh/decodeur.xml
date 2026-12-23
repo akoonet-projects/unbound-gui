@@ -1,0 +1,18 @@
+<!-- Sur le serveur Wazuh : /var/ossec/etc/decoders/unbound-gui.xml -->
+<decoder name="unbound-gui">
+  <program_name>^interface-dns</program_name>
+</decoder>
+
+<decoder name="unbound-gui-refus">
+  <parent>unbound-gui</parent>
+  <prematch>^Mot de passe refus</prematch>
+  <regex type="pcre2">^Mot de passe refus\S+ pour (.+) depuis (\S+)$</regex>
+  <order>dstuser, srcip</order>
+</decoder>
+
+<decoder name="unbound-gui-connexion">
+  <parent>unbound-gui</parent>
+  <prematch type="pcre2">^\S+ connect</prematch>
+  <regex type="pcre2">^(\S+) connect\S+ depuis (\S+)$</regex>
+  <order>dstuser, srcip</order>
+</decoder>

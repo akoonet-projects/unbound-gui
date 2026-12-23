@@ -21,6 +21,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - [Screenshots](#screenshots)
 - [What is installed on the Unbound servers](#what-is-installed-on-the-unbound-servers)
 - [Security](#security)
+- [Alerts and banning](#alerts-and-banning)
 - [Troubleshooting](#troubleshooting)
 - [Uninstalling](#uninstalling)
 
@@ -282,9 +283,46 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 - After 8 rejected passwords from one address, you have to wait 5 minutes. A browser that has already logged in to that account keeps its own attempts, so nobody can lock you out by failing on purpose. A session lasts 7 days at most, and 12 hours without activity; « Se déconnecter » (log out) really closes it, even if its cookie was copied.
 - Python packages are pinned with their hashes (`requirements.txt`), and each version is checked against known vulnerabilities. `./install.sh` also pulls the latest Python image: run it again from time to time, even without a new version.
 - A non-administrator account can only subscribe to a list published on the Internet. A list hosted on your network must be added by an administrator: otherwise, that account could use the interface to reach your other machines.
-- Logins, rejected passwords and user changes are written to the container log, on lines starting with `[securite]`: `docker compose logs | grep securite`. A tool such as Wazuh or fail2ban can read them. Behind a proxy, the address recorded is the proxy's.
+- Logins, rejected passwords and user changes are recorded, including in the container log: `docker compose logs | grep securite`. [Wazuh or fail2ban](#alerts-and-banning) can use them.
 - A server's key is remembered on first connection; if it changes later, the interface refuses to connect.
 - The `donnees` volume holds the private SSH key, and `.env` may hold `JETON_METRIQUES`: do not share them. Whoever administers Docker on that server also controls the interface.
+
+## Alerts and banning
+
+The interface writes logins, rejected passwords and user changes to `securite.log`, in the `donnees` volume. The `surveillance` folder contains two examples that use it. Nothing is enabled by default: the interface already imposes a 5-minute wait after 8 rejected passwords.
+
+**Wazuh**, to be warned. On the Wazuh server:
+
+```bash
+cp surveillance/wazuh/decodeur.xml /var/ossec/etc/decoders/unbound-gui.xml
+cp surveillance/wazuh/regles.xml /var/ossec/etc/rules/unbound-gui.xml
+chown root:wazuh /var/ossec/etc/{decoders,rules}/unbound-gui.xml
+chmod 660 /var/ossec/etc/{decoders,rules}/unbound-gui.xml
+systemctl restart wazuh-manager
+```
+
+Then add the content of `surveillance/wazuh/agent.xml` to `/var/ossec/etc/ossec.conf` on the Docker server, where the Wazuh agent must be installed, and run `systemctl restart wazuh-agent`.
+
+| Event | Level |
+|---|---|
+| Successful login | 3 |
+| Rejected password | 5 |
+| User created, edited or deleted | 8 |
+| 5 rejected passwords within 5 minutes from one address | 10 |
+| Successful login right after such a series, from the same address | 12 |
+
+**fail2ban**, to ban for an hour after 8 rejections. On the Docker server, first add your computer's address to `ignoreip` in `prison.conf`, then:
+
+```bash
+apt install fail2ban iptables
+cp surveillance/fail2ban/filtre.conf /etc/fail2ban/filter.d/unbound-gui.conf
+cp surveillance/fail2ban/prison.conf /etc/fail2ban/jail.d/unbound-gui.conf
+systemctl restart fail2ban
+```
+
+A banned address loses access to every container on that server. To release it: `fail2ban-client set unbound-gui unbanip ADDRESS`.
+
+**Do not use this fail2ban example behind a proxy**: the address recorded is the proxy's, and banning it would cut everyone off.
 
 ## Troubleshooting
 

@@ -21,6 +21,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - [Captures](#captures)
 - [Ce qui est installé sur les serveurs Unbound](#ce-qui-est-installé-sur-les-serveurs-unbound)
 - [Sécurité](#sécurité)
+- [Alertes et bannissement](#alertes-et-bannissement)
 - [Dépannage](#dépannage)
 - [Désinstallation](#désinstallation)
 
@@ -282,9 +283,46 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 - Après 8 mots de passe refusés depuis une adresse, il faut attendre 5 minutes. Un navigateur qui a déjà ouvert une session avec ce compte garde ses propres essais : personne ne peut donc vous bloquer en se trompant exprès. Une session dure 7 jours au plus, et 12 heures sans activité ; « Se déconnecter » la ferme vraiment, même si son cookie a été copié.
 - Les paquets Python sont figés avec leur empreinte (`requirements.txt`), et chaque version est comparée à la base des failles connues. `./install.sh` reprend aussi la dernière image Python : relancez-le de temps en temps, même sans nouvelle version.
 - Un compte non administrateur ne peut s'abonner qu'à une liste publiée sur Internet. Une liste hébergée dans votre réseau doit être ajoutée par un administrateur : sinon, ce compte pourrait se servir de l'interface pour joindre vos autres machines.
-- Les connexions, les mots de passe refusés et les changements d'utilisateurs sont écrits dans le journal du conteneur, sur des lignes qui commencent par `[securite]` : `docker compose logs | grep securite`. Un outil comme Wazuh ou fail2ban peut les lire. Derrière un proxy, l'adresse notée est celle du proxy.
+- Les connexions, les mots de passe refusés et les changements d'utilisateurs sont notés, y compris dans le journal du conteneur : `docker compose logs | grep securite`. [Wazuh ou fail2ban](#alertes-et-bannissement) peuvent s'en servir.
 - La clé d'un serveur est mémorisée à la première connexion ; si elle change ensuite, l'interface refuse de s'y connecter.
 - Le volume `donnees` contient la clé SSH privée, et `.env` peut contenir `JETON_METRIQUES` : ne les partagez pas. Qui administre Docker sur ce serveur contrôle aussi l'interface.
+
+## Alertes et bannissement
+
+L'interface écrit les connexions, les mots de passe refusés et les changements d'utilisateurs dans `securite.log`, dans le volume `donnees`. Le dossier `surveillance` contient deux exemples pour s'en servir. Rien n'est activé d'office : l'interface fait déjà attendre 5 minutes après 8 mots de passe refusés.
+
+**Wazuh**, pour être prévenu. Sur le serveur Wazuh :
+
+```bash
+cp surveillance/wazuh/decodeur.xml /var/ossec/etc/decoders/unbound-gui.xml
+cp surveillance/wazuh/regles.xml /var/ossec/etc/rules/unbound-gui.xml
+chown root:wazuh /var/ossec/etc/{decoders,rules}/unbound-gui.xml
+chmod 660 /var/ossec/etc/{decoders,rules}/unbound-gui.xml
+systemctl restart wazuh-manager
+```
+
+Ajoutez ensuite le contenu de `surveillance/wazuh/agent.xml` à `/var/ossec/etc/ossec.conf` sur le serveur Docker, où l'agent Wazuh doit être installé, puis lancez `systemctl restart wazuh-agent`.
+
+| Événement | Niveau |
+|---|---|
+| Connexion réussie | 3 |
+| Mot de passe refusé | 5 |
+| Utilisateur créé, modifié ou supprimé | 8 |
+| 5 mots de passe refusés en 5 minutes depuis une adresse | 10 |
+| Connexion réussie juste après une telle série, depuis la même adresse | 12 |
+
+**fail2ban**, pour bannir une heure après 8 refus. Sur le serveur Docker, ajoutez d'abord l'adresse de votre poste à `ignoreip` dans `prison.conf`, puis :
+
+```bash
+apt install fail2ban iptables
+cp surveillance/fail2ban/filtre.conf /etc/fail2ban/filter.d/unbound-gui.conf
+cp surveillance/fail2ban/prison.conf /etc/fail2ban/jail.d/unbound-gui.conf
+systemctl restart fail2ban
+```
+
+L'adresse bannie perd l'accès à tous les conteneurs de ce serveur. Pour la libérer : `fail2ban-client set unbound-gui unbanip ADRESSE`.
+
+**N'utilisez pas cet exemple de fail2ban derrière un proxy** : l'adresse notée est celle du proxy, et le bannir couperait tout le monde.
 
 ## Dépannage
 

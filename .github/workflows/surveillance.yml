@@ -1,0 +1,18 @@
+name: Surveillance
+on:
+  push:
+    paths: ["surveillance/**", "tests/surveillance.sh", ".github/workflows/surveillance.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  surveillance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -q && sudo apt-get install -y -q fail2ban
+      - name: Vrai fail2ban et vrai Wazuh
+        run: sudo bash tests/surveillance.sh
