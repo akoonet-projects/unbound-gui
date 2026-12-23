@@ -1,0 +1,520 @@
+#!/usr/bin/python3 -I
+"""Partie Kea de l'agent DHCP, lancee en root par unbound-gui-dhcp-agent. Deux commandes :
+  lire     -> JSON : reseaux, plages, DNS annonces, reservations et baux. Rien d'autre ne sort,
+              donc ni mot de passe de base de donnees, ni cle.
+  modifier <- JSON : ajouter, changer ou supprimer des reservations. L'agent ne sait rien
+              modifier d'autre, et le verifie sur le resultat."""
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+SAUVE = '/var/backups/unbound-gui-dhcp'
+GARDE = 20
+MAC = re.compile(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}')
+DUID = re.compile(r'(?:[0-9a-f]{2}:){2,127}[0-9a-f]{2}')
+NOM = re.compile(r'(?=.{1,253}$)[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*')
+
+
+def stop(texte, code=1):
+    print(texte, file=sys.stderr)
+    sys.exit(code)
+
+
+# ---------- JSON de Kea (commentaires acceptes), avec la position de chaque element ----------
+
+class Noeud:
+    __slots__ = ('genre', 'v', 'debut', 'fin')
+
+    def __init__(self, genre, v, debut, fin):
+        self.genre, self.v, self.debut, self.fin = genre, v, debut, fin
+
+    def get(self, cle):
+        return next((n for k, n in self.v if k == cle), None) if self.genre == '{' else None
+
+    def simple(self):
+        if self.genre == '{':
+            return {k: n.simple() for k, n in self.v}
+        return [n.simple() for n in self.v] if self.genre == '[' else self.v
+
+
+BLANC = re.compile(r'(?:\s|//[^\n]*|#[^\n]*|/\*.*?\*/)*', re.S)
+CHAINE = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+MOT = re.compile(r'-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null')
+
+
+def analyser(t):
+    def passer(i):
+        return BLANC.match(t, i).end()
+
+    def faute(i):
+        raise ValueError(f"ligne {t.count(chr(10), 0, i) + 1}")
+
+    def valeur(i, prof=0):
+        i = passer(i)
+        c = t[i:i + 1]
+        if prof > 60:
+            faute(i)
+        if c in ('{', '['):
+            ferme, v, j = ('}' if c == '{' else ']'), [], passer(i + 1)
+            while t[j:j + 1] != ferme:
+                if c == '{':
+                    m = CHAINE.match(t, j)
+                    if not m:
+                        faute(j)
+                    cle = json.loads(m[0])
+                    if any(k == cle for k, _ in v):
+                        faute(j)
+                    j = passer(m.end())
+                    if t[j:j + 1] != ':':
+                        faute(j)
+                    n = valeur(j + 1, prof + 1)
+                    v.append((cle, n))
+                else:
+                    n = valeur(j, prof + 1)
+                    v.append(n)
+                j = passer(n.fin)
+                if t[j:j + 1] == ',':
+                    j = passer(j + 1)
+                elif t[j:j + 1] != ferme:
+                    faute(j)
+            return Noeud(c, v, i, j + 1)
+        m = CHAINE.match(t, i) or MOT.match(t, i)
+        if not m:
+            faute(i)
+        return Noeud('v', json.loads(m[0]), i, m.end())
+    r = valeur(0)
+    if passer(r.fin) != len(t):
+        faute(r.fin)
+    return r
+
+
+# ---------- recherche de Kea ----------
+
+def versions():
+    """{'4': {...}} pour les serveurs Kea en marche. Un simple utilisateur ne peut pas se faire passer pour Kea."""
+    r = {}
+    for pid in filter(str.isdigit, os.listdir('/proc')):
+        try:
+            nom = open(f'/proc/{pid}/comm').read().strip()
+            if nom not in ('kea-dhcp4', 'kea-dhcp6') or os.stat(f'/proc/{pid}').st_uid >= 1000:
+                continue
+            a = open(f'/proc/{pid}/cmdline', 'rb').read().decode(errors='replace').split('\0')
+            ids = dict(l.split(':', 1) for l in open(f'/proc/{pid}/status').read().splitlines() if ':' in l)
+        except OSError:
+            continue
+        try:                              # interdit dans certains conteneurs, meme a root : Kea a alors ses valeurs habituelles
+            env = open(f'/proc/{pid}/environ', 'rb').read().decode(errors='replace').split('\0')
+        except OSError:
+            env = []
+        v = nom[-1]
+        conf = a[a.index('-c') + 1] if '-c' in a[:-1] else f'/etc/kea/kea-dhcp{v}.conf'
+        if not conf.startswith('/'):
+            continue
+        r[v] = {'pid': int(pid), 'conf': os.path.realpath(conf), 'uid': int(ids['Uid'].split()[0]), 'gid': int(ids['Gid'].split()[0]),
+                'groupes': [int(x) for x in ids['Groups'].split()], 'env': dict(x.split('=', 1) for x in env if x.startswith('KEA_') and '=' in x)}
+    return r
+
+
+def ouvrir(f):
+    if os.path.getsize(f) > 20_000_000:
+        raise ValueError('fichier trop gros')
+    with open(f, encoding='utf-8', newline='') as s:
+        return s.read()
+
+
+def inclure(t, prof=0):
+    """<?include "fichier"?> : suivi pour la lecture."""
+    if prof > 5:
+        raise ValueError('trop de fichiers inclus')
+    return re.sub(r'<\?include\s+"([^"\n]+)"\s*\?>', lambda m: inclure(ouvrir(m[1]), prof + 1), t)
+
+
+def charger(v, s):
+    """-> texte d'origine, racine analysee, modifiable ?, raison sinon"""
+    try:
+        t = ouvrir(s['conf'])
+        complet = inclure(t)
+        n = analyser(complet).get(f'Dhcp{v}')
+        if n is None or n.genre != '{':
+            raise ValueError(f'section Dhcp{v} absente')
+    except (OSError, ValueError, RecursionError) as e:
+        stop(f"Configuration de Kea illisible ({s['conf']}) : {e.strerror if isinstance(e, OSError) else e}")
+    return t, n, '' if t == complet else f"{s['conf']} utilise des fichiers inclus : modifiez ses réservations à la main"
+
+
+# ---------- lecture ----------
+
+def reseau(n):
+    return ipaddress.ip_network(n.get('subnet').v, strict=False)
+
+
+def reseaux(racine, v):
+    """-> [(sous-reseau, [racine, reseau partage eventuel, sous-reseau])]"""
+    r = [(s, [racine, s]) for s in (racine.get(f'subnet{v}') or Noeud('[', [], 0, 0)).v]
+    for p in (racine.get('shared-networks') or Noeud('[', [], 0, 0)).v:
+        r += [(s, [racine, p, s]) for s in (p.get(f'subnet{v}') or Noeud('[', [], 0, 0)).v]
+    return [(s, c) for s, c in r if s.get('subnet')]
+
+
+def reservations(racine, v):
+    """-> [(reservation, sous-reseau ou None)]"""
+    r = []
+    for s, _ in [(racine, 0), *reseaux(racine, v)]:
+        l = s.get('reservations')
+        r += [(x, None if s is racine else s) for x in (l.v if l else []) if x.genre == '{']
+    return r
+
+
+def ips(x, v):
+    n = x.get('ip-address' if v == '4' else 'ip-addresses')
+    if n is None:
+        return []
+    return [str(ipaddress.ip_address(i)) for i in ([n.v] if v == '4' else n.simple())]
+
+
+def option(n, nom, code):
+    for o in (n.get('option-data') or Noeud('[', [], 0, 0)).v:
+        d = o.simple()
+        if (d.get('name') == nom or d.get('code') == code) and isinstance(d.get('data'), str):
+            return [x.strip() for x in d['data'].split(',') if x.strip()]
+    return None
+
+
+def reglage(chemin, cle, defaut):
+    for n in reversed(chemin):
+        x = n.get(cle)
+        if x is not None:
+            return x.v
+    return defaut
+
+
+def bornes(texte):
+    if '/' in texte:
+        n = ipaddress.ip_network(texte.replace(' ', ''), strict=False)
+        return [str(n[0]), str(n[-1])]
+    a, b = texte.split('-')
+    return [str(ipaddress.ip_address(a.strip())), str(ipaddress.ip_address(b.strip()))]
+
+
+def normal(x):
+    """00-1A.. ou 001a.. -> 00:1a:.."""
+    x = re.sub(r'^0x', '', str(x).lower())
+    x = re.sub(r'[^0-9a-f]', '', x) if not re.search(r'[:\-. ]', x) else ''.join(o.zfill(2) for o in re.split(r'[:\-. ]', x))
+    return ':'.join(re.findall('..', x))
+
+
+def lire_baux(racine, v):
+    b = racine.get('lease-database')
+    b = b.simple() if b else {}
+    if b.get('type', 'memfile') != 'memfile':
+        return '', f"Baux non affichés : Kea les garde dans une base {b['type']}."
+    if b.get('persist') is False:
+        return '', 'Baux non affichés : Kea ne les garde qu\'en mémoire.'
+    f = b.get('name') or f'/var/lib/kea/kea-leases{v}.csv'
+    # Pendant son menage regulier, Kea repartit les baux dans plusieurs fichiers, du plus ancien au plus recent
+    l = [f + '.completed'] if os.path.exists(f + '.completed') else [f + '.2', f + '.1']
+    r = []
+    for x in [*l, f]:
+        try:
+            with open(x, 'rb') as s:
+                entete = s.readline(2000)
+                debut, taille = s.tell(), os.fstat(s.fileno()).st_size
+                if taille - debut > 20_000_000:
+                    s.seek(taille - 20_000_000)
+                    s.readline()
+                r.append((entete + s.read(20_000_000)).decode('utf-8', 'replace'))
+        except OSError:
+            continue
+    return r, ''
+
+
+def lire():
+    r = {'type': 'kea', 'versions': {}}
+    for v, s in sorted(versions().items()):
+        t, racine, raison = charger(v, s)
+        nom, code = ('domain-name-servers', 6) if v == '4' else ('dns-servers', 23)
+        try:
+            res = []
+            for n, chemin in reseaux(racine, v):
+                propre = option(n, nom, code)
+                dns = next((d for d in (option(x, nom, code) for x in reversed(chemin)) if d is not None), [])
+                res.append({'reseau': str(reseau(n)), 'dns': dns, 'dns_propre': propre is not None,
+                            'plages': [bornes(p.get('pool').v) for p in (n.get('pools') or Noeud('[', [], 0, 0)).v if p.get('pool')]})
+            rsv = []
+            for x, _ in reservations(racine, v):
+                d = x.simple()
+                rsv.append({'ips': ips(x, v), 'mac': normal(d['hw-address']) if 'hw-address' in d else '', 'duid': normal(d['duid']) if 'duid' in d else '',
+                            'nom': str(d.get('hostname') or (option(x, 'host-name', 12) or [''])[0])})
+        except (ValueError, AttributeError, TypeError, KeyError) as e:
+            stop(f"Configuration de Kea non comprise ({s['conf']}) : {e}")
+        baux, note = lire_baux(racine, v)
+        r['versions'][v] = {'sha': hashlib.sha256(t.encode()).hexdigest(), 'raison': raison, 'reseaux': res, 'reservations': rsv, 'baux': baux or [], 'note': note}
+    print(json.dumps(r))
+
+
+# ---------- modification ----------
+
+def marge(t, i):
+    """Espaces au debut de la ligne ou se trouve la position i."""
+    return re.match(r'[ \t]*', t[t.rfind('\n', 0, i) + 1:])[0]
+
+
+def ecrire_objet(x, m):
+    return json.dumps(x, indent=2, ensure_ascii=False).replace('\n', '\n' + m)
+
+
+def inserer(t, parent, x):
+    """Ajoute une reservation dans un sous-reseau, sans toucher au reste du texte."""
+    l = parent.get('reservations')
+    if l is None:
+        m = marge(t, parent.v[0][1].debut)
+        i = parent.debut + 1
+        return f'{t[:i]}\n{m}"reservations": [\n{m}  {ecrire_objet(x, m + "  ")}\n{m}],{t[i:]}'
+    if l.v:
+        d = l.v[-1]
+        m = marge(t, d.debut)
+        return f'{t[:d.fin]},\n{m}{ecrire_objet(x, m)}{t[d.fin:]}'
+    m = marge(t, l.debut)
+    return f'{t[:l.debut]}[\n{m}  {ecrire_objet(x, m + "  ")}\n{m}]{t[l.fin:]}'
+
+
+def enlever(t, racine, v, x):
+    for s in [racine, *(s for s, _ in reseaux(racine, v))]:
+        l = s.get('reservations')
+        if l is None or x not in l.v:
+            continue
+        i = l.v.index(x)
+        if len(l.v) == 1:
+            return f'{t[:l.debut]}[ ]{t[l.fin:]}'
+        if i:
+            return t[:l.v[i - 1].fin] + t[x.fin:]
+        return t[:x.debut] + t[l.v[1].debut:]
+    raise AssertionError
+
+
+def valider(n, v):
+    if not isinstance(n, dict) or not all(isinstance(n.get(k, ''), str) for k in ('ip', 'mac', 'duid', 'nom')):
+        stop('Demande illisible')
+    ip, mac, duid, nom = (n.get(k, '').strip() for k in ('ip', 'mac', 'duid', 'nom'))
+    try:
+        if '%' in ip:
+            raise ValueError
+        ip = ipaddress.ip_address(ip)
+    except ValueError:
+        stop('Adresse IP invalide')
+    if str(ip.version) != v:
+        stop('Adresse IP invalide')
+    if mac and not MAC.fullmatch(mac) or duid and not DUID.fullmatch(duid):
+        stop('Identifiant de l\'appareil invalide')
+    if nom and not NOM.fullmatch(nom):
+        stop('Nom invalide : lettres sans accent, chiffres, tirets et points seulement')
+    return ip, mac, duid, nom
+
+
+def changer(t, v, ancien, neuf):
+    """Un seul changement. -> nouveau texte"""
+    racine = analyser(t).get(f'Dhcp{v}')
+    toutes = reservations(racine, v)
+    x = s_x = None
+    if ancien:
+        l = [(r, s) for r, s in toutes if str(ancien) in ips(r, v)]
+        if len(l) != 1:
+            stop(f'{ancien} : ' + ('plusieurs réservations pour cette adresse, à corriger dans le fichier' if l else 'cette réservation n\'existe plus') + '. Actualisez la page', 4)
+        x, s_x = l[0]
+    if neuf is None:
+        d = x.simple()
+        reste = [i for i in ips(x, v) if i != str(ancien)] if v == '6' else []
+        if reste or d.get('prefixes'):
+            d['ip-addresses'] = reste
+            return t[:x.debut] + ecrire_objet(d, marge(t, x.debut)) + t[x.fin:]
+        return enlever(t, racine, v, x)
+
+    ip, mac, duid, nom = neuf
+    cible = [(s, c) for s, c in reseaux(racine, v) if ip in reseau(s)]
+    if not cible:
+        stop(f'{ip} n\'appartient à aucun réseau de Kea')
+    s, chemin = max(cible, key=lambda c: reseau(c[0]).prefixlen)
+    r = reseau(s)
+    if v == '4' and r.prefixlen < 31 and ip in (r[0], r[-1]):
+        stop(f'{ip} est l\'adresse du réseau ou de diffusion')
+    if not reglage(chemin, 'reservations-in-subnet', True):
+        stop(f'Les réservations sont désactivées pour {r} dans la configuration de Kea')
+    dedans = any(ipaddress.ip_address(a) <= ip <= ipaddress.ip_address(b) for a, b in (bornes(p.get('pool').v) for p in (s.get('pools') or Noeud('[', [], 0, 0)).v))
+    if dedans and reglage(chemin, 'reservations-out-of-pool', False):
+        stop(f'{ip} est dans une plage dynamique, ce que votre configuration interdit pour une réservation (reservations-out-of-pool)')
+
+    d = x.simple() if x else {}
+    for vieux in ('client-id', 'circuit-id', 'flex-id'):
+        if vieux in d and (mac or duid):
+            stop(f'Cette réservation utilise un {vieux} : modifiez-la dans le fichier')
+    if v == '6' and duid:
+        d.pop('hw-address', None)
+        d['duid'] = duid
+    elif mac and not (x and 'duid' in d):
+        d['hw-address'] = mac
+    cle = next((k for k in ('hw-address', 'duid', 'client-id', 'circuit-id', 'flex-id') if k in d), None)
+    if not cle:
+        stop('Indiquez l\'adresse MAC de l\'appareil')
+    actifs = racine.get('host-reservation-identifiers')
+    if actifs and cle not in actifs.simple():
+        stop(f'Votre configuration de Kea ignore les réservations par {cle} : ajoutez-le à host-reservation-identifiers')
+    for y, s_y in toutes:
+        if y is x:
+            continue
+        dy = y.simple()
+        if str(ip) in ips(y, v):
+            stop(f"{ip} est déjà réservée à {dy.get('hostname') or dy.get('hw-address') or dy.get('duid') or 'un autre appareil'}")
+        if s_y is s and cle in dy and normal(dy[cle]) == normal(d[cle]):
+            stop(f"Cet appareil a déjà une réservation dans ce réseau : {', '.join(ips(y, v)) or 'sans adresse'}")
+    if nom:
+        d['hostname'] = nom
+    else:
+        d.pop('hostname', None)
+    if v == '4':
+        d['ip-address'] = str(ip)
+    else:
+        d['ip-addresses'] = [str(ip) if i == str(ancien) else i for i in ips(x, v)] if x else [str(ip)]
+        d['ip-addresses'] = list(dict.fromkeys(d['ip-addresses']))
+    if x and s_x in (None, s):
+        return t[:x.debut] + ecrire_objet(d, marge(t, x.debut)) + t[x.fin:]
+    if x and len(ips(x, v)) > 1:
+        stop('Cette réservation a plusieurs adresses : changez-la de réseau dans le fichier')
+    if x:
+        t = enlever(t, racine, v, x)
+        racine = analyser(t).get(f'Dhcp{v}')
+        s = next(n for n, _ in reseaux(racine, v) if reseau(n) == r)
+    return inserer(t, s, d)
+
+
+def sans_reservations(x):
+    if isinstance(x, dict):
+        return {k: sans_reservations(y) for k, y in x.items() if k != 'reservations'}
+    return [sans_reservations(y) for y in x] if isinstance(x, list) else x
+
+
+def deposer(f, t, modele):
+    """Ecrit t a cote de f, avec le proprietaire et les droits du modele. -> chemin temporaire"""
+    d, tmp = tempfile.mkstemp(dir=os.path.dirname(f), prefix='.unbound-gui-', suffix='.conf')
+    with os.fdopen(d, 'w', encoding='utf-8', newline='') as s:
+        s.write(t)
+        s.flush()
+        os.fchown(s.fileno(), modele.st_uid, modele.st_gid)
+        os.fchmod(s.fileno(), stat.S_IMODE(modele.st_mode))
+        os.fsync(s.fileno())
+    return tmp
+
+
+def verifier(v, s, f):
+    """kea-dhcpN -t, avec le compte de Kea : aucun fichier de root ne doit rester dans ses dossiers."""
+    p = subprocess.run([f'/usr/sbin/kea-dhcp{v}', '-t', f], user=s['uid'], group=s['gid'], extra_groups=s['groupes'], cwd='/',
+                       env={'PATH': os.environ['PATH'], 'LC_ALL': 'C', **s['env'], 'KEA_LOCKFILE_DIR': 'none'}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    return '' if p.returncode == 0 else p.stdout.decode(errors='replace').strip().splitlines()[-1][:400] if p.stdout.strip() else f'code {p.returncode}'
+
+
+def recharger(s):
+    """SIGHUP : Kea relit son fichier sans s'arreter. S'il s'arretait, on le verrait ici."""
+    os.kill(s['pid'], signal.SIGHUP)
+    for _ in range(12):
+        time.sleep(0.25)
+        try:
+            if open(f"/proc/{s['pid']}/stat").read().rsplit(')', 1)[1].split()[0] == 'Z':
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def modifier():
+    os.umask(0o077)
+    try:
+        q = json.loads(sys.stdin.buffer.read(100_001).decode()) if not sys.stdin.isatty() else {}
+        demandes = [(c['version'], c['ancien'], c['neuf']) for c in q['changements']]
+        shas = dict(q['sha'])
+        assert 0 < len(demandes) <= 20 and all(v in ('4', '6') and (a or n) for v, a, n in demandes)
+    except (ValueError, KeyError, TypeError, AssertionError, RecursionError):
+        stop('Demande illisible')
+    verrou = open('/run/unbound-gui-dhcp.lock', 'w')
+    for _ in range(80):
+        try:
+            fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            time.sleep(0.25)
+    else:
+        stop('Une autre modification est en cours')
+
+    kea, prets, tmp = versions(), {}, []
+    try:
+        for v, ancien, neuf in demandes:
+            if v not in kea:
+                stop(f'Kea pour IPv{v} n\'est pas en marche sur ce serveur')
+            if v not in prets:
+                t, _, raison = charger(v, kea[v])
+                if raison:
+                    stop(raison)
+                if hashlib.sha256(t.encode()).hexdigest() != shas.get(v):
+                    stop('La configuration de Kea a changé entre-temps. Actualisez la page', 4)
+                prets[v] = [t, t]
+            try:
+                a = ipaddress.ip_address(ancien) if ancien else None
+            except ValueError:
+                stop('Demande illisible')
+            prets[v][1] = changer(prets[v][1], v, a, valider(neuf, v) if neuf else None)
+
+        prets = {v: x for v, x in prets.items() if x[0] != x[1]}
+        for v, x in prets.items():
+            if sans_reservations(analyser(x[0]).simple()) != sans_reservations(analyser(x[1]).simple()):
+                stop('Modification inattendue : rien n\'a été changé')
+            f = kea[v]['conf']
+            x.append(deposer(f, x[1], os.stat(f)))
+            tmp.append(x[2])
+            e = verifier(v, kea[v], x[2])
+            if e:
+                stop(f'Kea refuse cette modification, rien n\'a été changé : {e}', 3)
+
+        if prets:
+            os.makedirs(SAUVE, mode=0o700, exist_ok=True)
+            os.chmod(SAUVE, 0o700)
+        quand = time.strftime('%Y%m%d-%H%M%S')
+        for v, x in prets.items():
+            with open(f'{SAUVE}/{quand}-kea-dhcp{v}.conf', 'w', encoding='utf-8', newline='') as s:
+                s.write(x[0])
+            vieux = sorted(n for n in os.listdir(SAUVE) if n.endswith(f'-kea-dhcp{v}.conf'))
+            for n in vieux[:-GARDE]:
+                os.unlink(f'{SAUVE}/{n}')
+        for v, x in prets.items():
+            os.replace(x[2], kea[v]['conf'])
+        for v in prets:
+            if not recharger(kea[v]):
+                for w, x in prets.items():
+                    f = kea[w]['conf']
+                    os.replace(deposer(f, x[0], os.stat(f)), f)
+                    if os.path.isdir('/run/systemd/system'):
+                        subprocess.run(['systemctl', 'restart', f'kea-dhcp{w}-server'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                stop(f'Kea pour IPv{v} s\'est arrêté : l\'ancienne configuration est remise. Vérifiez son état : systemctl status kea-dhcp{v}-server', 5)
+    finally:
+        for f in tmp:
+            if os.path.exists(f):
+                os.unlink(f)
+    print('ok')
+
+
+if __name__ == '__main__':
+    os.environ['PATH'] = '/usr/sbin:/usr/bin:/sbin:/bin'
+    if sys.argv[1:] == ['lire']:
+        lire()
+    elif sys.argv[1:] == ['modifier']:
+        modifier()
+    elif sys.argv[1:] == ['present']:
+        sys.exit(0 if versions() else 1)
+    else:
+        stop('Commande refusee')

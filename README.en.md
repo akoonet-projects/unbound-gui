@@ -28,7 +28,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 
 - **Local names**: search, add, edit and delete entries in `a-records.conf`, grouped by domain. Your comments are kept and likely typos are flagged.
 - **Reverse lookups**: find a name from an IP address.
-- **Devices** (optional): connect your DHCP server to see the devices on the network, name them in the statistics and spot address conflicts.
+- **Devices** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations.
 - **Blacklist**: block a domain by hand, subscribe to lists updated every night, add exceptions.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
@@ -99,7 +99,12 @@ About the copy:
 
 ## Connecting a DHCP server
 
-Optional, for **ISC dhcpd**, IPv4 and IPv6 (`dhcpd.conf` and `dhcpd6.conf`). The interface reads its configuration and leases, **and cannot change them**:
+Optional, for IPv4 and IPv6:
+
+- **Kea**: reading, and editing reservations;
+- **ISC dhcpd** (`dhcpd.conf` and `dhcpd6.conf`): read-only.
+
+If both are installed, the agent picks Kea as soon as it is running. To connect your server:
 
 1. In the Appareils tab, click « Relier un serveur DHCP » and enter its address.
 2. Run the command shown, as root, on the DHCP server.
@@ -114,10 +119,22 @@ The device list is read each time it is shown and is not stored by the interface
 
 ![Devices](docs/screenshots/appareils.png)
 
+### Managing Kea reservations
+
+In the Appareils tab, « Réserver » (reserve) fixes the address of a device that is already connected. « Ajouter une réservation » (add), « Modifier » (edit) and « Supprimer » (delete) do the rest. The address may be inside a dynamic range: Kea will not give it to any other device.
+
+![Reservation](docs/screenshots/reservation.png)
+
+- The agent only changes reservations, in Kea's configuration file. The rest of the file and your comments are kept.
+- Kea checks the new configuration before it replaces the old one, then reloads it without stopping. If Kea did stop, the old one would be put back.
+- The last 20 versions are kept on the DHCP server, in `/var/backups/unbound-gui-dhcp`.
+- In IPv6, a device is recognised by its DUID, or by its MAC address if it sends it.
+- Ranges, options and networks are still edited in the file. Reservations kept in a database or in an included file (`<?include`) cannot be edited here.
+
 To remove the agent from the DHCP server:
 
 ```bash
-rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent
+rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent /usr/local/sbin/unbound-gui-kea
 userdel unboundgui-dhcp
 rm -rf /var/lib/unbound-gui-dhcp
 ```
@@ -231,6 +248,7 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 
 - **Do not expose the interface to the Internet**: whoever gets in controls your DNS. Without HTTPS, the password travels in clear text on your network: put the interface behind an HTTPS proxy, then set `HTTPS=oui`.
 - The SSH key only allows reading Unbound's configuration (without keys), status, statistics and log, updating `root.hints`, restarting Unbound, and applying a checked change. The agent repeats the check itself: it only accepts the expected directives.
+- On the DHCP server, the same key only allows reading the configuration without its passwords, the leases and, with Kea, editing reservations.
 - After 8 rejected passwords from one address, you have to wait 5 minutes. A session lasts 7 days at most, and 12 hours without activity; « Se déconnecter » (log out) really closes it, even if its cookie was copied.
 - Python packages are pinned with their hashes (`requirements.txt`), and each version is checked against known vulnerabilities. `./install.sh` also pulls the latest Python image: run it again from time to time, even without a new version.
 - A server's key is remembered on first connection; if it changes later, the interface refuses to connect.

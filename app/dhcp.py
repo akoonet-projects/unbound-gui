@@ -1,5 +1,6 @@
-"""Lecture de la configuration et des baux d'ISC dhcpd, IPv4 et IPv6. Aucune ecriture."""
+"""Configuration et baux d'ISC dhcpd ou de Kea, IPv4 et IPv6."""
 import calendar
+import csv
 import ipaddress
 import re
 import time
@@ -176,18 +177,64 @@ def lire_baux6(texte, maintenant=None):
     return [b for b in baux.values() if b['actif'] and (b['fin'] is None or b['fin'] > maintenant)]
 
 
+def lire_baux_kea(fichiers, v, maintenant=None):
+    """Fichiers CSV de Kea, du plus ancien au plus recent : la derniere ligne d'une adresse compte."""
+    maintenant, baux = maintenant or time.time(), {}
+    for texte in fichiers:
+        for l in csv.DictReader(texte.splitlines()):
+            a = ip(l.get('address') or '')
+            if not a or (l.get('lease_type') or '0') != '0':      # prefixes delegues : pas des appareils
+                continue
+            try:
+                duree, fin, etat = int(l['valid_lifetime']), int(l['expire']), int(l.get('state') or 0)
+            except (KeyError, TypeError, ValueError):
+                continue
+            duid = (l.get('duid') or '').lower() if v == '6' else ''
+            mac = (l.get('hwaddr') or '').lower()
+            if not mac and duid:
+                try:
+                    mac = mac_du_duid(bytes.fromhex(duid.replace(':', '')))
+                except ValueError:
+                    duid = ''
+            nom = re.sub(r'&#x([0-9a-fA-F]{2})', lambda m: chr(int(m[1], 16)), l.get('hostname') or '')
+            baux[a] = {'ip': a, 'mac': mac, 'nom': propre(nom), 'fin': None if duree == 0xffffffff else fin, 'duid': duid, 'actif': etat == 0 and duree > 0}
+    return [b for b in baux.values() if b.pop('actif') and (b['fin'] is None or b['fin'] > maintenant)]
+
+
+def lire_kea(x, maintenant=None):
+    """Reponse de l'agent pour Kea. -> config (comme lire_config), baux, remarques, droits d'ecriture"""
+    c, baux, notes, droits = {'reservations': [], 'plages': [], 'dns': []}, [], [], {}
+    for v, d in x['versions'].items():
+        if v not in ('4', '6'):
+            continue
+        baux += lire_baux_kea(d['baux'], v, maintenant)
+        notes += [t for t in (d['note'], d['raison']) if t]
+        droits[v] = '' if d['raison'] else d['sha']
+        for s in d['reseaux']:
+            c['plages'] += s['plages']
+            if s['plages'] or s['dns_propre']:
+                c['dns'].append({'reseau': str(ipaddress.ip_network(s['reseau'])), 'serveurs': s['dns']})
+        for r in d['reservations']:
+            c['reservations'] += [{'ip': ip(a), 'mac': r['mac'], 'duid': r['duid'], 'nom': propre(r['nom'])} for a in r['ips'] if ip(a)]
+    par_duid = {b['duid']: b['mac'] for b in baux if b['duid'] and b['mac']}
+    for r in c['reservations']:
+        if not r['mac'] and r['duid']:
+            r['mac'] = par_duid.get(r['duid']) or mac_du_duid(bytes.fromhex(r['duid'].replace(':', '')))
+    return c, baux, notes, droits
+
+
 def appareils(config, baux):
     """Une ligne par adresse IPv4, avec les adresses IPv6 du meme appareil. Si une adresse reservee
     est prise par un autre, les deux figurent : d'abord celui qui l'utilise vraiment."""
     r = [{**x, 'reserve': True, 'fin': None} for x in config['reservations']]
     connus = {(x['ip'], x['mac']) for x in r}
-    r += [{'ip': b['ip'], 'mac': b['mac'], 'nom': b['nom'], 'reserve': False, 'fin': b['fin']} for b in baux if (b['ip'], b['mac']) not in connus]
+    r += [{'ip': b['ip'], 'mac': b['mac'], 'nom': b['nom'], 'duid': b.get('duid', ''), 'reserve': False, 'fin': b['fin']} for b in baux if (b['ip'], b['mac']) not in connus]
     r.sort(key=lambda x: (*cle_tri(x['ip']), x['reserve']))
     lignes = [{**x, 'ip6': []} for x in r if ':' not in x['ip']]
     for x in r:
         if ':' not in x['ip']:
             continue
-        a = {'ip': x['ip'], 'reserve': x['reserve'], 'fin': x['fin']}
+        a = {'ip': x['ip'], 'reserve': x['reserve'], 'fin': x['fin'], 'duid': x.get('duid', '')}
         meme = next((l for l in lignes if (x['mac'] and l['mac'] == x['mac']) or (x['reserve'] and l['reserve'] and x['nom'] and l['nom'] == x['nom'])), None)
         if meme:
             meme['ip6'].append(a)
@@ -209,7 +256,7 @@ def sans_reservations(debut, fin, reservees):
     return lignes
 
 
-def alertes(config, noms, serveurs, baux=()):
+def alertes(config, noms, serveurs, baux=(), kea=False):
     """noms : {nom local: [adresses]} ; serveurs : {adresse: nom} des serveurs Unbound geres."""
     r = []
     reserves = {x['ip'] for x in config['reservations']}
@@ -219,6 +266,7 @@ def alertes(config, noms, serveurs, baux=()):
 
     def plage(i):
         return next((p for p in plages if ip(i) and p[0] <= cle_tri(i) <= p[1]), None)
+    conseil = 'Réservez-la ci-dessous' if kea else 'Choisissez une adresse hors de cette plage'
     exposes = {}                          # une seule alerte par plage, meme pour beaucoup de noms
     for nom, ips in noms.items():
         for i in ips:
@@ -228,17 +276,18 @@ def alertes(config, noms, serveurs, baux=()):
     for (a, b), l in exposes.items():
         suite = f' et {len(l) - 5} autres' if len(l) > 5 else ''
         if len(l) == 1:
-            r.append(f'{l[0]} est dans une plage dynamique ({a} à {b}) : le DHCP peut donner cette adresse à un autre appareil. Choisissez une adresse hors de cette plage.')
+            r.append(f'{l[0]} est dans une plage dynamique ({a} à {b}) : le DHCP peut donner cette adresse à un autre appareil. {conseil}.')
         else:
-            r.append(f"{len(l)} noms locaux pointent vers une plage dynamique ({a} à {b}) : le DHCP peut donner leur adresse à d'autres appareils. Choisissez des adresses hors de cette plage. Noms concernés : {', '.join(l[:5])}{suite}.")
+            r.append(f"{len(l)} noms locaux pointent vers une plage dynamique ({a} à {b}) : le DHCP peut donner leur adresse à d'autres appareils. {conseil.replace('-la', '-les').replace('une adresse', 'des adresses')}. Noms concernés : {', '.join(l[:5])}{suite}.")
+    # Kea ne donne jamais a un autre une adresse reservee, meme dans une plage.
     # En IPv4, ISC dhcpd peut donner une adresse reservee si elle est aussi dans une plage.
     # En IPv6, il exclut lui-meme les fixed-address6 (dhcpd.conf(5), range6).
     dedans, en_cours = {}, {b['ip']: b for b in baux}
     for x in config['reservations']:
         p, b = plage(x['ip']), en_cours.get(x['ip'])
         if b and b['mac'] and x['mac'] and b['mac'] != x['mac']:
-            r.append(f"{x['ip']} est réservée à {x['nom']}, mais utilisée par {b['nom'] or b['mac']} : conflit d'adresse possible. Choisissez une adresse hors des plages dynamiques.")
-        if p and ':' not in x['ip']:
+            r.append(f"{x['ip']} est réservée à {x['nom']}, mais utilisée par {b['nom'] or b['mac']} : conflit d'adresse possible. {'Reconnectez cet appareil au réseau : Kea lui donnera une autre adresse.' if kea else 'Choisissez une adresse hors des plages dynamiques.'}")
+        if p and not kea and ':' not in x['ip']:
             dedans.setdefault((p[2], p[3]), []).append(x)
     for (a, b), l in dedans.items():
         noms_l = ', '.join(f"{x['nom']} ({x['ip']})" for x in l[:8]) + (f' et {len(l) - 8} autres' if len(l) > 8 else '')

@@ -1,11 +1,18 @@
 #!/bin/bash
-# Agent installe sur le serveur DHCP (ISC dhcpd), lance en root via sudo par la
-# cle SSH de l'interface. Une seule commande, en lecture seule :
-#   lire -> configuration de dhcpd (secrets masques) puis baux, en IPv4 et en IPv6
+# Agent installe sur le serveur DHCP, lance en root via sudo par la cle SSH de
+# l'interface. Deux commandes :
+#   lire     -> dhcpd : configuration (secrets masques) puis baux, en IPv4 et en IPv6
+#               Kea : reseaux, reservations et baux, lus par unbound-gui-kea
+#   modifier <- Kea seulement : ajouter, changer ou supprimer des reservations
 set -uo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 erreur() { echo "$1" >&2; exit 1; }
-[ "${1:-}" = lire ] || erreur "Commande refusee"
+KEA=/usr/local/sbin/unbound-gui-kea
+case "${1:-}" in
+  modifier) [ -x "$KEA" ] || erreur "Seul Kea peut etre modifie"; exec python3 -I "$KEA" modifier ;;
+  lire) if [ -x "$KEA" ] && python3 -I "$KEA" present; then exec python3 -I "$KEA" lire; fi ;;
+  *) erreur "Commande refusee" ;;
+esac
 
 CONF4=/etc/dhcp/dhcpd.conf BAUX4=/var/lib/dhcp/dhcpd.leases
 CONF6=/etc/dhcp/dhcpd6.conf BAUX6=/var/lib/dhcp/dhcpd6.leases
@@ -22,7 +29,7 @@ for p in $(pgrep -x dhcpd); do
     esac
   done
 done
-[ -f "$CONF4" ] || [ -f "$CONF6" ] || erreur "Configuration de dhcpd introuvable : $CONF4 ou $CONF6"
+[ -f "$CONF4" ] || [ -f "$CONF6" ] || erreur "Aucun serveur DHCP trouve : ni Kea en marche, ni configuration de dhcpd ($CONF4 ou $CONF6)"
 
 # Suit les lignes include, sans boucle
 declare -A VUS=()

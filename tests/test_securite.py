@@ -280,7 +280,7 @@ def test_commande():
     A.liaison.cache_clear()
     assert A.liaison() == r.data          # la meme apres un redemarrage
     with tarfile.open(fileobj=io.BytesIO(r.data)) as t:
-        assert {'setup.sh', 'unbound-gui-agent', 'importer.awk', 'setup-dhcp.sh', 'unbound-gui-dhcp-agent'} == set(t.getnames())
+        assert {'setup.sh', 'unbound-gui-agent', 'importer.awk', 'setup-dhcp.sh', 'unbound-gui-dhcp-agent', 'unbound-gui-kea'} == set(t.getnames())
 
 
 def test_hote_falsifie(monkeypatch):

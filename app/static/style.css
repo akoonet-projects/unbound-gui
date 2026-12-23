@@ -75,3 +75,4 @@ td.actions button+button,.serre .fin button+button{margin-left:10px}td.actions{p
 ul{margin:6px 0 0;padding-left:20px}li{margin:4px 0}p.note{display:block;padding:8px 12px}
 .carte>button.principal{margin-top:4px}
 .pays{margin-top:22px}.barres.large>div{grid-template-columns:170px 1fr;padding:6px 0}.barres .exemples{grid-column:2;overflow-wrap:anywhere;margin-top:-6px}.pays .barres+.aide{margin-top:12px}@media(max-width:760px){.barres.large>div{grid-template-columns:1fr}.barres .exemples{grid-column:1}}
+.entier{white-space:nowrap}

@@ -78,7 +78,7 @@ function editerNom(n, domaine, appareil) {
     champ('f-aaaa', 'Adresse IPv6', v.aaaa.join(' '), 'Pour plusieurs adresses, séparez-les par un espace.', true),
     caseC('f-sous', 'Répondre aussi pour les sous-domaines', !v.type || v.type === 'redirect', 'Type redirect. Décochez pour ne répondre qu\'au nom exact.'),
     caseC('f-inv', 'Créer la résolution inverse', v.inverse, 'Retrouver le nom court à partir de l\'adresse IP.'),
-    appareil && !appareil.reserve && h('p', { class: 'note espace' }, 'Cette adresse n\'est pas réservée dans le DHCP : elle peut passer à un autre appareil. Réservez-la d\'abord, hors de la plage dynamique.')
+    appareil && !appareil.reserve && h('p', { class: 'note espace' }, 'Cette adresse n\'est pas réservée dans le DHCP : elle peut passer à un autre appareil. ' + (baux && baux.type === 'kea' ? 'Réservez-la d\'abord.' : 'Réservez-la d\'abord, hors de la plage dynamique.'))
   ], 'Enregistrer', b => agir(b, 'nom', { ancien: n && n.nom, nom: $('#f-nom').value.trim(), a: mots($('#f-a').value), aaaa: mots($('#f-aaaa').value), sous_domaines: $('#f-sous').checked, inverse: $('#f-inv').checked }, 'Nom enregistré'));
 }
 function confirmer(titre, texte, valider, chemin, corps, ok) {
@@ -169,9 +169,33 @@ let baux = null;                            // derniere lecture, gardee en memoi
 const lireBaux = async () => { baux = await api('dhcp'); return baux; };
 function relierDhcp(s) {
   boite(s ? 'Serveur DHCP' : 'Relier un serveur DHCP', [
-    h('p', { class: 'aide' }, 'ISC dhcpd uniquement, IPv4 et IPv6. L\'interface lit sa configuration et ses baux, sans pouvoir les modifier.'),
+    h('p', { class: 'aide' }, 'Kea ou ISC dhcpd, en IPv4 et IPv6. Avec Kea, vous pourrez aussi gérer les réservations ; dhcpd est seulement lu.'),
     champ('q-ip', 'Adresse IP du serveur DHCP', s && s.hote, null, true), champ('q-port', 'Port SSH', String(s ? s.port : 22), null, true)
   ], 'Enregistrer', async () => { await api('dhcp', { adresse: $('#q-ip').value.trim(), port: $('#q-port').value.trim() }); dessiner(); });
+}
+/* a : appareil de la liste ; sans lui, nouvelle reservation */
+function editerReservation(a) {
+  const d = baux.droits, r6 = a ? a.ip6.filter(x => x.reserve) : [], v6 = r6[0] || (a && a.ip6[0]) || {}, r4 = a && a.ip && a.reserve ? a.ip : '', modif = r4 || r6.length;
+  const v = a || { nom: '', mac: '', ip: '' };
+  const envoyer = async () => {
+    const val = id => $(id) ? $(id).value.trim() : '';
+    await api('dhcp/reservation', { droits: d, ancien: modif ? { ip: d['4'] ? r4 : '', ip6: d['6'] ? r6.slice(0, 1).map(x => x.ip) : [] } : null, neuf: { nom: val('#r-nom'), mac: val('#r-mac'), ip: val('#r-ip'), ip6: val('#r-ip6'), duid: val('#r-duid') } });
+    avis('Réservation enregistrée dans Kea'); dessiner();
+  };
+  boite(modif ? 'Modifier la réservation' : a ? 'Réserver une adresse' : 'Ajouter une réservation', [
+    champ('r-nom', 'Nom', modif ? v.nom : etiquette(v.nom), 'Facultatif. Lettres sans accent, chiffres et tirets.'), champ('r-mac', 'Adresse MAC', v.mac, 'Exemple : 00:11:22:33:44:55', true),
+    d['4'] ? champ('r-ip', 'Adresse IPv4', v.ip, 'Elle peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.', true) : null,
+    d['6'] ? [champ('r-ip6', 'Adresse IPv6', modif && !r6.length ? '' : v6.ip, 'Facultatif.', true), champ('r-duid', 'Identifiant IPv6 (DUID)', v6.duid, 'Facultatif. S\'il est vide, l\'adresse MAC est utilisée ; certains appareils ne la transmettent pas en IPv6.', true)] : null,
+    h('p', { class: 'aide espace' }, 'Si l\'adresse change, l\'appareil la prendra au renouvellement de son bail, ou en se reconnectant au réseau.')
+  ], 'Enregistrer', async b => { b.disabled = true; try { await envoyer(); } finally { b.disabled = false; } });
+}
+function supprimerReservation(a) {
+  const d = baux.droits, ancien = { ip: d['4'] && a.ip && a.reserve ? a.ip : '', ip6: d['6'] ? a.ip6.filter(x => x.reserve).map(x => x.ip) : [] };
+  const i = [ancien.ip, ...ancien.ip6].filter(Boolean);
+  boite('Supprimer la réservation ?', h('p', {}, `${a.nom || a.mac || 'Cet appareil'} n'aura plus d'adresse fixe : ${i.join(', ')} pourra être donnée à un autre appareil si elle est dans une plage dynamique.`), 'Supprimer', async () => {
+    await api('dhcp/reservation', { droits: d, ancien, neuf: null });
+    avis('Réservation supprimée de Kea'); dessiner();
+  }, true);
 }
 /* nom d'appareil -> etiquette DNS : « iPhone de Léa » -> iphone-de-lea */
 const etiquette = nom => nom.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -335,24 +359,27 @@ const VUES = {
     const montrer = x => {
       if (!x.serveur) return z.replaceChildren(h('section', { class: 'carte' }, h('h2', {}, 'Appareils du réseau'), h('p', {}, 'En reliant votre serveur DHCP, vous verrez ici les appareils connectés et leurs réservations. Ils porteront aussi leur nom dans les statistiques.'), h('button', { class: 'principal', onclick: () => relierDhcp() }, 'Relier un serveur DHCP')));
       const reglages = h('span', { class: 'fin' }, h('button', { class: 'lien', onclick: () => relierDhcp(x.serveur) }, 'Modifier'), h('button', { class: 'lien danger', onclick: () => boite('Retirer le serveur DHCP ?', h('p', {}, 'Les appareils ne seront plus affichés ici. Le serveur DHCP lui-même n\'est pas modifié.'), 'Retirer', async () => { await api('dhcp', { supprimer: true }); baux = null; dessiner(); }, true) }, 'Retirer'));
-      const pied = h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, 'Serveur DHCP ' + x.serveur.hote), reglages), x.erreur ? h('p', { class: 'erreur' }, x.erreur) : null,
+      const pied = h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, `Serveur DHCP ${x.serveur.hote}${x.type ? x.type === 'kea' ? ' (Kea)' : ' (ISC dhcpd)' : ''}`), reglages), x.erreur ? h('p', { class: 'erreur' }, x.erreur) : null,
         h('p', { class: 'aide' }, 'Commande à lancer en root sur ce serveur, pour le relier ou mettre à jour son agent :'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, x.commande)), h('button', { onclick: copier }, 'Copier la commande'));
       if (x.erreur) return z.replaceChildren(pied);
       const locaux = new Map();
       for (const n of D.noms) for (const i of [...n.a, ...n.aaaa]) locaux.set(i, [...(locaux.get(i) || []), n.nom]);
+      const fixe = a => a.reserve || a.ip6.some(x => x.reserve);
+      const ecrire = Object.values(x.droits).some(Boolean);
       const nomsDe = a => [...new Set([a.ip, ...a.ip6.map(x => x.ip)].flatMap(i => locaux.get(i) || []))];
       const corps = h('tbody');
       const maj = () => {
         const l = x.appareils.filter(a => garde(a.nom, a.ip, a.mac, ...a.ip6.map(x => x.ip), ...nomsDe(a)));
-        corps.replaceChildren(...l.map(a => h('tr', {}, h('td', {}, a.nom || h('span', { class: 'aide' }, 'Sans nom')), h('td', {}, a.ip && h('span', { class: 'mono' }, a.ip), a.ip6.map(x => h('span', { class: 'mono aide', title: x.reserve ? 'Réservée' : x.fin ? 'Bail jusqu\'au ' + quand(x.fin * 1000) : '' }, x.ip))), h('td', {}, h('span', { class: 'mono' }, a.mac)),
+        corps.replaceChildren(...l.map(a => h('tr', {}, h('td', {}, a.nom || h('span', { class: 'aide' }, 'Sans nom')), h('td', {}, a.ip && h('span', { class: 'mono' }, a.ip), a.ip6.map(x => h('span', { class: 'mono aide', title: x.reserve ? 'Réservée' : x.fin ? 'Bail jusqu\'au ' + quand(x.fin * 1000) : '' }, x.ip))), h('td', { class: 'entier' }, h('span', { class: 'mono' }, a.mac)),
           h('td', {}, a.reserve ? h('span', { class: 'note local' }, 'Réservée') : h('span', { class: 'aide' }, a.fin ? 'Bail jusqu\'au ' + quand(a.fin * 1000) : 'Bail sans fin')),
           h('td', {}, nomsDe(a).map(n => h('span', { class: 'mono' }, n))),
-          h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': 'Créer un nom local pour ' + (a.nom || a.ip || a.ip6[0].ip), onclick: () => editerNom(null, domaineCourant(), { ...a, etiquette: etiquette(a.nom) }) }, 'Créer un nom')))));
+          h('td', { class: 'actions' }, ecrire && h('button', { class: 'lien', 'aria-label': (fixe(a) ? 'Modifier la réservation de ' : 'Réserver une adresse pour ') + (a.nom || a.ip || a.ip6[0].ip), onclick: () => editerReservation(a) }, fixe(a) ? 'Modifier' : 'Réserver'), ' ', ecrire && fixe(a) && h('button', { class: 'lien danger', 'aria-label': 'Supprimer la réservation de ' + (a.nom || a.ip || a.ip6[0].ip), onclick: () => supprimerReservation(a) }, 'Supprimer'), ' ', h('button', { class: 'lien', 'aria-label': 'Créer un nom local pour ' + (a.nom || a.ip || a.ip6[0].ip), onclick: () => editerNom(null, domaineCourant(), { ...a, etiquette: etiquette(a.nom) }) }, 'Créer un nom')))));
         if (!l.length) corps.append(h('tr', {}, h('td', { colspan: 6, class: 'vide' }, x.appareils.length ? 'Aucun appareil ne correspond à cette recherche.' : 'Aucun bail en cours ni réservation.')));
       };
       maj();
       z.replaceChildren(...(x.alertes.length ? [h('section', { class: 'bandeau carte' }, h('h2', {}, pl(x.alertes.length, 'point à vérifier', 'points à vérifier')), h('ul', {}, x.alertes.map(a => a.code === undefined ? h('li', {}, a) : h('li', {}, a.texte, h('pre', { tabindex: 0 }, (a.code || '(aucune : toutes les adresses de la plage sont réservées)').split('\n').map(l => h('span', {}, l)))))))] : []),
-        h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche('Chercher un appareil ou une adresse', maj), h('span', { class: 'aide' }, pl(x.appareils.length, 'appareil', 'appareils'))),
+        h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche('Chercher un appareil ou une adresse', maj), h('span', { class: 'aide' }, pl(x.appareils.length, 'appareil', 'appareils')), ecrire && h('button', { class: 'principal fin', onclick: () => editerReservation() }, 'Ajouter une réservation')),
+          x.notes.map(n => h('p', { class: 'aide' }, n)),
           h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, ['Appareil', 'Adresse IP', 'Adresse MAC', 'Adresse', 'Noms locaux', ''].map((t, i) => h('th', {}, i === 3 ? 'Attribution' : t)))), corps))), pied);
     };
     lireBaux().then(montrer).catch(e => z.replaceChildren(h('section', { class: 'carte' }, h('p', { class: 'erreur' }, e.message))));

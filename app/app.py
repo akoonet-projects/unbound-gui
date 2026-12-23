@@ -39,7 +39,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.6'
+VERSION = '2026.12.7'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -957,7 +957,7 @@ def liaison():
     au bit pres, pour que l'empreinte de la commande affichee reste valable."""
     b = io.BytesIO()
     with tarfile.open(fileobj=b, mode='w', format=tarfile.USTAR_FORMAT) as t:
-        for nom in ('importer.awk', 'setup-dhcp.sh', 'setup.sh', 'unbound-gui-agent', 'unbound-gui-dhcp-agent'):
+        for nom in ('importer.awk', 'setup-dhcp.sh', 'setup.sh', 'unbound-gui-agent', 'unbound-gui-dhcp-agent', 'unbound-gui-kea'):
             c = (AGENTS / nom).read_bytes()
             i = tarfile.TarInfo(nom)
             i.size = len(c)
@@ -1368,7 +1368,7 @@ def redemarrer():
     return jsonify(resultats=res)
 
 
-# ---------- serveur DHCP (lecture seule) ----------
+# ---------- serveur DHCP : ISC dhcpd en lecture seule, ou Kea ----------
 
 def adresses_dns():
     """{adresse: serveur} : adresses d'ecoute des serveurs Unbound, IPv4 et IPv6."""
@@ -1391,25 +1391,30 @@ def adresses_dns():
 def dhcp():
     """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
     s = lire_json('dhcp.json', None)
-    r = {'serveur': s, 'commande': commande('setup-dhcp.sh'), 'erreur': '', 'appareils': [], 'alertes': []}
+    r = {'serveur': s, 'commande': commande('setup-dhcp.sh'), 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}}
     if not s:
         return jsonify(r)
     try:
         texte = ssh_vers(s, 'unboundgui-dhcp', 'lire').decode('utf-8', 'replace')
-        x = re.split(r'^#=(\w+)=#$', texte, flags=re.M)
-        x = dict(zip(x[1::2], x[2::2]))
-        if not {'conf4', 'baux4', 'conf6', 'baux6', 'fin'} <= set(x):
-            raise ValueError('réponse incomplète, relancez la commande ci-dessous')
-        c4, c6 = H.lire_config(x['conf4']), H.lire_config(x['conf6'])
-        c = {k: c4[k] + c6[k] for k in c4}
-        baux = H.lire_baux(x['baux4']) + H.lire_baux6(x['baux6'])
+        if texte.startswith('{'):
+            r['type'] = 'kea'
+            c, baux, r['notes'], r['droits'] = H.lire_kea(json.loads(texte))
+        else:
+            r['type'] = 'dhcpd'
+            x = re.split(r'^#=(\w+)=#$', texte, flags=re.M)
+            x = dict(zip(x[1::2], x[2::2]))
+            if not {'conf4', 'baux4', 'conf6', 'baux6', 'fin'} <= set(x):
+                raise ValueError('réponse incomplète, relancez la commande ci-dessous')
+            c4, c6 = H.lire_config(x['conf4']), H.lire_config(x['conf6'])
+            c = {k: c4[k] + c6[k] for k in c4}
+            baux = H.lire_baux(x['baux4']) + H.lire_baux6(x['baux6'])
         r['appareils'] = H.appareils(c, baux)
         ok = [x['f'] for x in lire_tous().values() if x['ok']]
         noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok else {}
-        r['alertes'] = H.alertes(c, noms, adresses_dns(), baux)
+        r['alertes'] = H.alertes(c, noms, adresses_dns(), baux, r['type'] == 'kea')
     except (Injoignable, Rejet) as e:
         r['erreur'] = str(e)
-    except (ValueError, RecursionError, IndexError) as e:
+    except (ValueError, RecursionError, IndexError, KeyError, TypeError, AttributeError) as e:
         r['erreur'] = f'Configuration DHCP illisible : {e}'
     return jsonify(r)
 
@@ -1426,6 +1431,55 @@ def dhcp_regler():
         if ancien and ancien != neuf and ancien not in SERVEURS.values():
             oublier_cle(ancien)
         ecrire_json('dhcp.json', neuf)
+    return jsonify(ok=True)
+
+
+def reservation_demandee(x):
+    """Controle la saisie, puis la traduit en changements pour l'agent, qui la controle a son tour."""
+    def texte(d, cle):
+        return str(d.get(cle) or '').strip()
+
+    ancien, neuf = x.get('ancien') or {}, x.get('neuf') or {}
+    if not isinstance(ancien, dict) or not isinstance(neuf, dict):
+        raise Refus('Demande invalide')
+    mac = re.sub(r'[-:. ]', '', texte(neuf, 'mac').lower())
+    if mac and not re.fullmatch(r'[0-9a-f]{12}', mac):
+        raise Refus('Adresse MAC invalide. Exemple : 00:11:22:33:44:55')
+    duid = re.sub(r'[-:. ]', '', texte(neuf, 'duid').lower())
+    if duid and not re.fullmatch(r'(?:[0-9a-f]{2}){3,128}', duid):
+        raise Refus('Identifiant IPv6 (DUID) invalide')
+    nom = texte(neuf, 'nom').rstrip('.')
+    if nom and not re.fullmatch(r'[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?', nom):
+        raise Refus('Nom invalide : lettres sans accent, chiffres, tirets et points seulement')
+    if neuf and not texte(neuf, 'ip') and not texte(neuf, 'ip6'):
+        raise Refus('Indiquez une adresse IPv4 ou IPv6')
+    r = []
+    for v, cle in (('4', 'ip'), ('6', 'ip6')):
+        avant = ancien.get(cle) or []
+        avant = [R.ip_valide(i, int(v)) for i in ([avant] if isinstance(avant, str) else avant)][:16]
+        apres = R.ip_valide(texte(neuf, cle), int(v)) if texte(neuf, cle) else None
+        if apres:
+            r.append({'version': v, 'ancien': avant.pop(0) if avant else None,
+                      'neuf': {'ip': apres, 'nom': nom, 'mac': ':'.join(re.findall('..', mac)), 'duid': ':'.join(re.findall('..', duid)) if v == '6' else ''}})
+        r += [{'version': v, 'ancien': i, 'neuf': None} for i in avant]
+    if not r:
+        raise Refus('Rien à modifier')
+    return r
+
+
+@app.post('/api/dhcp/reservation')
+def dhcp_reservation():
+    x = corps()
+    changements, sha = reservation_demandee(x), x.get('droits')
+    if not isinstance(sha, dict) or not all(re.fullmatch(r'[0-9a-f]{64}', str(sha.get(c['version']))) for c in changements):
+        raise Refus('Kea n\'est pas modifiable d\'ici pour cette version d\'IP. Actualisez la page')
+    s = lire_json('dhcp.json', None)
+    if not s:
+        raise Refus('Serveur DHCP retiré')
+    try:
+        ssh_vers(s, 'unboundgui-dhcp', 'modifier', json.dumps({'sha': sha, 'changements': changements}).encode())
+    except (Injoignable, Rejet) as e:
+        raise Refus('Agent à mettre à jour avec la commande affichée en bas de la page' if 'Commande refusee' in str(e) else str(e)) from None
     return jsonify(ok=True)
 
 

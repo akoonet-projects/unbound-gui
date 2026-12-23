@@ -28,7 +28,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 
 - **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`, regroupées par domaine. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
 - **Résolution inverse** : retrouver un nom à partir d'une adresse IP.
-- **Appareils** (facultatif) : relier votre serveur DHCP pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses.
+- **Appareils** (facultatif) : relier votre serveur DHCP, Kea ou ISC dhcpd, pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses. Avec Kea, vous gérez aussi les réservations.
 - **Blacklist** : bloquer un domaine à la main, s'abonner à des listes mises à jour chaque nuit, ajouter des exceptions.
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
 - **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
@@ -99,7 +99,12 @@ Pour la copie :
 
 ## Relier un serveur DHCP
 
-Facultatif, pour **ISC dhcpd**, en IPv4 et IPv6 (`dhcpd.conf` et `dhcpd6.conf`). L'interface lit sa configuration et ses baux, **sans pouvoir les modifier** :
+Facultatif, en IPv4 et IPv6 :
+
+- **Kea** : lecture, et modification des réservations ;
+- **ISC dhcpd** (`dhcpd.conf` et `dhcpd6.conf`) : lecture seule.
+
+Si les deux sont installés, l'agent choisit Kea dès qu'il est en marche. Pour relier votre serveur :
 
 1. Dans l'onglet Appareils, cliquez sur « Relier un serveur DHCP » et indiquez son adresse.
 2. Lancez en root, sur le serveur DHCP, la commande affichée.
@@ -114,10 +119,22 @@ La liste des appareils est lue à chaque affichage et n'est pas enregistrée par
 
 ![Appareils](docs/screenshots/appareils.png)
 
+### Gérer les réservations de Kea
+
+Dans l'onglet Appareils, « Réserver » fixe l'adresse d'un appareil déjà connecté. « Ajouter une réservation », « Modifier » et « Supprimer » font le reste. L'adresse peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.
+
+![Réservation](docs/screenshots/reservation.png)
+
+- L'agent ne modifie que les réservations, dans le fichier de configuration de Kea. Le reste du fichier et vos commentaires sont gardés.
+- Kea vérifie la nouvelle configuration avant qu'elle ne remplace l'ancienne, puis la relit sans s'arrêter. S'il s'arrêtait, l'ancienne serait remise.
+- Les 20 dernières versions sont gardées sur le serveur DHCP, dans `/var/backups/unbound-gui-dhcp`.
+- En IPv6, un appareil est reconnu par son DUID, ou par son adresse MAC s'il la transmet.
+- Les plages, les options et les réseaux se modifient toujours dans le fichier. Les réservations gardées dans une base de données ou dans un fichier inclus (`<?include`) ne sont pas modifiables ici.
+
 Pour retirer l'agent du serveur DHCP :
 
 ```bash
-rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent
+rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent /usr/local/sbin/unbound-gui-kea
 userdel unboundgui-dhcp
 rm -rf /var/lib/unbound-gui-dhcp
 ```
@@ -231,6 +248,7 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 
 - **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Sans HTTPS, le mot de passe circule en clair sur votre réseau : placez l'interface derrière un proxy HTTPS, puis mettez `HTTPS=oui`.
 - La clé SSH ne permet que de lire la configuration d'Unbound (sans les clés), son état, ses statistiques et son journal, de mettre à jour `root.hints`, de redémarrer Unbound et d'appliquer une modification contrôlée. L'agent refait lui-même le contrôle : il n'accepte que les directives prévues.
+- Sur le serveur DHCP, la même clé ne permet que de lire la configuration sans ses mots de passe, les baux et, avec Kea, de modifier les réservations.
 - Après 8 mots de passe refusés depuis une adresse, il faut attendre 5 minutes. Une session dure 7 jours au plus, et 12 heures sans activité ; « Se déconnecter » la ferme vraiment, même si son cookie a été copié.
 - Les paquets Python sont figés avec leur empreinte (`requirements.txt`), et chaque version est comparée à la base des failles connues. `./install.sh` reprend aussi la dernière image Python : relancez-le de temps en temps, même sans nouvelle version.
 - La clé d'un serveur est mémorisée à la première connexion ; si elle change ensuite, l'interface refuse de s'y connecter.

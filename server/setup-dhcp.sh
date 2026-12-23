@@ -1,5 +1,6 @@
 #!/bin/bash
-# Relie un serveur DHCP (ISC dhcpd) a unbound-gui, en lecture seule. En root :
+# Relie un serveur DHCP a unbound-gui : ISC dhcpd en lecture seule, ou Kea avec
+# modification des reservations. En root :
 #   setup-dhcp.sh "ssh-ed25519 AAAA... unbound-gui" [IP du serveur Docker]
 #   setup-dhcp.sh --uninstall
 # La commande exacte est affichee dans l'interface, onglet Appareils.
@@ -9,13 +10,14 @@ umask 022
 # Seulement pour la commande affichee par les versions 2026.12.4 et precedentes
 BRUT=https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server
 AGENT=/usr/local/sbin/unbound-gui-dhcp-agent
+KEA=/usr/local/sbin/unbound-gui-kea
 COMPTE=unboundgui-dhcp
 MAISON=/var/lib/unbound-gui-dhcp
 
 stop() { echo "ERREUR : $1" >&2; exit 1; }
 
 desinstaller() {
-  rm -f "/etc/sudoers.d/$COMPTE" "$AGENT"
+  rm -f "/etc/sudoers.d/$COMPTE" "$AGENT" "$KEA"
   if id "$COMPTE" >/dev/null 2>&1; then
     loginctl terminate-user "$COMPTE" >/dev/null 2>&1 || true
     for _ in 1 2 3 4 5; do
@@ -25,14 +27,14 @@ desinstaller() {
     ! id "$COMPTE" >/dev/null 2>&1 || stop "compte $COMPTE impossible a supprimer"
   fi
   rm -rf "$MAISON" || true
-  echo "Agent et cle retires. Le serveur DHCP n'a pas ete modifie."
+  echo "Agent et cle retires. La configuration du serveur DHCP reste en place."
 }
 
 installer() {
-  local cle="${1:-}" source="${2:-}" ici tmp opt
+  local cle="${1:-}" source="${2:-}" ici tmp opt droits="en lecture seule"
   [[ "$cle" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9._@-]+)?$ ]] || stop "cle publique attendue : copiez la commande affichee dans l'interface, onglet Appareils"
   [[ -z "$source" || "$source" =~ ^[0-9a-fA-F.:]+$ ]] || stop "adresse IP du serveur Docker invalide"
-  command -v dhcpd >/dev/null || [ -x /usr/sbin/dhcpd ] || stop "ISC dhcpd n'est pas installe sur ce serveur"
+  [ -x /usr/sbin/dhcpd ] || [ -x /usr/sbin/kea-dhcp4 ] || [ -x /usr/sbin/kea-dhcp6 ] || stop "ni Kea ni ISC dhcpd n'est installe sur ce serveur"
   [ -x /usr/sbin/sshd ] || command -v sshd >/dev/null || stop "le serveur SSH n'est pas installe (apt install openssh-server)"
   if ! command -v sudo >/dev/null; then apt-get update -q && apt-get install -y -q sudo; fi
 
@@ -43,6 +45,13 @@ installer() {
   else wget -qO "$tmp" "$BRUT/unbound-gui-dhcp-agent" || stop "telechargement de l'agent impossible"; fi
   if [ "$(head -1 "$tmp")" != '#!/bin/bash' ] || ! bash -n "$tmp"; then rm -f "$tmp"; stop "agent telecharge illisible"; fi
   install -m 755 -o root -g root "$tmp" "$AGENT"; rm -f "$tmp"
+  rm -f "$KEA"
+  if [ -x /usr/sbin/kea-dhcp4 ] || [ -x /usr/sbin/kea-dhcp6 ]; then
+    [ -f "$ici/unbound-gui-kea" ] || stop "pour Kea, utilisez la commande affichee par unbound-gui 2026.12.7 ou plus recent"
+    if ! command -v python3 >/dev/null; then apt-get update -q && apt-get install -y -q python3; fi
+    install -m 755 -o root -g root "$ici/unbound-gui-kea" "$KEA"
+    if python3 -I "$KEA" present; then droits="avec modification des reservations de Kea"; fi
+  fi
   "$AGENT" lire >/dev/null || stop "lecture de la configuration DHCP impossible"
 
   id "$COMPTE" >/dev/null 2>&1 || useradd --system --home-dir "$MAISON" --shell /bin/sh "$COMPTE"
@@ -60,7 +69,7 @@ installer() {
     echo "ATTENTION : SSH limite les comptes autorises (AllowUsers ou AllowGroups). Ajoutez-y $COMPTE."
   fi
   [ -n "$source" ] || echo "ATTENTION : sans adresse IP du serveur Docker, la cle de l'interface est acceptee depuis n'importe quelle machine."
-  echo "OK : $(hostname) est relie, en lecture seule."
+  echo "OK : $(hostname) est relie, $droits."
 }
 
 [ "$(id -u)" = 0 ] || stop "a lancer en root"
