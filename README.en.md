@@ -149,7 +149,12 @@ git pull
 ./install.sh
 ```
 
-Your settings (`.env`) and data are kept. Then run the step 2 command again if the interface shows « Agent à mettre à jour ».
+Your settings (`.env`) and data are kept.
+
+> [!WARNING]
+> **The agent has changed since version 2026.12.9.** Then run the command from the Serveurs (servers) tab again on **each Unbound server**. The agent changed again in 2026.12.11, to fix a security flaw: if you are coming from a version older than that one, run the command again, even if you already did so for 2026.12.9.
+
+After that, run it again when the release notes ask for it, or if the interface shows « Agent à mettre à jour ».
 
 ## Settings
 

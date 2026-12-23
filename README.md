@@ -149,7 +149,12 @@ git pull
 ./install.sh
 ```
 
-Vos réglages (`.env`) et vos données sont conservés. Relancez ensuite la commande de l'étape 2 si l'interface indique « Agent à mettre à jour ».
+Vos réglages (`.env`) et vos données sont conservés.
+
+> [!WARNING]
+> **À partir de la version 2026.12.9, l'agent a changé.** Relancez ensuite la commande de l'onglet Serveurs sur **chaque serveur Unbound**. L'agent a de nouveau changé dans la 2026.12.11, pour corriger une faille : si vous venez d'une version plus ancienne que celle-ci, relancez la commande, même si vous l'aviez déjà fait pour la 2026.12.9.
+
+Par la suite, relancez-la quand les notes de version le demandent, ou si l'interface indique « Agent à mettre à jour ».
 
 ## Réglages
 
