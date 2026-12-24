@@ -80,3 +80,9 @@ def test_texte_abime():
         H.lire_config(t)
         H.lire_baux(t)
         H.lire_baux6(t)
+
+
+def test_reseaux_et_plages():
+    c = {'plages': [['192.168.1.100', '192.168.1.199'], ['2001:db8:1::10', '2001:db8:1::20'], ['10.0.0.5', '10.0.0.5']],
+         'dns': [{'reseau': '192.168.1.0/24', 'serveurs': ['192.168.1.2']}, {'reseau': '2001:db8:1::/64', 'serveurs': []}, {'reseau': '192.168.20.0/24', 'serveurs': []}]}
+    assert [(r['reseau'], r['plages']) for r in H.reseaux(c)] == [('192.168.1.0/24', [['192.168.1.100', '192.168.1.199']]), ('2001:db8:1::/64', [['2001:db8:1::10', '2001:db8:1::20']]), ('192.168.20.0/24', [])]

@@ -43,7 +43,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.14'
+VERSION = '2026.12.15'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -306,7 +306,7 @@ def ssh_vers(s, compte, commande, entree=b''):
     err = re.sub(r'^ssh: (connect to host \S+ port \d+|Could not resolve hostname \S+): ', 'Connexion SSH impossible : ', err.decode(errors='replace').strip(), flags=re.M)
     if code == 255:
         if 'Permission denied' in err:
-            err = 'Clé SSH refusée : lancez sur ce serveur la commande de l\'onglet ' + ('Serveurs' if compte == 'unboundgui' else 'DHCP')
+            err = 'Clé SSH refusée : lancez sur ce serveur la commande de l\'onglet Administration'
         elif 'HOST KEY' in err or 'Host key verification' in err:
             err = 'La clé SSH du serveur a changé. Si c\'est normal (réinstallation), retirez ce serveur puis ajoutez-le à nouveau'
         raise Injoignable(err.splitlines()[-1] if err else 'Connexion SSH impossible')
@@ -318,7 +318,7 @@ def ssh_vers(s, compte, commande, entree=b''):
 def lire(nom):
     with tarfile.open(fileobj=io.BytesIO(ssh(nom, 'lire'))) as t:
         if len(set(t.getnames()) & set(FICHIERS.values())) < len(FICHIERS):
-            raise Injoignable('Agent à mettre à jour : relancez sur ce serveur la commande de l\'onglet Serveurs')
+            raise Injoignable('Agent à mettre à jour : relancez sur ce serveur la commande de l\'onglet Administration')
         if any(not (m := t.getmember(f)).isreg() or m.size > TAILLE_MAX for f in FICHIERS.values()):
             raise Injoignable('Réponse anormale de ce serveur')
         brut = {k: t.extractfile(f).read() for k, f in FICHIERS.items()}
@@ -581,7 +581,7 @@ def maj_racine():
             r = ssh(nom, 'racine', z['texte'].encode()).decode(errors='replace').strip()
             return {'serveur': nom, 'ok': True, 'message': MESSAGES_RACINE.get(r, r)}
         except (Injoignable, Rejet) as e:
-            return {'serveur': nom, 'ok': False, 'message': 'agent à mettre à jour avec la commande de l\'onglet Serveurs' if 'Commande refusee' in str(e) else str(e)}
+            return {'serveur': nom, 'ok': False, 'message': 'agent à mettre à jour avec la commande de l\'onglet Administration' if 'Commande refusee' in str(e) else str(e)}
     with VERROU:
         res = list(POOL.map(un, list(SERVEURS)))
         ecrire_json('racine.json', {**reglage_racine(), 'verifie': datetime.datetime.now().isoformat(timespec='seconds'), 'date': z['date'], 'empreinte': z['empreinte']})
@@ -1259,7 +1259,7 @@ def modele():
     try:
         contenu = ssh(source, 'modele')
     except Rejet as e:
-        raise Refus(f'Mettez d\'abord à jour l\'agent de {source} : relancez-y la commande de l\'onglet Serveurs' if 'Commande refusee' in str(e) else f'{source} : {e}') from e
+        raise Refus(f'Mettez d\'abord à jour l\'agent de {source} : relancez-y la commande de l\'onglet Administration' if 'Commande refusee' in str(e) else f'{source} : {e}') from e
     except Injoignable as e:
         raise Refus(f'{source} est injoignable : {e}') from e
     if not 0 < len(contenu) < 20_000_000:
@@ -1875,7 +1875,7 @@ def adresses_dns():
 def dhcp():
     """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
     s = lire_json('dhcp.json', None)
-    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}}
+    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': []}
     if not s:
         return jsonify(r)
     try:
@@ -1895,6 +1895,7 @@ def dhcp():
             c = {k: c4[k] + c6[k] for k in c4}
             baux = H.lire_baux(x['baux4']) + H.lire_baux6(x['baux6'])
         r['appareils'] = H.appareils(c, baux)
+        r['reseaux'] = H.reseaux(c)
         ok = [x['f'] for x in lire_tous().values() if x['ok']]
         noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok and 'noms' in g.moi['pages'] else {}
         r['alertes'] = H.alertes(c, noms, adresses_dns(), baux, r['type'] == 'kea')

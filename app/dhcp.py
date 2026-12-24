@@ -201,6 +201,16 @@ def lire_baux_kea(fichiers, v, maintenant=None):
     return [b for b in baux.values() if b.pop('actif') and (b['fin'] is None or b['fin'] > maintenant)]
 
 
+def reseaux(c):
+    """Les reseaux servis, avec leurs plages, pour les presenter."""
+    r = []
+    for d in c['dns']:
+        n = ipaddress.ip_network(d['reseau'], False)
+        dedans = [p for p in c['plages'] if ipaddress.ip_address(p[0]).version == n.version and ipaddress.ip_address(p[0]) in n]
+        r.append({'reseau': d['reseau'], 'plages': dedans, 'dns': d['serveurs']})
+    return r
+
+
 def lire_kea(x, maintenant=None):
     """Reponse de l'agent pour Kea. -> config (comme lire_config), baux, remarques, droits d'ecriture"""
     c, baux, notes, droits = {'reservations': [], 'plages': [], 'dns': []}, [], [], {}

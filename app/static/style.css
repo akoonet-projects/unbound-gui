@@ -97,6 +97,7 @@ button.lien.mono{text-align:left;white-space:normal;word-break:break-word}button
 nav [data-onglet=noms],nav [data-onglet=inverse]{--accent:#0f6c7f;--accent-pale:#ddf0f4}
 [data-onglet=blacklist] .deux .carte:last-child{--accent:#0c7650;--accent-pale:#dcf4e9}
 [data-onglet=blacklist] .deux h2{color:var(--accent)}[data-onglet=blacklist] .deux .carte{border-top:3px solid var(--accent)}
+dl h2,.serre h2.mono{font-size:16px}
 .tuiles .carte{border-color:transparent}.tuiles strong{color:var(--t)}
 .tuiles .carte:nth-child(1){--t:#1b66c0;background:#e2eefc}.tuiles .carte:nth-child(2){--t:#0c7650;background:#dcf4e9}
 .tuiles .carte:nth-child(3){--t:#b02a5e;background:#fce6ee}.tuiles .carte:nth-child(4){--t:#8f5600;background:#fdefd3}

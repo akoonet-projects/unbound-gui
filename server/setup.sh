@@ -3,7 +3,7 @@
 #   setup.sh "ssh-ed25519 AAAA... unbound-gui" [IP du serveur Docker]
 #            [adresse du modele, empreinte, adresse de ce serveur]
 #   setup.sh --uninstall
-# La commande exacte est affichee dans l'interface, onglet Serveurs.
+# La commande exacte est affichee dans l'interface, onglet Administration.
 # Peut etre relance sans danger (mise a jour de l'agent).
 set -euo pipefail
 umask 022
@@ -165,7 +165,7 @@ copier_modele() {
 
 installer() {
   local cle="${1:-}" source="${2:-}" ici tmp import opt f
-  [[ "$cle" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9._@-]+)?$ ]] || stop "cle publique attendue : copiez la commande affichee dans l'interface, onglet Serveurs"
+  [[ "$cle" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9._@-]+)?$ ]] || stop "cle publique attendue : copiez la commande affichee dans l'interface, onglet Administration"
   [[ -z "$source" || "$source" =~ ^[0-9a-fA-F.:]+$ ]] || stop "adresse IP du serveur Docker invalide"
 
   command -v unbound-checkconf >/dev/null || stop "Unbound n'est pas installe"

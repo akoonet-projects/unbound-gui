@@ -78,7 +78,7 @@ Back up the configuration first:
 cp -a /etc/unbound /root/unbound.backup
 ```
 
-Then paste the command printed by `install.sh`, also shown in the Serveurs tab. It looks like this:
+Then paste the command printed by `install.sh`, also shown in the Administration tab. It looks like this:
 
 ```bash
 d=$(mktemp -d) && curl -fsSo $d/l.tar http://192.168.1.10:8053/liaison.tar && echo "CHECKSUM  $d/l.tar" | sha256sum -c --quiet && tar -xf $d/l.tar -C $d && bash $d/setup.sh "ssh-ed25519 AAAA... unbound-gui" 192.168.1.10
@@ -95,7 +95,7 @@ If that server cannot reach the interface on port 8053, copy the `server/` folde
 ## Adding a server
 
 1. Install Unbound and SSH on the new server: `apt install unbound openssh-server curl`.
-2. In the Serveurs tab, click « Ajouter un serveur ».
+2. In the Administration tab, click « Ajouter un serveur ».
 3. Choose its settings, then run the command shown as root:
 
 | Choice | Result |
@@ -119,7 +119,7 @@ Optional, for IPv4 and IPv6:
 
 If both are installed, the agent picks Kea as soon as it is running. To connect your server:
 
-1. In the DHCP tab, click « Relier un serveur DHCP » and enter its address.
+1. In the Administration tab, Serveurs (servers) section, click « Relier un serveur DHCP » and enter its address.
 2. Run the command shown, as root, on the DHCP server.
 
 You get:
@@ -163,7 +163,7 @@ git pull
 Your settings (`.env`) and data are kept.
 
 > [!WARNING]
-> **The agent has changed since version 2026.12.9.** Then run the command from the Serveurs (servers) tab again on **each Unbound server**. The agent changed again in 2026.12.11, to fix a security flaw: if you are coming from a version older than that one, run the command again, even if you already did so for 2026.12.9.
+> **The agent has changed since version 2026.12.9.** Then run the command from the Administration tab again on **each Unbound server**. The agent changed again in 2026.12.11, to fix a security flaw: if you are coming from a version older than that one, run the command again, even if you already did so for 2026.12.9.
 
 Since 2026.12.13, you no longer have to remember this: `install.sh` and the interface name the servers whose agent is out of date, with the command to run. The DHCP server is checked too.
 
@@ -173,7 +173,7 @@ In `.env`, then `docker compose up -d` to apply them:
 
 | Setting | Purpose |
 |---|---|
-| `SERVEURS` | servers at first start; afterwards they are managed in the Serveurs tab. `name=address`, separated by commas (`name=address@port` if SSH is not on port 22) |
+| `SERVEURS` | servers at first start; afterwards they are managed in the Administration tab. `name=address`, separated by commas (`name=address@port` if SSH is not on port 22) |
 | `PORT_WEB` | port of the interface, 8053 by default |
 | `IP_DOCKER` | address of the Docker server, the only one allowed to use the SSH key |
 | `HEURE_LISTES` | hour at which lists are updated, 0 to 23 |
@@ -220,7 +220,7 @@ That log exists on each server independently of the interface: turning the featu
 
 ## Root servers
 
-The Serveurs tab shows the date of each server's root server list (`root.hints`) and can update it, on demand or every month. It comes from [InterNIC](https://www.internic.net/domain/named.root), is checked, then loaded by Unbound; if rejected, the previous one is put back. If `root-hints` is not set, Unbound uses its built-in list and there is nothing to do.
+The Administration tab shows the date of each server's root server list (`root.hints`) and can update it, on demand or every month. It comes from [InterNIC](https://www.internic.net/domain/named.root), is checked, then loaded by Unbound; if rejected, the previous one is put back. If `root-hints` is not set, Unbound uses its built-in list and there is nothing to do.
 
 ## Prometheus, Grafana and Zabbix
 
@@ -240,7 +240,7 @@ In Zabbix, use an HTTP agent item on `/metrics` with the header `Authorization: 
 
 ## Users and passwords
 
-The password chosen at installation belongs to the main account, `admin`. It is always an administrator and cannot be deleted. The Utilisateurs (users) tab, visible to administrators, creates other accounts:
+The password chosen at installation belongs to the main account, `admin`. It is always an administrator and cannot be deleted. The Administration tab, Utilisateurs (users) section, visible to administrators, creates other accounts:
 
 | Rights | What the account can do |
 |---|---|

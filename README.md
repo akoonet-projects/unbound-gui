@@ -78,7 +78,7 @@ Sauvegardez d'abord la configuration :
 cp -a /etc/unbound /root/unbound.sauvegarde
 ```
 
-Collez ensuite la commande affichée par `install.sh`, disponible aussi dans l'onglet Serveurs. Elle ressemble à ceci :
+Collez ensuite la commande affichée par `install.sh`, disponible aussi dans l'onglet Administration. Elle ressemble à ceci :
 
 ```bash
 d=$(mktemp -d) && curl -fsSo $d/l.tar http://192.168.1.10:8053/liaison.tar && echo "EMPREINTE  $d/l.tar" | sha256sum -c --quiet && tar -xf $d/l.tar -C $d && bash $d/setup.sh "ssh-ed25519 AAAA... unbound-gui" 192.168.1.10
@@ -95,7 +95,7 @@ Si ce serveur ne peut pas joindre l'interface sur le port 8053, copiez-y le doss
 ## Ajouter un serveur
 
 1. Installez Unbound et SSH sur le nouveau serveur : `apt install unbound openssh-server curl`.
-2. Dans l'onglet Serveurs, cliquez sur « Ajouter un serveur ».
+2. Dans l'onglet Administration, cliquez sur « Ajouter un serveur ».
 3. Choisissez ses réglages, puis lancez en root la commande affichée :
 
 | Choix | Résultat |
@@ -119,7 +119,7 @@ Facultatif, en IPv4 et IPv6 :
 
 Si les deux sont installés, l'agent choisit Kea dès qu'il est en marche. Pour relier votre serveur :
 
-1. Dans l'onglet DHCP, cliquez sur « Relier un serveur DHCP » et indiquez son adresse.
+1. Dans l'onglet Administration, partie Serveurs, cliquez sur « Relier un serveur DHCP » et indiquez son adresse.
 2. Lancez en root, sur le serveur DHCP, la commande affichée.
 
 Vous obtenez :
@@ -163,7 +163,7 @@ git pull
 Vos réglages (`.env`) et vos données sont conservés.
 
 > [!WARNING]
-> **À partir de la version 2026.12.9, l'agent a changé.** Relancez ensuite la commande de l'onglet Serveurs sur **chaque serveur Unbound**. L'agent a de nouveau changé dans la 2026.12.11, pour corriger une faille : si vous venez d'une version plus ancienne que celle-ci, relancez la commande, même si vous l'aviez déjà fait pour la 2026.12.9.
+> **À partir de la version 2026.12.9, l'agent a changé.** Relancez ensuite la commande de l'onglet Administration sur **chaque serveur Unbound**. L'agent a de nouveau changé dans la 2026.12.11, pour corriger une faille : si vous venez d'une version plus ancienne que celle-ci, relancez la commande, même si vous l'aviez déjà fait pour la 2026.12.9.
 
 Depuis la 2026.12.13, vous n'avez plus à vous en souvenir : `install.sh` et l'interface indiquent les serveurs dont l'agent n'est pas à jour, avec la commande à lancer. Le serveur DHCP est vérifié aussi.
 
@@ -173,7 +173,7 @@ Dans `.env`, puis `docker compose up -d` pour les appliquer :
 
 | Réglage | Rôle |
 |---|---|
-| `SERVEURS` | serveurs au premier démarrage ; ensuite, ils se gèrent dans l'onglet Serveurs. `nom=adresse`, séparés par des virgules (`nom=adresse@port` si SSH n'est pas sur le port 22) |
+| `SERVEURS` | serveurs au premier démarrage ; ensuite, ils se gèrent dans l'onglet Administration. `nom=adresse`, séparés par des virgules (`nom=adresse@port` si SSH n'est pas sur le port 22) |
 | `PORT_WEB` | port de l'interface, 8053 par défaut |
 | `IP_DOCKER` | adresse du serveur Docker, la seule autorisée à utiliser la clé SSH |
 | `HEURE_LISTES` | heure de mise à jour des listes, de 0 à 23 |
@@ -220,7 +220,7 @@ Ce journal existe sur chaque serveur indépendamment de l'interface : la désact
 
 ## Serveurs racine
 
-L'onglet Serveurs montre la date de la liste des serveurs racine (`root.hints`) de chaque serveur et permet de la mettre à jour, à la demande ou chaque mois. Elle vient d'[InterNIC](https://www.internic.net/domain/named.root), est contrôlée, puis chargée par Unbound ; en cas de refus, l'ancienne est remise. Si `root-hints` n'est pas défini, Unbound utilise sa liste intégrée et il n'y a rien à faire.
+L'onglet Administration montre la date de la liste des serveurs racine (`root.hints`) de chaque serveur et permet de la mettre à jour, à la demande ou chaque mois. Elle vient d'[InterNIC](https://www.internic.net/domain/named.root), est contrôlée, puis chargée par Unbound ; en cas de refus, l'ancienne est remise. Si `root-hints` n'est pas défini, Unbound utilise sa liste intégrée et il n'y a rien à faire.
 
 ## Prometheus, Grafana et Zabbix
 
@@ -240,7 +240,7 @@ Dans Zabbix, utilisez un agent HTTP sur `/metrics` avec l'en-tête `Authorizatio
 
 ## Utilisateurs et mots de passe
 
-Le mot de passe choisi à l'installation est celui du compte principal, `admin`. Il est toujours administrateur et ne peut pas être supprimé. L'onglet Utilisateurs, visible des administrateurs, sert à créer d'autres comptes :
+Le mot de passe choisi à l'installation est celui du compte principal, `admin`. Il est toujours administrateur et ne peut pas être supprimé. L'onglet Administration, partie Utilisateurs, visible des administrateurs, sert à créer d'autres comptes :
 
 | Droits | Ce que le compte peut faire |
 |---|---|
