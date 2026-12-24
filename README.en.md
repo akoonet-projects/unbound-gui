@@ -25,6 +25,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - [Alerts and banning](#alerts-and-banning)
 - [Troubleshooting](#troubleshooting)
 - [Uninstalling](#uninstalling)
+- [License](#license)
 
 ## Features
 
@@ -361,3 +362,12 @@ rm -rf /var/lib/unbound-gui
 ```
 
 Your names, blocks, forwards and networks stay active. On the Docker server: `docker compose down -v` (also deletes the history and the key).
+
+## License
+
+[MIT + Commons Clause](LICENSE), © 2026 Jérôme Roseau.
+
+- **Allowed**: using the application at home or in your company, modifying it and sharing it free of charge, keeping the license text.
+- **Not allowed**: selling it, or selling a service whose value comes mostly from it, including hosting or support.
+
+This summary does not replace the [license text](LICENSE).
