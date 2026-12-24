@@ -1,3 +1,5 @@
+<img src="app/static/icone.svg" alt="" width="96" height="96">
+
 # unbound-gui
 
 **Français** · [English](README.en.md)

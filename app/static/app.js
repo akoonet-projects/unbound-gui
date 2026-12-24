@@ -685,6 +685,7 @@ function aller(k) { onglet = k; filtre = ''; history.replaceState(null, '', '#' 
 function dessiner() {
   if (!ouverte(onglet)) onglet = (ONGLETS.find(([k]) => ouverte(k)) || ['noms'])[0];
   $('#compte').textContent = D.moi.nom;
+  document.body.dataset.onglet = onglet;      // donne sa couleur a la rubrique
   $('#etat-serveurs').replaceChildren(...D.serveurs.map(s => h('span', { class: 'serveur' + (!s.ok ? ' ko' : D.ecart ? ' ecart' : ''), title: s.erreur }, h('b', {}, s.nom), s.ok ? (D.ecart ? 'différent' : 'à jour') : 'injoignable')));
   // Barre construite une seule fois, pour ne pas perdre le focus du clavier
   if (!$('#onglets').childElementCount) $('#onglets').append(...ONGLETS.map(([k, t]) => h('button', { 'data-onglet': k, onclick: () => aller(k) }, t)));
