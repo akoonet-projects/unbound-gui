@@ -273,6 +273,7 @@ function changerMdp() {
 }
 /* ---------- DHCP ---------- */
 let baux = null;                            // derniere lecture, gardee en memoire seulement
+const suite = ok => x => avis(x.avertissement || ok, Boolean(x.avertissement));      // enregistre, mais peut-etre pas sur le secours
 const lireBaux = async () => { baux = await api('dhcp'); return baux; };
 function relierDhcp(s) {
   boite(s ? 'Serveur DHCP' : 'Relier un serveur DHCP', [
@@ -281,19 +282,62 @@ function relierDhcp(s) {
   ], 'Enregistrer', async () => { await api('dhcp', { adresse: $('#q-ip').value.trim(), port: $('#q-port').value.trim() }); baux = null; aller('serveurs'); });
 }
 const relierDhcpBouton = () => h('button', { class: 'principal', onclick: () => relierDhcp() }, 'Relier un serveur DHCP');
+/* Serveur DHCP de secours : ajout, mise en service, retrait */
+function ajouterSecours() {
+  boite('Ajouter un serveur de secours', [
+    h('p', {}, 'Un second serveur Kea recopie les baux, les réseaux et les réservations du premier. Si le serveur principal s\'arrête, il répond à sa place au bout de 30 secondes.'),
+    h('p', { class: 'aide' }, 'Il lui faut Kea déjà installé (apt install kea-dhcp4-server, et kea-dhcp6-server pour l\'IPv6), une adresse fixe, et une carte dans les mêmes réseaux que le principal.'),
+    champ('q-ip', 'Adresse IP du serveur de secours', '', null, true), champ('q-port', 'Port SSH', '22', null, true)
+  ], 'Ajouter', async () => { await api('dhcp/secours', { adresse: $('#q-ip').value.trim(), port: $('#q-port').value.trim() }); dessiner(); });
+}
+const agirSecours = (action, corps, ok, attente) => async b => {
+  const t = b.textContent; b.disabled = true; b.textContent = attente;
+  try { const x = await api('dhcp/secours/' + action, corps); avis(x.avertissement || ok, Boolean(x.avertissement)); dessiner(); } finally { b.disabled = false; b.textContent = t; }
+};
+const activerSecours = () => boite('Activer le serveur de secours ?', [
+  h('ul', {}, ['Sur le secours, les réseaux et les réservations de Kea sont remplacés par ceux du serveur principal. L\'ancienne configuration est gardée dans /var/backups/unbound-gui-dhcp.',
+    'Le serveur principal ne répond pas aux nouvelles demandes pendant quelques secondes. Les appareils déjà connectés gardent leur adresse.',
+    'Les deux serveurs échangent leurs baux par une liaison chiffrée : ports TCP 8067 (IPv4) et 8068 (IPv6), à ouvrir entre eux.',
+    'Si un pare-feu ou un switch relaie le DHCP, indiquez-y les deux serveurs.'].map(x => h('li', {}, x))),
+  h('p', { class: 'aide' }, 'Si la liaison ne s\'établit pas, tout est remis comme avant.')
+], 'Activer', agirSecours('activer', {}, 'Serveur de secours activé', 'Activation…'));
+function retirerSecours(s) {
+  const forcer = h('input', { type: 'checkbox' });
+  boite('Retirer le serveur de secours ?', s.lie ? [h('p', {}, 'Le serveur principal restera seul. Kea ne répondra plus aux appareils sur le secours, pour ne pas avoir deux DHCP séparés sur le même réseau.'),
+    s.erreur && h('p', { class: 'erreur' }, 'Le secours ne répond pas : son réglage ne peut pas être changé d\'ici. S\'il redémarre un jour sur ce réseau, il distribuera à nouveau des adresses.'),
+    s.erreur && h('label', { class: 'case' }, forcer, h('span', {}, 'Le retirer quand même : il ne sera plus rallumé sur ce réseau'))] : h('p', {}, 'Il n\'était pas encore en service.'),
+  'Retirer', agirSecours('retirer', { get forcer() { return forcer.checked; } }, 'Serveur de secours retiré', 'Retrait…'), true);
+}
+const promouvoirSecours = () => boite('Faire du secours le serveur principal ?', [h('p', {}, 'À faire si l\'ancien serveur principal est perdu. Le secours, qui répond déjà aux appareils, devient votre seul serveur DHCP, modifiable d\'ici.'),
+  h('p', { class: 'erreur' }, 'Ne rallumez pas l\'ancien serveur tel quel sur ce réseau : il distribuerait aussi des adresses. Réinstallez-le, puis ajoutez-le comme serveur de secours.')], 'Confirmer', agirSecours('promouvoir', {}, 'Le secours est devenu le serveur principal', 'En cours…'), true);
+const NIVEAUX = { ok: ['local', 'En ordre'], attente: ['', 'En cours'], alerte: ['bloque', 'À vérifier'], erreur: ['bloque', 'Problème'] };
+const commandeDhcp = (x, ouverte) => x.commande && h('details', ouverte ? { open: '' } : {}, h('summary', {}, 'Commande pour le relier ou mettre à jour son agent'), h('p', { class: 'aide espace' }, 'À lancer en root sur ce serveur DHCP.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, x.commande)), h('button', { onclick: copier }, 'Copier la commande'));
+function carteSecours(x) {
+  const s = x.secours, titre = s && h('div', { class: 'barre serre' }, h('h2', { class: 'mono' }, s.hote), h('span', { class: 'note public' }, 'Secours'), admin() && h('span', { class: 'fin' }, h('button', { class: 'lien danger', 'aria-label': 'Retirer le serveur de secours', onclick: () => retirerSecours(s) }, 'Retirer')));
+  if (!s) return x.reglable && h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, 'Serveur de secours'), h('span', { class: 'aide' }, 'Un second serveur Kea prend le relais si celui-ci s\'arrête.')), h('button', { class: 'fin', onclick: ajouterSecours }, 'Ajouter un serveur de secours')));
+  if (!s.lie) return h('section', { class: 'carte' }, titre, s.erreur ? h('p', { class: 'erreur' }, s.erreur) : h('p', {}, 'Relié, mais pas encore en service.'),
+    admin() && !s.erreur && h('button', { class: 'principal', onclick: activerSecours }, 'Activer le secours'), commandeDhcp(x, s.erreur));
+  const [classe, mot] = s.niveau === 'ok' && s.a_jour === false ? ['', 'À recopier'] : NIVEAUX[s.niveau];
+  return h('section', { class: 'carte' }, titre, h('p', {}, h('span', { class: 'note ' + classe }, mot), ' ', s.texte), s.erreur && h('p', { class: 'erreur' }, s.erreur),
+    s.a_jour !== null && h('p', { class: 'aide' }, s.a_jour ? 'Réseaux et réservations identiques sur les deux serveurs.' : 'Réseaux ou réservations différents du serveur principal.'),
+    admin() && s.a_jour === false && h('button', { class: 'principal', onclick: e => agirSecours('recopier', {}, 'Le secours est à jour', 'Copie…')(e.target).catch(y => avis(y.message, true)) }, 'Recopier maintenant'),
+    admin() && s.erreur_principal && s.lu_ici && h('button', { onclick: promouvoirSecours }, 'En faire le serveur principal'), commandeDhcp(x, s.erreur));
+}
 /* Serveur DHCP, dans Administration : meme presentation que les serveurs Unbound */
 function carteDhcp() {
   const z = h('div', {}, h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture du serveur DHCP…')));
   const retirer = () => boite('Retirer le serveur DHCP ?', h('p', {}, 'Ses appareils ne seront plus affichés ici. Le serveur DHCP lui-même n\'est pas modifié.'), 'Retirer', async () => { await api('dhcp', { supprimer: true }); baux = null; dessiner(); }, true);
   const montrer = x => {
-    const kea = x.type === 'kea' && !x.erreur;
+    const kea = x.type === 'kea' && !x.erreur, panne = x.erreur || (x.secours && x.secours.erreur_principal) || '';
     if (!x.serveur) return z.replaceChildren(h('section', { class: 'carte' }, h('p', {}, admin() ? 'Aucun serveur DHCP relié. En reliant le vôtre, vous verrez les appareils du réseau et leurs réservations dans l\'onglet DHCP.' : 'Aucun serveur DHCP relié.'), admin() && relierDhcpBouton()));
-    z.replaceChildren(h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', { class: 'mono' }, x.serveur.hote),
-      admin() && h('span', { class: 'fin' }, h('button', { class: 'lien', 'aria-label': 'Modifier le serveur DHCP', onclick: () => relierDhcp(x.serveur) }, 'Modifier'), h('button', { class: 'lien danger', 'aria-label': 'Retirer le serveur DHCP', onclick: retirer }, 'Retirer'))),
-      x.erreur ? h('p', { class: 'erreur' }, x.erreur) : h('dl', {}, h('dt', {}, 'Logiciel'), h('dd', {}, x.type === 'kea' ? 'Kea' : 'ISC dhcpd, en lecture seulement'),
+    const principal = h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', { class: 'mono' }, x.serveur.hote), x.secours && h('span', { class: 'note public' }, 'Principal'),
+      admin() && !x.secours && h('span', { class: 'fin' }, h('button', { class: 'lien', 'aria-label': 'Modifier le serveur DHCP', onclick: () => relierDhcp(x.serveur) }, 'Modifier'), h('button', { class: 'lien danger', 'aria-label': 'Retirer le serveur DHCP', onclick: retirer }, 'Retirer'))),
+      panne ? h('p', { class: 'erreur' }, panne) : h('dl', {}, h('dt', {}, 'Logiciel'), h('dd', {}, x.type === 'kea' ? 'Kea' : 'ISC dhcpd, en lecture seulement'),
         !kea && [h('dt', {}, 'Réseaux'), h('dd', {}, x.reseaux.length ? x.reseaux.map(r => h('div', {}, h('span', { class: 'mono' }, r.reseau), h('span', { class: 'aide' }, r.plages.length ? ' : ' + r.plages.map(p => p[0] === p[1] ? p[0] : `${p[0]} à ${p[1]}`).join(', ') : ' : aucune plage'))) : 'aucun')],
         h('dt', {}, 'Appareils'), h('dd', {}, nb(x.appareils.length))),
-      x.commande && h('details', x.erreur ? { open: '' } : {}, h('summary', {}, 'Commande pour le relier ou mettre à jour son agent'), h('p', { class: 'aide espace' }, 'À lancer en root sur le serveur DHCP.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, x.commande)), h('button', { onclick: copier }, 'Copier la commande'))), ...(kea ? [carteReseaux(x)] : []));
+      commandeDhcp(x, panne && !(x.secours && x.secours.lu_ici)));
+    const second = carteSecours(x);
+    z.replaceChildren(...(x.secours ? [h('div', { class: 'deux' }, principal, second)] : [principal, second || '']), ...(kea ? [carteReseaux(x)] : []));
   };
   lireBaux().then(montrer).catch(e => z.replaceChildren(h('section', { class: 'carte' }, h('p', { class: 'erreur' }, e.message))));
   return z;
@@ -317,12 +361,12 @@ function carteReseaux(x) {
     const n = partout(g, s => s.reservations).reduce((a, b) => a + b, 0);
     boite(`Supprimer ${titre(g)} ?`, [h('p', {}, 'Kea ne donnera plus d\'adresse aux appareils de ce réseau. Ceux qui en ont une la perdront à la fin de leur bail.'), h('p', { class: 'mono' }, partout(g, s => s.reseau).join(', ')),
       n > 0 && h('p', { class: 'erreur' }, `${pl(n, 'réservation sera supprimée', 'réservations seront supprimées')} avec ce réseau.`)], 'Supprimer',
-      async b => { b.disabled = true; try { await api('dhcp/reseau', { droits: x.droits, ancien: Object.fromEntries(partout(g, (s, v) => [v, s.reseau])) }); avis('Réseau supprimé de Kea'); dessiner(); } finally { b.disabled = false; } }, true);
+      async b => { b.disabled = true; try { await api('dhcp/reseau', { droits: x.droits, ancien: Object.fromEntries(partout(g, (s, v) => [v, s.reseau])) }).then(suite('Réseau supprimé de Kea')); dessiner(); } finally { b.disabled = false; } }, true);
   };
   const lignes = (g, f) => partout(g, (s, v) => h('div', { class: 'famille' }, f(s, v)));
   const heritee = (s, k) => s.propre[k] && s.propre[k].length ? s.propre[k].join(', ') : s.herite[k] && s.herite[k].length ? s.herite[k].join(', ') : '';
   return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, 'Réseaux et plages'), h('span', { class: 'aide' }, 'Un réseau par VLAN, en IPv4, en IPv6 ou les deux.')), x.reglable && h('button', { class: 'principal fin', onclick: () => editerReseauDhcp(x) }, 'Ajouter un réseau')),
-    !x.reglable && admin() && h('p', { class: 'note' }, x.interfaces.length ? 'La configuration de Kea ne peut pas être modifiée d\'ici.' : 'Pour ajouter ou modifier des réseaux, mettez à jour l\'agent avec la commande ci-dessus.'),
+    !x.reglable && admin() && h('p', { class: 'note' }, x.interfaces.length ? x.secours && x.secours.lu_ici ? 'Lu sur le serveur de secours. Les changements se font sur le serveur principal, quand il sera revenu.' : 'La configuration de Kea ne peut pas être modifiée d\'ici.' : 'Pour ajouter ou modifier des réseaux, mettez à jour l\'agent avec la commande ci-dessus.'),
     ['4', '6'].filter(v => !(v in x.droits)).map(v => h('p', { class: 'aide' }, `Kea n'est pas en marche en IPv${v} sur ce serveur.`)),
     h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, ['Réseau', 'Adresses', 'Plages distribuées', 'Passerelle et DNS', 'Bail', ''].map(t => h('th', {}, t)))),
       h('tbody', {}, groupes.length ? groupes.map(g => { const s = g[4] || g[6]; return h('tr', {},
@@ -360,7 +404,7 @@ function editerReseauDhcp(x, g) {
     return { noeud: h('fieldset', {}, h('legend', {}, 'IPv' + v), choix, garder, z), ancien: () => d ? d.reseau : choix && /^\d+$/.test(choix.value) ? libres[Number(choix.value)].reseau : '' };
   };
   const f4 = famille('4'), f6 = famille('6'), cartes = x.interfaces, val = id => $(id) ? $(id).value.trim() : '';
-  const zRelais = h('div', { hidden: mode !== 'relais' }, champ('k-relais', 'Adresse du relais', relais.join(', '), 'Facultatif. À remplir seulement si le relais transmet depuis une adresse hors de ce réseau.', true), x.relais.length > 0 && h('div', { class: 'aide' }, 'Dans le relais, indiquez ce serveur : ' + x.relais.join(', ') + '.')), zCarte = h('div', { hidden: mode !== 'carte' }, h('label', { for: 'k-carte' }, 'Carte réseau'), h('select', { id: 'k-carte' }, cartes.map(c => h('option', { value: c.nom, selected: c.nom === s.carte }, c.nom + (c.vlan ? ` (VLAN ${c.vlan})` : '') + (c.adresses.length ? ' : ' + c.adresses.join(', ') : ' : sans adresse')))), h('div', { class: 'aide' }, 'La carte doit déjà exister sur le serveur, avec une adresse dans ce réseau.'));
+  const zRelais = h('div', { hidden: mode !== 'relais' }, champ('k-relais', 'Adresse du relais', relais.join(', '), 'Facultatif. À remplir seulement si le relais transmet depuis une adresse hors de ce réseau.', true), x.relais.length > 0 && h('div', { class: 'aide' }, `Dans le relais, indiquez ${x.secours && x.secours.lie ? 'les deux serveurs' : 'ce serveur'} : ` + x.relais.join(', ') + '.')), zCarte = h('div', { hidden: mode !== 'carte' }, h('label', { for: 'k-carte' }, 'Carte réseau'), h('select', { id: 'k-carte' }, cartes.map(c => h('option', { value: c.nom, selected: c.nom === s.carte }, c.nom + (c.vlan ? ` (VLAN ${c.vlan})` : '') + (c.adresses.length ? ' : ' + c.adresses.join(', ') : ' : sans adresse')))), h('div', { class: 'aide' }, 'La carte doit déjà exister sur le serveur, avec une adresse dans ce réseau.'));
   const bouton = (k, t, aide) => h('label', { class: 'case' }, h('input', { type: 'radio', name: 'k-mode', value: k, checked: k === mode, onchange: () => { zRelais.hidden = k !== 'relais'; zCarte.hidden = k !== 'carte'; } }), h('span', {}, t, h('span', { class: 'aide' }, h('br'), aide)));
   boite(g ? 'Modifier ' + (s.nom || s.reseau) : 'Ajouter un réseau', [h('div', { class: 'colonnes serrees' }, h('div', {}, champ('k-nom', 'Nom', s.nom)), h('div', {}, champ('k-vlan', 'Numéro de VLAN', s.vlan ? String(s.vlan) : '', 'Facultatif, pour information.', true))),
     h('div', { class: 'colonnes' }, f4.noeud, f6.noeud),
@@ -371,7 +415,7 @@ function editerReseauDhcp(x, g) {
     const m = $('input[name=k-mode]:checked').value, neuf = { nom: val('#k-nom'), vlan: val('#k-vlan'), carte: m === 'carte' ? val('#k-carte') : '', par_relais: m === 'relais', relais: m === 'relais' ? val('#k-relais') : '' };
     for (const v of ['4', '6']) for (const k of ['reseau', 'plages', 'passerelle', 'dns', 'domaine', 'duree']) neuf[k + v] = val(`#k-${k}${v}`);
     b.disabled = true;
-    try { await api('dhcp/reseau', { droits: x.droits, ancien: { 4: f4.ancien(), 6: f6.ancien() }, neuf }); avis('Réseau enregistré dans Kea'); dessiner(); } finally { b.disabled = false; }
+    try { await api('dhcp/reseau', { droits: x.droits, ancien: { 4: f4.ancien(), 6: f6.ancien() }, neuf }).then(suite('Réseau enregistré dans Kea')); dessiner(); } finally { b.disabled = false; }
   });
   $('#boite').classList.add('large');
 }
@@ -383,8 +427,8 @@ function editerReservation(a) {
   const v = a || { nom: '', mac: '', ip: '' };
   const envoyer = async () => {
     const val = id => $(id) ? $(id).value.trim() : '';
-    await api('dhcp/reservation', { droits: d, ancien: modif ? { ip: d['4'] ? r4 : '', ip6: d['6'] ? r6.slice(0, 1).map(x => x.ip) : [] } : null, neuf: { nom: val('#r-nom'), mac: val('#r-mac'), ip: val('#r-ip'), ip6: val('#r-ip6'), duid: val('#r-duid') } });
-    avis('Réservation enregistrée dans Kea'); dessiner();
+    await api('dhcp/reservation', { droits: d, ancien: modif ? { ip: d['4'] ? r4 : '', ip6: d['6'] ? r6.slice(0, 1).map(x => x.ip) : [] } : null, neuf: { nom: val('#r-nom'), mac: val('#r-mac'), ip: val('#r-ip'), ip6: val('#r-ip6'), duid: val('#r-duid') } }).then(suite('Réservation enregistrée dans Kea'));
+    dessiner();
   };
   boite(modif ? 'Modifier la réservation' : a ? 'Réserver une adresse' : 'Ajouter une réservation', [
     champ('r-nom', 'Nom', modif ? v.nom : etiquette(v.nom), 'Facultatif. Lettres sans accent, chiffres et tirets.'), champ('r-mac', 'Adresse MAC', v.mac, 'Exemple : 00:11:22:33:44:55', true),
@@ -397,8 +441,8 @@ function supprimerReservation(a) {
   const d = baux.droits, ancien = { ip: d['4'] && a.ip && a.reserve ? a.ip : '', ip6: d['6'] ? a.ip6.filter(x => x.reserve).map(x => x.ip) : [] };
   const i = [ancien.ip, ...ancien.ip6].filter(Boolean);
   boite('Supprimer la réservation ?', h('p', {}, `${a.nom || a.mac || 'Cet appareil'} n'aura plus d'adresse fixe : ${i.join(', ')} pourra être donnée à un autre appareil si elle est dans une plage dynamique.`), 'Supprimer', async () => {
-    await api('dhcp/reservation', { droits: d, ancien, neuf: null });
-    avis('Réservation supprimée de Kea'); dessiner();
+    await api('dhcp/reservation', { droits: d, ancien, neuf: null }).then(suite('Réservation supprimée de Kea'));
+    dessiner();
   }, true);
 }
 /* nom d'appareil -> etiquette DNS : « iPhone de Léa » -> iphone-de-lea */
@@ -415,11 +459,11 @@ async function verifierAgents() {
   if (!admin()) return $('#agents').replaceChildren();
   let x;
   try { x = await api('agents'); } catch { return; }
-  const l = Object.keys(x.serveurs).filter(n => x.serveurs[n] === 'ancien'), liste = new Intl.ListFormat('fr').format(l);
+  const l = Object.keys(x.serveurs).filter(n => x.serveurs[n] === 'ancien'), dhcp = [x.dhcp === 'ancien' && 'serveur DHCP', x.dhcp_secours === 'ancien' && 'serveur DHCP de secours'].filter(Boolean), liste = new Intl.ListFormat('fr').format(l);
   const bandeau = (titre, ou, commande) => h('div', { class: 'bandeau carte' }, h('h2', {}, titre), h('p', {}, `Il peut contenir des erreurs ou des failles déjà corrigées. Lancez cette commande en root ${ou}, puis cliquez sur «\u00a0Relire les serveurs\u00a0».`),
     h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, commande)), h('button', { onclick: copier }, 'Copier la commande'));
   $('#agents').replaceChildren(...(l.length ? [bandeau(`L'agent de ${liste} n'est pas à jour`, l.length > 1 ? 'sur chacun de ces serveurs' : 'sur ce serveur', D.commande)] : []),
-    ...(x.dhcp === 'ancien' ? [bandeau('L\'agent du serveur DHCP n\'est pas à jour', 'sur ce serveur', x.commande_dhcp)] : []));
+    ...(dhcp.length ? [bandeau(`L'agent du ${dhcp.join(' et du ')} n'est pas à jour`, dhcp.length > 1 ? 'sur chacun de ces serveurs' : 'sur ce serveur', x.commande_dhcp)] : []));
 }
 /* Commande a lancer sur un serveur pas encore relie, avec ou sans les reglages d'un autre */
 function relier(s) {
@@ -745,7 +789,7 @@ const VUES = {
       h('div', { class: 'deux' }, D.serveurs.map((s, i) => h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, s.nom), h('span', { class: 'fin' }, !s.ok && admin() && h('button', { class: 'lien', 'aria-label': 'Relier ' + s.nom, onclick: () => relier(s) }, 'Relier'), s.ok && peut('serveurs') && h('button', { class: 'lien', 'aria-label': 'Redémarrer Unbound sur ' + s.nom, onclick: () => redemarrer(s) }, 'Redémarrer'), admin() && h('button', { class: 'lien', 'aria-label': 'Modifier ' + s.nom, onclick: () => editerServeur(s) }, 'Modifier'),
         D.serveurs.length > 1 && admin() && h('button', { class: 'lien danger', 'aria-label': 'Retirer ' + s.nom, onclick: () => retirer(s) }, 'Retirer'))), etats[i]))),
       admin() && h('section', { class: 'carte' }, h('h2', {}, 'Relier un serveur Unbound'), h('p', { class: 'aide' }, 'À lancer en root sur chaque serveur Unbound, pour le relier ou mettre à jour son agent. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
-      h('button', { onclick: copier }, 'Copier la commande')), carteRacine(), voit('dhcp') && [h('div', { class: 'barre' }, h('h2', {}, 'Serveur DHCP')), carteDhcp()], h('p', { class: 'aide' }, 'unbound-gui ' + D.version)].flat();
+      h('button', { onclick: copier }, 'Copier la commande')), carteRacine(), voit('dhcp') && [h('div', { class: 'barre' }, h('h2', {}, 'Serveurs DHCP')), carteDhcp()], h('p', { class: 'aide' }, 'unbound-gui ' + D.version)].flat();
   },
   utilisateurs() {
     const s = h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture…'));

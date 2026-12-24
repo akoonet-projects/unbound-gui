@@ -30,6 +30,7 @@ python3 -c 'import sys; sys.path.insert(0, "app"); import app; app.preparer()'
 bash server/setup-dhcp.sh "$(cat "$DATA/ssh/id_ed25519.pub")" "$IP" | tee /tmp/relie
 grep -q 'avec modification' /tmp/relie
 PYTHONPATH=tests python3 tests/kea_reseaux.py      # lance aussi kea.py
+python3 tests/kea_liaison.py "$IP"
 for v in 4 6; do      # Kea a bien relu son fichier, sans erreur
   if [ -n "${SYSTEMD:-}" ]; then journalctl -u "kea-dhcp$v-server" --no-pager > "/tmp/kea$v.log"; fi
   grep -q 'DYNAMIC_RECONFIGURATION' "/tmp/kea$v.log"

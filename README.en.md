@@ -33,7 +33,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 
 - **Local names**: search, add, edit and delete entries in `a-records.conf`, grouped by domain. Your comments are kept and likely typos are flagged.
 - **Reverse lookups**: find a name from an IP address.
-- **DHCP** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations, IPv4 and IPv6 ranges, and VLANs.
+- **DHCP** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations, IPv4 and IPv6 ranges, VLANs and a backup server.
 - **Blacklist**: block a domain by hand, subscribe to lists updated every night, add exceptions.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
@@ -163,7 +163,39 @@ Good to know:
 - The interface refuses overlapping networks and ranges, and a range containing the gateway, a DNS server or the DHCP server.
 - The address of an existing network cannot be changed: add the new one, then delete the old one. Deleting a network also deletes its reservations.
 
+### Adding a backup DHCP server
+
+A second Kea server can continuously copy the leases of the first one. If the main server stops, the backup answers in its place after 30 seconds, with the same addresses. When the main server returns, it retrieves the leases and takes over again by itself.
+
+![The backup has taken over](docs/screenshots/secours.png)
+
+You need a second machine with Kea 2.0 or later:
+
+- the same Kea as on the main server: `apt install kea-dhcp4-server`, and `kea-dhcp6-server` if you hand out IPv6 addresses;
+- a fixed IP address, and a network card in the same networks as the main server, whatever its name;
+- the same time as the main server (NTP): Kea cuts the link beyond one minute of difference;
+- TCP ports 8067 (IPv4) and 8068 (IPv6) open between the two servers, in both directions.
+
+Then:
+
+1. In Administration, under Serveurs (servers), click “Ajouter un serveur de secours” (add a backup server).
+2. Run the displayed command on that machine, as root.
+3. Click “Activer le secours” (activate the backup). If the link cannot be established, everything is put back as it was.
+4. If a firewall or a switch relays DHCP, enter both servers there.
+
+Good to know:
+
+- The backup's networks and reservations are replaced by those of the main server. Changes made in the interface then go to both. If one is missing, or if you edit the main server by hand, the interface says so and offers “Recopier maintenant” (copy again now).
+- Each change interrupts DHCP answers for a few seconds. Devices already connected keep their address.
+- Kea hook libraries and databases are not copied. The interface refuses a Kea that keeps its leases or reservations in a database.
+- The link is encrypted. Each server has its own key, which never leaves it, and only accepts the other one.
+- If the network link between the two servers is cut while both are running, each one answers on its own until the link returns. The interface reports it.
+- While the main server is down, reservations and networks cannot be edited. If it is lost, “En faire le serveur principal” (make it the main server) gives its place to the backup.
+- A removed backup no longer answers devices, so that you do not end up with two separate DHCP servers on the same network.
+
 ### Removing the agent from the DHCP server
+
+If there is a backup server, remove it in the interface first.
 
 ```bash
 rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent /usr/local/sbin/unbound-gui-kea
@@ -314,7 +346,7 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 
 - **Do not expose the interface to the Internet**: whoever gets in controls your DNS. Without HTTPS, the password travels in clear text on your network: put the interface behind an HTTPS proxy, then set `HTTPS=oui`.
 - The SSH key only allows reading Unbound's configuration (without keys), status, statistics and log, updating `root.hints`, restarting Unbound, and applying a checked change. The agent repeats the check itself: it only accepts the expected directives.
-- On the DHCP server, the same key only allows reading the configuration without its passwords, the leases and, with Kea, editing reservations, networks and their ranges.
+- On the DHCP server, the same key only allows reading the configuration without its passwords, the leases and, with Kea, editing reservations, networks and their ranges, and setting up the backup server. The backup only accepts networks and reservations from the main server: no library to load, no file to write.
 - After 8 rejected passwords from one address, you have to wait 5 minutes. A browser that has already logged in to that account keeps its own attempts, so nobody can lock you out by failing on purpose. A session lasts 7 days at most, and 12 hours without activity; « Se déconnecter » (log out) really closes it, even if its cookie was copied.
 - Python packages are pinned with their hashes (`requirements.txt`), and each version is checked against known vulnerabilities. `./install.sh` also pulls the latest Python image: run it again from time to time, even without a new version.
 - A non-administrator account can only subscribe to a list published on the Internet. A list hosted on your network must be added by an administrator: otherwise, that account could use the interface to reach your other machines.

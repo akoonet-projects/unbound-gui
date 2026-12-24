@@ -49,6 +49,7 @@ installer() {
   if [ -x /usr/sbin/kea-dhcp4 ] || [ -x /usr/sbin/kea-dhcp6 ]; then
     [ -f "$ici/unbound-gui-kea" ] || stop "pour Kea, utilisez la commande affichee par unbound-gui 2026.12.7 ou plus recent"
     if ! command -v python3 >/dev/null; then apt-get update -q && apt-get install -y -q python3; fi
+    if ! command -v openssl >/dev/null || ! command -v ip >/dev/null; then apt-get update -q && apt-get install -y -q openssl iproute2; fi
     install -m 755 -o root -g root "$ici/unbound-gui-kea" "$KEA"
     if python3 -I "$KEA" present; then droits="avec modification des reservations et des reseaux de Kea"; fi
   fi

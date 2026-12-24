@@ -18,7 +18,7 @@ jobs:
       - run: pip install --require-hashes -r requirements.txt && pip install pytest pip-audit && pytest -q
       - name: Failles connues dans les dependances
         run: pip-audit --require-hashes -r requirements.txt
-      - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent server/setup-dhcp.sh server/unbound-gui-dhcp-agent tests/integration.sh tests/adresses.sh tests/kea.sh
+      - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent server/setup-dhcp.sh server/unbound-gui-dhcp-agent tests/integration.sh tests/adresses.sh tests/kea.sh tests/kea_clients.sh tests/kea_secours.sh
       - name: Construire et demarrer l'image
         run: |
           docker build -t unbound-gui .

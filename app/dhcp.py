@@ -226,6 +226,51 @@ def reseaux_kea(x):
     return [{'v': v, **s, 'reseau': str(ipaddress.ip_network(s['reseau'])), 'nom': propre(s.get('nom') or '')} for v, d in sorted(x['versions'].items()) if v in ('4', '6') for s in d['reseaux']]
 
 
+def liaison(p, s):
+    """Etat de la liaison entre le principal et le secours, vu des deux cotes. p et s : reponses des agents,
+    ou None si le serveur ne repond pas. -> {'niveau': 'ok', 'attente', 'alerte' ou 'erreur', 'texte', 'a_jour'}"""
+    if not p and not s:
+        return {'niveau': 'erreur', 'texte': 'Ni le serveur principal ni le secours ne répondent à l\'interface.', 'a_jour': None}
+    vp, vs = (p or {}).get('versions', {}), (s or {}).get('versions', {})
+    res = []
+    for v in sorted({v for x in (vp, vs) for v, d in x.items() if v in ('4', '6') and d.get('ha')}):
+        a, b = ((x.get(v) or {}).get('ha') for x in (vp, vs))
+        ea, eb = ((x or {}).get('etat', 'absent') for x in (a, b))
+        mort_a, mort_b = ea in ('absent', 'muet'), eb in ('absent', 'muet')
+        if p and s and ((v in vp and not a) or (v in vs and not b)):
+            r = ('erreur', 'La liaison n\'est plus dans la configuration de Kea sur ' + ('le principal' if not a else 'le secours') + ' : retirez le secours, puis ajoutez-le à nouveau.')
+        elif 'terminated' in (ea, eb):
+            r = ('erreur', 'Kea a coupé la liaison : les horloges des deux serveurs diffèrent trop. Réglez l\'heure, puis redémarrez Kea sur les deux.')
+        elif mort_a and mort_b:
+            r = ('erreur', 'Kea ne répond sur aucun des deux serveurs.')
+        elif mort_a and eb == 'partner-down':
+            r = ('alerte', 'Le serveur principal ne répond plus : le secours a pris le relais.')
+        elif mort_a and p:
+            r = ('alerte', 'Kea est arrêté sur le serveur principal. Le secours prend le relais au bout de 30 secondes.')
+        elif mort_a:
+            r = ('alerte', 'L\'interface ne joint pas le serveur principal. S\'il est vraiment arrêté, le secours prend le relais au bout de 30 secondes.')
+        elif mort_b:
+            r = ('alerte', 'Le secours ne répond pas : le serveur principal est seul.')
+        elif ea == eb == 'hot-standby':
+            r = ('ok', 'Le serveur principal répond aux appareils, le secours est prêt.')
+        elif ea == eb == 'partner-down':
+            r = ('erreur', f"Les deux serveurs ne se voient plus et répondent chacun de leur côté. Vérifiez le réseau et le port TCP {'8067' if v == '4' else '8068'} entre eux.")
+        elif eb == 'partner-down':
+            r = ('alerte', 'Le secours répond aux appareils. Le serveur principal revient et reprend ses baux.')
+        elif ea == 'partner-down':
+            r = ('attente', 'Le serveur principal répond aux appareils. Le secours revient et reprend les baux.')
+        else:
+            r = ('attente', 'Les deux serveurs se synchronisent.')
+        res.append((v, *r))
+    if not res:
+        return {'niveau': 'erreur', 'texte': 'La liaison n\'est plus dans la configuration de Kea : retirez le secours, puis ajoutez-le à nouveau.', 'a_jour': None}
+    ordre = ('ok', 'attente', 'alerte', 'erreur')
+    pire = max(res, key=lambda r: ordre.index(r[1]))
+    texte = pire[2] if len({r[2] for r in res}) == 1 else ' '.join(f'IPv{v} : {x[0].lower() + x[1:]}' if not x.startswith(('IPv', 'Kea')) else f'IPv{v} : {x}' for v, _, x in res)
+    communes = [v for v, _, _ in res if v in vp and v in vs]
+    return {'niveau': pire[1], 'texte': texte, 'a_jour': all(vp[v].get('partage') == vs[v].get('partage') for v in communes) if communes else None}
+
+
 def lire_kea(x, maintenant=None):
     """Reponse de l'agent pour Kea. -> config (comme lire_config), baux, remarques, droits d'ecriture"""
     c, baux, notes, droits = {'reservations': [], 'plages': [], 'dns': []}, [], [], {}

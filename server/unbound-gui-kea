@@ -1,19 +1,28 @@
 #!/usr/bin/python3 -I
-"""Partie Kea de l'agent DHCP, lancee en root par unbound-gui-dhcp-agent. Trois commandes :
+"""Partie Kea de l'agent DHCP, lancee en root par unbound-gui-dhcp-agent. Commandes :
   lire     -> JSON : reseaux, plages, DNS annonces, reservations et baux. Rien d'autre ne sort,
               donc ni mot de passe de base de donnees, ni cle.
   modifier <- JSON : ajouter, changer ou supprimer des reservations.
   reseaux  <- JSON : ajouter, changer ou supprimer un reseau, avec ses plages et son VLAN.
+Avec un serveur de secours (haute disponibilite de Kea, mode hot-standby) :
+  etat     -> JSON : qui sert les appareils, et empreinte de ce que les deux serveurs partagent
+  preparer -> JSON : certificat de ce serveur pour la liaison entre les deux
+  exporter -> JSON : sur le principal, reseaux et reservations a recopier
+  relier, copier, delier <- JSON : relier les deux serveurs, tenir le secours a jour, les separer
 L'agent ne sait rien modifier d'autre, et le verifie sur le resultat."""
 import copy
 import csv
 import fcntl
+import glob
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
 import re
 import signal
+import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -286,7 +295,7 @@ def lire_baux(racine, v):
 
 
 def lire():
-    r = {'type': 'kea', 'versions': {}, 'interfaces': interfaces()}
+    r = {'type': 'kea', 'versions': {}, 'interfaces': interfaces(), 'heure': time.time()}
     for v, s in sorted(versions().items()):
         t, racine, raison = charger(v, s)
         nom, code = ('domain-name-servers', 6) if v == '4' else ('dns-servers', 23)
@@ -307,7 +316,7 @@ def lire():
             stop(f"Configuration de Kea non comprise ({s['conf']}) : {e}")
         baux, note = lire_baux(racine, v)
         ecoutees = (racine.get('interfaces-config') or Noeud('{', [], 0, 0)).get('interfaces')
-        r['versions'][v] = {'ecoute': [x for x in (ecoutees.simple() if ecoutees is not None else []) if isinstance(x, str)], 'sha': hashlib.sha256(t.encode()).hexdigest(), 'raison': raison, 'reseaux': res, 'reservations': rsv, 'baux': baux or [], 'note': note}
+        r['versions'][v] = {'ecoute': [x for x in (ecoutees.simple() if ecoutees is not None else []) if isinstance(x, str)], 'partage': empreinte(racine.simple(), v), 'ha': etat_ha(racine, v), 'sha': hashlib.sha256(t.encode()).hexdigest(), 'raison': raison, 'reseaux': res, 'reservations': rsv, 'baux': baux or [], 'note': note}
     print(json.dumps(r))
 
 
@@ -347,7 +356,7 @@ def enlever(t, racine, v, x):
             return f'{t[:l.debut]}[ ]{t[l.fin:]}'
         if i:
             return t[:l.v[i - 1].fin] + t[x.fin:]
-        return t[:x.debut] + t[l.v[1].debut:]
+        return t[:x.debut] + t[apres_virgule(t, x.fin):]
     raise AssertionError
 
 
@@ -447,6 +456,12 @@ def changer(t, v, ancien, neuf):
 
 # ---------- reseaux ----------
 
+def apres_virgule(t, i):
+    """Position qui suit la virgule placee apres i : les commentaires du champ suivant restent."""
+    i = BLANC.match(t, i).end() + 1
+    return i + len(re.match(r'\s*', t[i:])[0])
+
+
 def poser(t, objet, cle, valeur):
     """Change, ajoute ou retire (None) un champ d'un objet, sans toucher au reste du texte."""
     n, champs = objet.get(cle), [x for _, x in objet.v]
@@ -456,7 +471,7 @@ def poser(t, objet, cle, valeur):
         i = champs.index(n)
         if i:
             return t[:champs[i - 1].fin] + t[n.fin:]
-        return t[:n.cle] + t[champs[1].cle if len(champs) > 1 else n.fin:]
+        return t[:n.cle] + t[apres_virgule(t, n.fin) if len(champs) > 1 else n.fin:]
     if n is not None:
         return t if n.simple() == valeur else t[:n.debut] + ecrire_objet(valeur, marge(t, n.cle)) + t[n.fin:]
     i = objet.debut + 1
@@ -480,7 +495,7 @@ def retirer_de(t, liste, i):
     x = liste.v[i]
     if len(liste.v) == 1:
         return f'{t[:liste.debut]}[ ]{t[liste.fin:]}'
-    return t[:liste.v[i - 1].fin] + t[x.fin:] if i else t[:x.debut] + t[liste.v[1].debut:]
+    return t[:liste.v[i - 1].fin] + t[x.fin:] if i else t[:x.debut] + t[apres_virgule(t, x.fin):]
 
 
 def situer(t, v, r):
@@ -538,6 +553,9 @@ def coherent(n, v, racine, tous, s, chemin, cartes):
         for x in fixes:
             if x.version == r.version and a <= x <= b:
                 stop(f'La plage {a} à {b} contient {x}, l\'adresse de ce serveur DHCP')
+        for x in map(ipaddress.ip_address, ((haute_dispo(racine) or {}).get('adresses') or {}).values()):
+            if x.version == r.version and a <= x <= b:
+                stop(f'La plage {a} à {b} contient {x}, l\'adresse d\'un de vos serveurs DHCP')
         for x in n['dns']:
             if a <= x <= b:
                 stop(f'La plage {a} à {b} contient {x}, un de vos serveurs DNS')
@@ -777,16 +795,7 @@ def recharger(s):
     return True
 
 
-def modifier(reseaux_aussi=False):
-    os.umask(0o077)
-    try:
-        q = json.loads(sys.stdin.buffer.read(100_001).decode()) if not sys.stdin.isatty() else {}
-        demandes = [(c['version'], c['ancien'], c['neuf']) for c in q['changements']]
-        shas = dict(q['sha'])
-        assert 0 < len(demandes) <= 20 and all(v in ('4', '6') and (a or n) for v, a, n in demandes)
-        assert not reseaux_aussi or len({v for v, _, _ in demandes}) == len(demandes)      # un reseau par version
-    except (ValueError, KeyError, TypeError, AssertionError, RecursionError):
-        stop('Demande illisible')
+def verrouiller():
     verrou = open('/run/unbound-gui-dhcp.lock', 'w')
     for _ in range(80):
         try:
@@ -796,47 +805,28 @@ def modifier(reseaux_aussi=False):
             time.sleep(0.25)
     else:
         stop('Une autre modification est en cours')
+    return verrou
 
-    kea, prets, tmp, cartes, cibles = versions(), {}, [], interfaces() if reseaux_aussi else [], {}
+
+def appliquer(kea, prets, controle=None):
+    """prets : {version: [ancien texte, nouveau texte]}. Verifie, sauvegarde, ecrit et recharge ;
+    en cas d'echec, remet tout comme avant. controle(version) -> '' ou ce qui ne va pas, une fois Kea recharge."""
+    prets, tmp = {v: x for v, x in prets.items() if x[0] != x[1]}, []
+
+    def retablir(texte, code):
+        for w, x in prets.items():
+            f = kea[w]['conf']
+            os.replace(deposer(f, x[0], os.stat(f)), f)
+            if not recharger(kea[w]) and os.path.isdir('/run/systemd/system'):
+                subprocess.run(['systemctl', 'restart', f'kea-dhcp{w}-server'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        stop(texte, code)
     try:
-        for v, ancien, neuf in demandes:
-            if v not in kea:
-                stop(f'Kea pour IPv{v} n\'est pas en marche sur ce serveur')
-            if v not in prets:
-                t, _, raison = charger(v, kea[v])
-                if raison:
-                    stop(raison)
-                if hashlib.sha256(t.encode()).hexdigest() != shas.get(v):
-                    stop('La configuration de Kea a changé entre-temps. Actualisez la page', 4)
-                prets[v] = [t, t]
-            try:
-                a = (ipaddress.ip_network if reseaux_aussi else ipaddress.ip_address)(ancien) if ancien else None
-            except ValueError:
-                stop('Demande illisible')
-            if reseaux_aussi:
-                n = valider_reseau(neuf, v) if neuf else None
-                prets[v][1] = changer_reseau(prets[v][1], v, a, n, cartes)
-                cibles[v] = (a or n['reseau'], bool(a and n))
-                continue
-            prets[v][1] = changer(prets[v][1], v, a, valider(neuf, v) if neuf else None)
-
-        prets = {v: x for v, x in prets.items() if x[0] != x[1]}
         for v, x in prets.items():
-            avant, apres = (analyser(y).simple() for y in x[:2])
-            if reseaux_aussi:
-                ids = any('id' not in s for p in [avant[f'Dhcp{v}'], *avant[f'Dhcp{v}'].get('shared-networks', [])] for s in p.get(f'subnet{v}', []))
-                egal = epure(avant, v, *cibles[v], ids) == epure(apres, v, *cibles[v], ids) and {**avant, f'Dhcp{v}': 0} == {**apres, f'Dhcp{v}': 0}
-            else:
-                egal = sans_reservations(avant) == sans_reservations(apres)
-            if not egal:
-                stop('Modification inattendue : rien n\'a été changé')
             f = kea[v]['conf']
-            x.append(deposer(f, x[1], os.stat(f)))
-            tmp.append(x[2])
-            e = verifier(v, kea[v], x[2])
+            tmp.append(deposer(f, x[1], os.stat(f)))
+            e = verifier(v, kea[v], tmp[-1])
             if e:
                 stop(f'Kea refuse cette modification, rien n\'a été changé : {e}', 3)
-
         if prets:
             os.makedirs(SAUVE, mode=0o700, exist_ok=True)
             os.chmod(SAUVE, 0o700)
@@ -847,21 +837,543 @@ def modifier(reseaux_aussi=False):
             vieux = sorted(n for n in os.listdir(SAUVE) if n.endswith(f'-kea-dhcp{v}.conf'))
             for n in vieux[:-GARDE]:
                 os.unlink(f'{SAUVE}/{n}')
-        for v, x in prets.items():
-            os.replace(x[2], kea[v]['conf'])
+        for v, f in zip(prets, tmp):
+            os.replace(f, kea[v]['conf'])
         for v in prets:
             if not recharger(kea[v]):
-                for w, x in prets.items():
-                    f = kea[w]['conf']
-                    os.replace(deposer(f, x[0], os.stat(f)), f)
-                    if os.path.isdir('/run/systemd/system'):
-                        subprocess.run(['systemctl', 'restart', f'kea-dhcp{w}-server'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-                stop(f'Kea pour IPv{v} s\'est arrêté : l\'ancienne configuration est remise. Vérifiez son état : systemctl status kea-dhcp{v}-server', 5)
+                retablir(f'Kea pour IPv{v} s\'est arrêté : l\'ancienne configuration est remise. Vérifiez son état : systemctl status kea-dhcp{v}-server', 5)
+        for v in prets if controle else ():
+            e = controle(v)
+            if e:
+                retablir(f'{e}. L\'ancienne configuration est remise', 5)
     finally:
         for f in tmp:
             if os.path.exists(f):
                 os.unlink(f)
+
+
+def modifier(reseaux_aussi=False):
+    os.umask(0o077)
+    try:
+        q = json.loads(sys.stdin.buffer.read(100_001).decode()) if not sys.stdin.isatty() else {}
+        demandes = [(c['version'], c['ancien'], c['neuf']) for c in q['changements']]
+        shas = dict(q['sha'])
+        assert 0 < len(demandes) <= 20 and all(v in ('4', '6') and (a or n) for v, a, n in demandes)
+        assert not reseaux_aussi or len({v for v, _, _ in demandes}) == len(demandes)      # un reseau par version
+    except (ValueError, KeyError, TypeError, AssertionError, RecursionError):
+        stop('Demande illisible')
+    verrou = verrouiller()
+    kea, prets, cartes, cibles = versions(), {}, interfaces() if reseaux_aussi else [], {}
+    for v, ancien, neuf in demandes:
+        if v not in kea:
+            stop(f'Kea pour IPv{v} n\'est pas en marche sur ce serveur')
+        if v not in prets:
+            t, _, raison = charger(v, kea[v])
+            if raison:
+                stop(raison)
+            if hashlib.sha256(t.encode()).hexdigest() != shas.get(v):
+                stop('La configuration de Kea a changé entre-temps. Actualisez la page', 4)
+            prets[v] = [t, t]
+        try:
+            a = (ipaddress.ip_network if reseaux_aussi else ipaddress.ip_address)(ancien) if ancien else None
+        except ValueError:
+            stop('Demande illisible')
+        if reseaux_aussi:
+            n = valider_reseau(neuf, v) if neuf else None
+            prets[v][1] = changer_reseau(prets[v][1], v, a, n, cartes)
+            cibles[v] = (a or n['reseau'], bool(a and n))
+            continue
+        prets[v][1] = changer(prets[v][1], v, a, valider(neuf, v) if neuf else None)
+
+    prets = {v: x for v, x in prets.items() if x[0] != x[1]}
+    for v, x in prets.items():
+        avant, apres = (analyser(y).simple() for y in x[:2])
+        if reseaux_aussi:
+            ids = any('id' not in s for p in [avant[f'Dhcp{v}'], *avant[f'Dhcp{v}'].get('shared-networks', [])] for s in p.get(f'subnet{v}', []))
+            egal = epure(avant, v, *cibles[v], ids) == epure(apres, v, *cibles[v], ids) and {**avant, f'Dhcp{v}': 0} == {**apres, f'Dhcp{v}': 0}
+        else:
+            egal = sans_reservations(avant) == sans_reservations(apres)
+        if not egal:
+            stop('Modification inattendue : rien n\'a été changé')
+    appliquer(kea, prets)
+    verrou.close()
     print('ok')
+
+
+# ---------- serveur de secours ----------
+
+DOSSIER = '/etc/kea/unbound-gui'          # sous /etc/kea : AppArmor n'y laisse Kea lire que la
+PORTS = {'4': 8067, '6': 8068}            # liaison entre les deux serveurs, chiffree, avec un certificat de chaque cote
+ROLES = ('principal', 'secours')
+CERTIFICAT = re.compile(r'-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]{100,4000}\n-----END CERTIFICATE-----\n?')
+# Ce que le secours recopie du principal, en plus des nombres et des oui/non. Rien d'autre n'est accepte de lui :
+# ni module a charger, ni fichier a ecrire, ni base de donnees.
+PARTAGES = ('option-data', 'option-def', 'client-classes', 'shared-networks', 'reservations', 'host-reservation-identifiers', 'expired-leases-processing', 'sanity-checks',
+            'compatibility', 'dhcp-ddns', 'relay-supplied-options', 'mac-sources', 'allocator', 'pd-allocator', 'reservation-mode', 'next-server', 'server-hostname', 'boot-file-name',
+            'ddns-qualifying-suffix', 'ddns-generated-prefix', 'ddns-replace-client-name', 'ddns-conflict-resolution-mode', 'hostname-char-set', 'hostname-char-replacement')
+
+
+def demande_json():
+    os.umask(0o077)
+    try:
+        q = json.loads(sys.stdin.buffer.read(20_000_001).decode())
+        assert isinstance(q, dict)
+        return q
+    except (ValueError, AssertionError, RecursionError):
+        stop('Demande illisible')
+
+
+def simple(t, v):
+    return analyser(t).simple()[f'Dhcp{v}']
+
+
+def partage(d, v):
+    """La partie de la configuration qui doit etre la meme sur les deux serveurs."""
+    r = {k: copy.deepcopy(x) for k, x in d.items() if k in (*PARTAGES, f'subnet{v}') or type(x) in (int, float, bool) and k != 'dhcp4o6-port'}
+    r.setdefault(f'subnet{v}', [])
+    return r
+
+
+def porteurs(d, v):
+    """Reseaux et reseaux partages : tout ce qui peut nommer une carte."""
+    for p in [d, *d.get('shared-networks', [])]:
+        if p is not d:
+            yield p
+        yield from p.get(f'subnet{v}', [])
+
+
+def empreinte(d, v):
+    r = partage(d, v)
+    for x in porteurs(r, v):
+        x.pop('interface', None)          # les cartes n'ont pas le meme nom d'un serveur a l'autre
+    return hashlib.sha256(json.dumps(r, sort_keys=True).encode()).hexdigest()
+
+
+def haute_dispo(racine):
+    """-> None, ou {'role', 'adresses'} ; role « autre » si elle a ete reglee a la main."""
+    for h in (racine.get('hooks-libraries') or VIDE).v:
+        h = h.simple()
+        if os.path.basename(str(h.get('library'))) != 'libdhcp_ha.so':
+            continue
+        try:
+            p = h['parameters']['high-availability'][0]
+            if p.get('trust-anchor') == f'{DOSSIER}/confiance.crt' and p['this-server-name'] in ROLES:
+                return {'role': p['this-server-name'], 'adresses': {x['name']: re.sub(r'^https://\[?|\]?:\d+/$', '', x['url']) for x in p['peers']}}
+        except (KeyError, IndexError, TypeError, AttributeError):
+            pass
+        return {'role': 'autre', 'adresses': {}}
+    return None
+
+
+def interroger(v, adresse):
+    """Etat que Kea donne lui-meme sur la liaison, avec le certificat de ce serveur. -> {'state', 'scopes'}"""
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    c.check_hostname = False              # le certificat lui-meme est verifie, pas un nom
+    c.load_verify_locations(f'{DOSSIER}/confiance.crt')
+    c.load_cert_chain(f'{DOSSIER}/serveur.crt', f'{DOSSIER}/serveur.key')
+    h = http.client.HTTPSConnection(adresse, PORTS[v], timeout=3, context=c)
+    try:
+        h.request('POST', '/', json.dumps({'command': 'ha-heartbeat', 'service': [f'dhcp{v}']}), {'Content-Type': 'application/json'})
+        r = json.loads(h.getresponse().read(100_000))
+        return (r[0] if isinstance(r, list) else r)['arguments']
+    finally:
+        h.close()
+
+
+def etat_ha(racine, v):
+    ha = haute_dispo(racine)
+    if not ha or ha['role'] == 'autre':
+        return ha
+    try:
+        r = interroger(v, ha['adresses'][ha['role']])
+        return {**ha, 'etat': str(r.get('state')), 'sert': bool(r.get('scopes'))}
+    except (OSError, ValueError, KeyError, TypeError, IndexError, http.client.HTTPException) as e:
+        return {**ha, 'etat': 'muet', 'sert': False, 'detail': str(e)[:200]}
+
+
+def etat():
+    r = {'type': 'kea', 'versions': {}, 'interfaces': interfaces(), 'heure': time.time()}
+    for v, s in sorted(versions().items()):
+        racine = charger(v, s)[1]
+        d = racine.simple()
+        r['versions'][v] = {'ecoute': [x for x in d.get('interfaces-config', {}).get('interfaces', []) if isinstance(x, str)], 'partage': empreinte(d, v), 'ha': etat_ha(racine, v)}
+    print(json.dumps(r))
+
+
+def dossier(gid):
+    """Ouvre le dossier des certificats, sans suivre de lien : /etc/kea appartient parfois au compte de Kea."""
+    os.makedirs(os.path.dirname(DOSSIER), exist_ok=True)
+    try:
+        os.mkdir(DOSSIER, 0o750)
+    except FileExistsError:
+        pass
+    try:
+        d = os.open(DOSSIER, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        stop(f'{DOSSIER} n\'est pas un dossier')
+    if os.fstat(d).st_uid != 0:
+        stop(f'{DOSSIER} n\'appartient pas à root')
+    os.fchown(d, 0, gid)
+    os.fchmod(d, 0o750)
+    return d
+
+
+def ranger(d, nom, contenu, gid):
+    try:
+        os.unlink('.' + nom, dir_fd=d)
+    except FileNotFoundError:
+        pass
+    with os.fdopen(os.open('.' + nom, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=d), 'w') as s:
+        s.write(contenu)
+        s.flush()
+        os.fchown(s.fileno(), 0, gid)
+        os.fchmod(s.fileno(), 0o640)
+        os.fsync(s.fileno())
+    os.replace('.' + nom, nom, src_dir_fd=d, dst_dir_fd=d)
+
+
+def lu(d, nom):
+    try:
+        with os.fdopen(os.open(nom, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=d)) as s:
+            return s.read(20_000)
+    except OSError:
+        return ''
+
+
+def modules():
+    l = [d for d in (*sorted(glob.glob('/usr/lib/*/kea/hooks')), '/usr/lib/kea/hooks', '/usr/local/lib/kea/hooks') if all(os.path.isfile(f'{d}/libdhcp_{x}.so') for x in ('ha', 'lease_cmds'))]
+    if not l:
+        stop('Les modules libdhcp_ha.so et libdhcp_lease_cmds.so de Kea ne sont pas installés sur ce serveur')
+    return l[0]
+
+
+def version_kea(v):
+    p = subprocess.run([f'/usr/sbin/kea-dhcp{v}', '-v'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
+    m = re.match(rb'(\d+)\.(\d+)', p.stdout)
+    return (int(m[1]), int(m[2])) if m else (0, 0)
+
+
+def preparer():
+    """Cree une fois la cle et le certificat de ce serveur. La cle n'en sort jamais."""
+    os.umask(0o077)
+    kea = versions()
+    if not kea:
+        stop('Kea n\'est pas en marche sur ce serveur')
+    modules()
+    num = version_kea(min(kea))
+    if num < (2, 0):
+        stop('Un serveur de secours demande Kea 2.0 ou plus récent')
+    verrou, gid = verrouiller(), next(iter(kea.values()))['gid']
+    d = dossier(gid)
+    cert = lu(d, 'serveur.crt')
+    if not CERTIFICAT.fullmatch(cert) or not lu(d, 'serveur.key'):
+        p = subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '7300', '-subj', '/CN=unbound-gui-' + os.urandom(6).hex(),
+                            '-keyout', '-', '-out', '-'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        cle, cert = re.search(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----\n', p.stdout.decode(), re.S), CERTIFICAT.search(p.stdout.decode())
+        if p.returncode or not cle or not cert:
+            stop('Création du certificat impossible : ' + p.stderr.decode(errors='replace')[-300:])
+        cert = cert[0]
+        ranger(d, 'serveur.key', cle[0], gid)
+        ranger(d, 'serveur.crt', cert, gid)
+    verrou.close()
+    print(json.dumps({'certificat': cert, 'versions': sorted(kea), 'kea': '.'.join(map(str, num)), 'heure': time.time(), 'adresses': [a.split('/')[0] for c in interfaces() for a in c['adresses']]}))
+
+
+def reliable(racine, v):
+    """Refuse ce qui empecherait les deux serveurs de rester d'accord."""
+    ha = haute_dispo(racine)
+    if ha and ha['role'] == 'autre':
+        stop('Une haute disponibilité est déjà réglée à la main dans la configuration de Kea')
+    b = racine.get('lease-database')
+    b = b.simple() if b else {}
+    if b.get('type', 'memfile') != 'memfile' or b.get('persist') is False:
+        stop('Un serveur de secours demande que Kea garde ses baux dans un fichier (memfile)')
+    for k in ('hosts-database', 'hosts-databases', 'config-control'):
+        if racine.get(k) is not None:
+            stop(f'Kea lit aussi une base de données ({k}), que le secours ne pourrait pas suivre')
+    m = racine.get('multi-threading')
+    if m is not None and m.simple().get('enable-multi-threading') is False:
+        stop('enable-multi-threading est à false dans la configuration de Kea : la liaison avec un secours en a besoin')
+
+
+def exporter():
+    r = {}
+    cartes = {c['nom']: [str(ipaddress.ip_interface(a).network) for a in c['adresses']] for c in interfaces()}
+    for v, s in sorted(versions().items()):
+        t, racine, raison = charger(v, s)
+        if not reseaux(racine, v):
+            continue
+        if raison:
+            stop(raison)
+        reliable(racine, v)
+        ha = haute_dispo(racine)
+        n = numeroter(t, v)
+        if ha and n != t:
+            stop('Un réseau de Kea n\'a pas de numéro (id) : ajoutez-le dans la configuration du serveur principal')
+        d = simple(n, v)
+        r[v] = {'sha': hashlib.sha256(t.encode()).hexdigest(), 'partage': partage(d, v), 'cartes': cartes, 'ecoute': [x for x in d.get('interfaces-config', {}).get('interfaces', []) if isinstance(x, str)],
+                'modules': sorted({os.path.basename(str(h.get('library'))) for h in d.get('hooks-libraries', [])} - {'libdhcp_ha.so', 'libdhcp_lease_cmds.so'})}
+    if not r:
+        stop('Le serveur principal ne gère encore aucun réseau : ajoutez-en un d\'abord')
+    print(json.dumps(r))
+
+
+def copie_valide(x, v):
+    try:
+        assert isinstance(x['partage'], dict) and all(isinstance(i, str) for i in x['ecoute'])
+        d = partage(x['partage'], v)
+        assert all(isinstance(s, dict) and type(s['id']) is int and ipaddress.ip_network(s['subnet'], strict=False) for p in [d, *d.get('shared-networks', [])] for s in p.get(f'subnet{v}', []))
+        return d, x['ecoute'], {str(n): [ipaddress.ip_network(r) for r in l] for n, l in x['cartes'].items()}
+    except (KeyError, TypeError, ValueError, AssertionError, AttributeError):
+        stop('Demande illisible')
+
+
+def meme_carte(nom, sources, cartes):
+    """La carte de ce serveur qui est dans le meme reseau que la carte « nom » du principal."""
+    l = [c for c in cartes if any(ipaddress.ip_interface(a).ip in r for a in c['adresses'] for r in sources.get(nom, []) if ipaddress.ip_interface(a).version == r.version)]
+    return next((c for c in l if c['nom'] == nom), l[0] if l else None)
+
+
+def recopier(t, v, x, cartes):
+    """Met dans t les reseaux et les reservations du principal, avec les cartes de ce serveur-ci."""
+    neuf, ecoute, sources = copie_valide(x, v)
+    for s in porteurs(neuf, v):
+        if s.get('interface'):
+            c = meme_carte(s['interface'], sources, cartes)
+            if not c:
+                stop(f"Le serveur de secours n'a pas de carte dans {' ou '.join(map(str, sources.get(s['interface'], []))) or s['interface']}. Donnez-lui-en une, comme sur le principal, puis recommencez")
+            s['interface'] = c['nom']
+    ici = []
+    for e in ecoute:
+        nom, _, adresse = e.partition('/')
+        c = None if nom == '*' else meme_carte(nom, sources, cartes)
+        if nom == '*':
+            ici.append(e)
+        elif c and not adresse:
+            ici.append(c['nom'])
+        elif c:
+            l = [a for a in (c.get('fixes6', []) if v == '6' else [i.split('/')[0] for i in c['adresses']]) if any(ipaddress.ip_address(a) in r for r in sources[nom] if str(r.version) == v)]
+            if not l:
+                stop(f"Le serveur de secours n'a pas d'adresse IPv{v} fixe sur la carte {c['nom']}, nécessaire aux demandes venues d'un relais")
+            ici.append(f"{c['nom']}/{l[0]}")
+    ici = list(dict.fromkeys(ici))
+    if ecoute and not ici:
+        stop('Le serveur de secours n\'a de carte dans aucun des réseaux où le principal écoute')
+
+    def racine():
+        return analyser(t).get(f'Dhcp{v}')
+    for k in sorted({*partage(simple(t, v), v), *neuf}):
+        t = poser(t, racine(), k, neuf.get(k))
+    c = racine().get('interfaces-config')
+    return poser(t, racine(), 'interfaces-config', {'interfaces': ici}) if c is None else poser(t, c, 'interfaces', ici)
+
+
+def note(racine):
+    """Ce que l'interface a ajoute elle-meme a la configuration, pour ne retirer que cela."""
+    u = racine.get('user-context')
+    u = u.simple().get('unbound-gui') if u is not None and u.genre == '{' else None
+    return u if isinstance(u, dict) else {}
+
+
+def poser_note(t, v, n):
+    racine = analyser(t).get(f'Dhcp{v}')
+    u = racine.get('user-context')
+    u = u.simple() if u is not None and u.genre == '{' else {}
+    u = {**{k: x for k, x in u.items() if k != 'unbound-gui'}, **({'unbound-gui': n} if n else {})}
+    return poser(t, racine, 'user-context', u or None)
+
+
+def sans_liaison(t, v):
+    """Retire la liaison avec l'autre serveur, et seulement ce que l'interface avait ajoute pour elle."""
+    def racine():
+        return analyser(t).get(f'Dhcp{v}')
+    n = note(racine())
+    if not haute_dispo(racine()):
+        return t
+    for nom in ('libdhcp_ha.so', *(['libdhcp_lease_cmds.so'] if n.get('lease-cmds') else [])):
+        l = racine().get('hooks-libraries')
+        i = next((i for i, h in enumerate(l.v) if os.path.basename(str(h.simple().get('library'))) == nom), None)
+        if i is not None:
+            t = retirer_de(t, l, i)
+    if n.get('hooks') and not racine().get('hooks-libraries').v:
+        t = poser(t, racine(), 'hooks-libraries', None)
+    if n.get('mt'):
+        t = poser(t, racine(), 'multi-threading', None)
+    return poser_note(t, v, {k: x for k, x in n.items() if k not in ('hooks', 'lease-cmds', 'mt')})
+
+
+def avec_liaison(t, v, role, moi, pair):
+    t, ou = sans_liaison(t, v), modules()
+
+    def racine():
+        return analyser(t).get(f'Dhcp{v}')
+    n, l = dict(note(racine())), racine().get('hooks-libraries')
+    if l is None:
+        n['hooks'] = True
+        t = poser(t, racine(), 'hooks-libraries', [])
+    if not any(os.path.basename(str(h.simple().get('library'))) == 'libdhcp_lease_cmds.so' for h in (l or VIDE).v):
+        n['lease-cmds'] = True
+        t = ajouter_a(t, racine().get('hooks-libraries'), {'library': f'{ou}/libdhcp_lease_cmds.so'})
+    adresses = {role: moi, next(r for r in ROLES if r != role): pair}
+    p = {'this-server-name': role, 'mode': 'hot-standby', 'heartbeat-delay': 2000, 'max-response-delay': 30000, 'max-ack-delay': 5000, 'max-unacked-clients': 0,
+         'trust-anchor': f'{DOSSIER}/confiance.crt', 'cert-file': f'{DOSSIER}/serveur.crt', 'key-file': f'{DOSSIER}/serveur.key', 'require-client-certs': True,
+         **({'restrict-commands': True} if version_kea(v) >= (2, 4) else {}), 'multi-threading': {'enable-multi-threading': True, 'http-dedicated-listener': True},
+         'peers': [{'name': r, 'url': f"https://{f'[{a}]' if ':' in a else a}:{PORTS[v]}/", 'role': {'principal': 'primary', 'secours': 'standby'}[r]} for r, a in sorted(adresses.items())]}
+    t = ajouter_a(t, racine().get('hooks-libraries'), {'library': f'{ou}/libdhcp_ha.so', 'parameters': {'high-availability': [p]}})
+    m = racine().get('multi-threading')
+    if m is None:
+        n['mt'] = True
+        t = poser(t, racine(), 'multi-threading', {'enable-multi-threading': True})
+    elif m.get('enable-multi-threading') is None:
+        t = poser(t, m, 'enable-multi-threading', True)
+    return poser_note(t, v, n)
+
+
+def intact(avant, apres, v, libres):
+    """Rien n'a change en dehors des champs prevus ?"""
+    a, b = (analyser(x).simple() for x in (avant, apres))
+    c, d = a.pop(f'Dhcp{v}'), b.pop(f'Dhcp{v}')
+    for x in (c, d):
+        for k in libres:
+            x.pop(k, None)
+        for s in porteurs(x, v):
+            s.pop('id', None)
+    if a != b or c != d:
+        stop('Modification inattendue : rien n\'a été changé')
+
+
+def libre(adresse, port):
+    try:
+        with socket.create_server((adresse, port), family=socket.AF_INET6 if ':' in adresse else socket.AF_INET):
+            return True
+    except OSError:
+        return False
+
+
+def joignable(adresse, port):
+    try:
+        with socket.create_connection((adresse, port), timeout=5):
+            return True
+    except OSError:
+        return False
+
+
+def baux_etrangers(racine, v, neuf):
+    """Baux en cours de ce serveur que le principal ne connaitrait pas : ils lui seraient envoyes."""
+    connus = {s['id']: ipaddress.ip_network(s['subnet'], strict=False) for p in [neuf, *neuf.get('shared-networks', [])] for s in p.get(f'subnet{v}', [])}
+    etats = {}
+    for f in lire_baux(racine, v)[0] or []:
+        for l in csv.DictReader(f.splitlines()):
+            try:
+                etats[l['address']] = (int(l['expire']) > time.time() and int(l['valid_lifetime']) > 0 and int(l.get('state') or 0) == 0, int(l['subnet_id']))
+            except (KeyError, TypeError, ValueError):
+                continue
+    return [a for a, (vif, i) in etats.items() if vif and not (i in connus and ipaddress.ip_address(a) in connus[i])]
+
+
+LIAISON = ('hooks-libraries', 'multi-threading', 'user-context')
+
+
+def relier():
+    q = demande_json()
+    try:
+        role, moi, pair, cert, demandes = q['role'], str(ipaddress.ip_address(q['moi'])), str(ipaddress.ip_address(q['pair'])), q['certificat'], dict(q['versions'])
+        assert role in ROLES and moi != pair and CERTIFICAT.fullmatch(cert) and demandes and set(demandes) <= {'4', '6'}
+        ssl.PEM_cert_to_DER_cert(cert)
+    except (KeyError, TypeError, ValueError, AssertionError):
+        stop('Demande illisible')
+    verrou, kea, cartes, prets = verrouiller(), versions(), interfaces(), {}
+    miennes = [a.split('/')[0] for c in cartes for a in c['adresses']]
+    if moi not in miennes:
+        stop(f'{moi} n\'est pas une adresse de ce serveur : indiquez dans l\'interface celle de sa carte réseau')
+    if pair in miennes:
+        stop('Le serveur principal et le secours sont la même machine')
+    for v, x in sorted(demandes.items()):
+        if v not in kea:
+            stop(f'Kea pour IPv{v} n\'est pas en marche sur ce serveur : apt install kea-dhcp{v}-server')
+        t, racine, raison = charger(v, kea[v])
+        if raison:
+            stop(raison)
+        reliable(racine, v)
+        if not haute_dispo(racine) and not libre(moi, PORTS[v]):
+            stop(f'Le port {PORTS[v]} est déjà utilisé sur ce serveur')
+        if role == 'principal':
+            if hashlib.sha256(t.encode()).hexdigest() != x.get('sha'):
+                stop('La configuration de Kea a changé entre-temps. Recommencez', 4)
+            if not joignable(pair, PORTS[v]):
+                stop(f'Le principal ne joint pas le secours sur le port TCP {PORTS[v]} : ouvrez-le entre les deux serveurs')
+            neuf = numeroter(t, v)
+        else:
+            l = baux_etrangers(racine, v, copie_valide(x, v)[0])
+            if l:
+                stop(f"Le serveur de secours a encore {len(l)} baux en cours dans d'autres réseaux ({', '.join(l[:3])}…) : il ne doit pas déjà servir de DHCP ailleurs")
+            neuf = recopier(t, v, x, cartes)
+        neuf = avec_liaison(neuf, v, role, moi, pair)
+        intact(t, neuf, v, (*LIAISON, *(['interfaces-config', *partage(simple(t, v), v), *partage(simple(neuf, v), v)] if role == 'secours' else [])))
+        prets[v] = [t, neuf]
+    gid = next(iter(kea.values()))['gid']
+    d = dossier(gid)
+    mien = lu(d, 'serveur.crt')
+    if not mien:
+        stop('Certificat de ce serveur absent. Recommencez')
+    ranger(d, 'confiance.crt', mien.rstrip() + '\n' + cert.rstrip() + '\n', gid)
+    appliquer(kea, prets, lambda v: repond(v, kea[v]))
+    verrou.close()
+    print('ok')
+
+
+def repond(v, s):
+    """La liaison est-elle ouverte ? -t ne verifie pas les reglages des modules : on demande a Kea."""
+    r = {}
+    for _ in range(20):
+        r = etat_ha(charger(v, s)[1], v) or {}
+        if r.get('etat') != 'muet':
+            return ''
+        time.sleep(0.5)
+    return f"Kea pour IPv{v} n'a pas ouvert la liaison avec l'autre serveur ({r.get('detail') or 'sans réponse'}). Son journal en donne la raison : journalctl -u kea-dhcp{v}-server"
+
+
+def copier():
+    q, prets = demande_json().get('versions'), {}
+    if not isinstance(q, dict) or not set(q) <= {'4', '6'}:
+        stop('Demande illisible')
+    verrou, kea, cartes = verrouiller(), versions(), interfaces()
+    for v, x in sorted(q.items()):
+        if v not in kea:
+            stop(f'Kea pour IPv{v} n\'est pas en marche sur le serveur de secours')
+        t, racine, raison = charger(v, kea[v])
+        if raison:
+            stop(raison)
+        if (haute_dispo(racine) or {}).get('role') != 'secours':
+            stop('Ce serveur n\'est pas relié comme secours')
+        neuf = recopier(t, v, x, cartes)
+        intact(t, neuf, v, ('interfaces-config', *partage(simple(t, v), v), *partage(simple(neuf, v), v)))
+        prets[v] = [t, neuf]
+    appliquer(kea, prets, lambda v: repond(v, kea[v]))
+    verrou.close()
+    print('ok')
+
+
+def delier():
+    """taire : ce serveur n'ecoute plus aucune carte, car deux DHCP separes se generaient."""
+    taire = demande_json().get('taire')
+    verrou, kea, prets = verrouiller(), versions(), {}
+    for v, s in sorted(kea.items()):
+        t, racine, raison = charger(v, s)
+        if raison or (haute_dispo(racine) or {}).get('role') not in ROLES:
+            continue
+        neuf = sans_liaison(t, v)
+        c = analyser(neuf).get(f'Dhcp{v}').get('interfaces-config')
+        if taire and c is not None:
+            neuf = poser(neuf, c, 'interfaces', [])
+        intact(t, neuf, v, (*LIAISON, *(['interfaces-config'] if taire else [])))
+        prets[v] = [t, neuf]
+    appliquer(kea, prets)
+    verrou.close()
+    print('ok')
+
+
+SECOURS = {'etat': etat, 'preparer': preparer, 'exporter': exporter, 'relier': relier, 'copier': copier, 'delier': delier}
 
 
 if __name__ == '__main__':
@@ -872,6 +1384,8 @@ if __name__ == '__main__':
         modifier()
     elif sys.argv[1:] == ['reseaux']:
         modifier(True)
+    elif len(sys.argv) == 2 and sys.argv[1] in SECOURS:
+        SECOURS[sys.argv[1]]()
     elif sys.argv[1:] == ['present']:
         sys.exit(0 if versions() else 1)
     else:

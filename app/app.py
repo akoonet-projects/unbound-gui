@@ -43,7 +43,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.16'
+VERSION = '2026.12.17'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -213,7 +213,7 @@ ACCES = {
     'serveur': (ADMIN, ()), 'serveur_supprimer': (ADMIN, ()), 'modele': (ADMIN, ()), 'journal': (ADMIN, ()), 'dhcp_regler': (ADMIN, ()),
     'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
     'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
-    'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)), 'dhcp_reseau': (ADMIN, ()),
+    'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)), 'dhcp_reseau': (ADMIN, ()), 'dhcp_secours': (ADMIN, ()), 'dhcp_secours_agir': (ADMIN, ()),
     'agents': (ADMIN, ()),
     'utilisateurs': (ADMIN, ()), 'utilisateur': (ADMIN, ()), 'utilisateur_supprimer': (ADMIN, ()),
 }
@@ -1319,7 +1319,7 @@ def commande(script='setup.sh'):
 
 
 def etat_agents():
-    """-> {'serveurs': {nom: etat}, 'dhcp': etat ou None} ; etat : 'ok', 'ancien' ou 'injoignable'.
+    """-> {'serveurs': {nom: etat}, 'dhcp': etat ou None, 'dhcp_secours': etat ou None} ; etat : 'ok', 'ancien' ou 'injoignable'.
     Chaque agent donne son empreinte, comparee a celle du script fourni avec cette version."""
     def attendue(*noms):
         return [hashlib.sha256((AGENTS / n).read_bytes()).hexdigest() for n in noms]
@@ -1331,10 +1331,11 @@ def etat_agents():
             return 'ancien' if 'Commande refusee' in str(e) else 'injoignable'
         except Injoignable:
             return 'injoignable'
-    srv, d = SERVEURS, lire_json('dhcp.json', None)
-    dhcp = POOL.submit(un, d, 'unboundgui-dhcp', attendue('unbound-gui-dhcp-agent'), attendue('unbound-gui-dhcp-agent', 'unbound-gui-kea')) if d else None
+    srv = SERVEURS
+    dhcp = {k: POOL.submit(un, d, 'unboundgui-dhcp', attendue('unbound-gui-dhcp-agent'), attendue('unbound-gui-dhcp-agent', 'unbound-gui-kea')) if d else None
+            for k, d in (('dhcp', lire_json('dhcp.json', None)), ('dhcp_secours', lire_json('dhcp_secours.json', None)))}
     r = dict(zip(srv, POOL.map(lambda s: un(s, 'unboundgui', attendue('unbound-gui-agent')), srv.values())))
-    return {'serveurs': r, 'dhcp': dhcp.result() if dhcp else None}
+    return {'serveurs': r, **{k: d.result() if d else None for k, d in dhcp.items()}}
 
 
 @app.get('/api/agents')
@@ -1356,10 +1357,13 @@ def commande_agents():
         print(f"\nLancez cette commande en root sur {'ce serveur' if len(anciens + absents) == 1 else 'chacun de ces serveurs'} :\n\n{commande()}")
     else:
         print('Agents à jour : rien à faire sur vos serveurs Unbound.')
-    if e['dhcp'] == 'ancien':
-        print(f"\nATTENTION : l'agent du serveur DHCP n'est pas à jour. Lancez-y cette commande en root :\n\n{commande('setup-dhcp.sh')}")
-    elif e['dhcp']:
-        print('Serveur DHCP : ' + ('agent à jour.' if e['dhcp'] == 'ok' else 'injoignable, agent non vérifié.'))
+    noms = {'dhcp': 'serveur DHCP', 'dhcp_secours': 'serveur DHCP de secours'}
+    vieux = [n for k, n in noms.items() if e[k] == 'ancien']
+    if vieux:
+        print(f"\nATTENTION : l'agent du {' et du '.join(vieux)} n'est pas à jour. Lancez-y cette commande en root :\n\n{commande('setup-dhcp.sh')}")
+    for k, n in noms.items():
+        if e[k] and e[k] != 'ancien':
+            print(f'{n[0].upper()}{n[1:]} : ' + ('agent à jour.' if e[k] == 'ok' else 'injoignable, agent non vérifié.'))
 
 
 # ---------- statistiques ----------
@@ -1871,15 +1875,44 @@ def adresses_dns():
     return r
 
 
+def lire_les_deux(s, s2, r):
+    """Lit le serveur principal, et l'etat du secours. Si le principal ne repond pas, lit le secours a sa place.
+    -> reponse a presenter, etat du secours ; remplit r['secours']"""
+    def essayer(serveur, commande_agent):
+        try:
+            return ssh_vers(serveur, 'unboundgui-dhcp', commande_agent).decode('utf-8', 'replace'), ''
+        except Rejet as e:
+            return '', 'Agent à mettre à jour avec la commande ci-dessous' if 'Commande refusee' in str(e) else str(e)
+        except Injoignable as e:
+            return '', str(e)
+    second = POOL.submit(essayer, s2, 'etat') if s2 else None
+    texte, erreur = essayer(s, 'lire')
+    if not s2:
+        if erreur:
+            raise Injoignable(erreur)
+        return texte, None
+    etat, erreur2 = second.result()
+    x = r['secours'] = {**s2, 'erreur': erreur2, 'niveau': 'attente', 'texte': '', 'a_jour': None, 'lu_ici': False, 'erreur_principal': erreur}
+    autre = json.loads(etat) if etat else None
+    if s2['lie']:
+        x.update(H.liaison(json.loads(texte) if texte.startswith('{') else None, autre))
+        if erreur and autre:
+            texte, _ = essayer(s2, 'lire')
+            x['lu_ici'] = bool(texte)
+    if not texte:
+        raise Injoignable(erreur)
+    return texte, autre
+
+
 @app.get('/api/dhcp')
 def dhcp():
     """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
-    s = lire_json('dhcp.json', None)
-    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': [], 'interfaces': [], 'reglable': False, 'dns_geres': [], 'relais': []}
+    s, s2 = lire_json('dhcp.json', None), lire_json('dhcp_secours.json', None)
+    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': [], 'interfaces': [], 'reglable': False, 'dns_geres': [], 'relais': [], 'secours': None}
     if not s:
         return jsonify(r)
     try:
-        texte = ssh_vers(s, 'unboundgui-dhcp', 'lire').decode('utf-8', 'replace')
+        texte, autre = lire_les_deux(s, s2, r)
         if texte.startswith('{'):
             r['type'] = 'kea'
             brut = json.loads(texte)
@@ -1899,6 +1932,10 @@ def dhcp():
         if r['type'] == 'kea':
             r['reseaux'], r['interfaces'] = H.reseaux_kea(brut), brut.get('interfaces', [])
             r['relais'] = H.adresses_relais(brut)
+            if autre:                     # un relais doit transmettre aux deux serveurs
+                r['relais'] += [a for a in H.adresses_relais(autre) if a not in r['relais']]
+            if r['secours'] and r['secours']['lu_ici']:
+                r['droits'] = {}          # le secours recopie le principal : on ne modifie que lui
             r['reglable'] = 'interfaces' in brut and g.moi['role'] == 'admin' and any(r['droits'].values())      # sinon, agent plus ancien
         else:
             r['reseaux'] = H.reseaux(c)
@@ -1906,6 +1943,9 @@ def dhcp():
         noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok and 'noms' in g.moi['pages'] else {}
         geres = adresses_dns()
         r['alertes'], r['dns_geres'] = H.alertes(c, noms, geres, baux, r['type'] == 'kea'), list(geres)
+        x = r['secours']
+        if x and x['lie']:
+            r['alertes'][:0] = [x['texte']] * (x['niveau'] in ('alerte', 'erreur')) + ['Le serveur DHCP de secours n\'a pas les derniers changements.' + (' Ouvrez Administration, puis « Recopier maintenant ».' if g.moi['role'] == 'admin' else ' Prévenez un administrateur.')] * (x['a_jour'] is False)
     except (Injoignable, Rejet) as e:
         r['erreur'] = str(e)
     except (ValueError, RecursionError, IndexError, KeyError, TypeError, AttributeError) as e:
@@ -1922,6 +1962,8 @@ def dhcp_regler():
             neuf = None
         else:
             neuf = serveur_valide('dhcp', c.get('adresse'), c.get('port'))[1]
+        if ancien != neuf and lire_json('dhcp_secours.json', None):
+            raise Refus('Retirez d\'abord le serveur de secours')
         if ancien and ancien != neuf and ancien not in SERVEURS.values():
             oublier_cle(ancien)
         ecrire_json('dhcp.json', neuf)
@@ -2038,18 +2080,162 @@ def changer_dhcp(commande_agent, demande):
     s = lire_json('dhcp.json', None)
     if not s:
         raise Refus('Serveur DHCP retiré')
-    try:
-        ssh_vers(s, 'unboundgui-dhcp', commande_agent, json.dumps({'sha': sha, 'changements': changements}).encode())
-    except (Injoignable, Rejet) as e:
-        raise Refus('Agent du serveur DHCP à mettre à jour avec la commande de l\'onglet Administration' if 'Commande refusee' in str(e) else str(e)) from None
+    agent_dhcp(s, commande_agent, {'sha': sha, 'changements': changements})
     if commande_agent == 'reseaux':
         noter(f"{g.moi['nom']} a changé les réseaux du DHCP : " + ', '.join(f"{c['ancien'] or 'ajout'} -> {(c['neuf'] or {}).get('reseau', 'supprimé')}" for c in changements))
-    return jsonify(ok=True)
+    avertissement = ''
+    if (lire_json('dhcp_secours.json', None) or {}).get('lie'):
+        try:
+            recopier()
+        except Refus as e:
+            avertissement = f'Enregistré sur le serveur principal, mais pas sur le secours. {e}'
+    return jsonify(ok=True, avertissement=avertissement)
+
+
+def agent_dhcp(s, commande_agent, donnees=None, qui=''):
+    """Demande a l'agent d'un serveur DHCP. qui : pour nommer ce serveur dans une erreur, quand il y en a deux."""
+    try:
+        return ssh_vers(s, 'unboundgui-dhcp', commande_agent, b'' if donnees is None else json.dumps(donnees).encode())
+    except (Injoignable, Rejet) as e:
+        texte = 'Agent du serveur DHCP à mettre à jour avec la commande de l\'onglet Administration' if 'Commande refusee' in str(e) else str(e)
+        raise Refus(f'{qui} : {texte}' if qui else texte) from None
 
 
 @app.post('/api/dhcp/reservation')
 def dhcp_reservation():
     return changer_dhcp('modifier', reservation_demandee)
+
+
+# ---------- serveur DHCP de secours : haute disponibilite de Kea, le secours recopie toujours le principal ----------
+
+VERROU_SECOURS = threading.Lock()
+PRINCIPAL_DHCP, SECOURS_DHCP = 'Serveur principal', 'Serveur de secours'
+
+
+@contextlib.contextmanager
+def seul_secours():
+    if not VERROU_SECOURS.acquire(timeout=60):
+        raise Refus('Une opération sur le serveur de secours est déjà en cours')
+    try:
+        yield lire_json('dhcp.json', None), lire_json('dhcp_secours.json', None)
+    finally:
+        VERROU_SECOURS.release()
+
+
+def recopier():
+    """Le secours recoit tout ce que les deux serveurs doivent avoir en commun : cela rattrape aussi un changement manque."""
+    with seul_secours() as (p, s):
+        if not p or not s or not s['lie']:
+            raise Refus('Aucun serveur de secours actif')
+        copie = json.loads(agent_dhcp(p, 'exporter', qui=PRINCIPAL_DHCP))
+        agent_dhcp(s, 'copier', {'versions': copie}, SECOURS_DHCP)
+
+
+def adresse_ip(s, qui):
+    try:
+        return str(ipaddress.ip_address(s['hote'] if R.est_ip(s['hote']) else socket.getaddrinfo(s['hote'], None, type=socket.SOCK_STREAM)[0][4][0]))
+    except (OSError, ValueError):
+        raise Refus(f"{qui} : adresse IP de {s['hote']} introuvable") from None
+
+
+def activer_secours():
+    with seul_secours() as (p, s):
+        if not p or not s:
+            raise Refus('Ajoutez d\'abord le serveur de secours')
+        a, b = POOL.map(lambda x: json.loads(agent_dhcp(x[0], 'preparer', qui=x[1])), ((p, PRINCIPAL_DHCP), (s, SECOURS_DHCP)))
+        if abs(a['heure'] - b['heure']) > 20:
+            raise Refus(f"Les horloges des deux serveurs ont {abs(a['heure'] - b['heure']):.0f} secondes d'écart. Kea demande la même heure : installez NTP sur les deux (apt install systemd-timesyncd)")
+        ip_p, ip_s = adresse_ip(p, PRINCIPAL_DHCP), adresse_ip(s, SECOURS_DHCP)
+        copie = json.loads(agent_dhcp(p, 'exporter', qui=PRINCIPAL_DHCP))
+        if manque := sorted(set(copie) - set(b['versions'])):
+            raise Refus(f"{SECOURS_DHCP} : Kea n'y est pas en marche en IPv{' ni en IPv'.join(manque)}. Installez-le : apt install {' '.join(f'kea-dhcp{v}-server' for v in manque)}")
+        # Le secours d'abord : il attend le principal, sans repondre aux appareils
+        agent_dhcp(s, 'relier', {'role': 'secours', 'moi': ip_s, 'pair': ip_p, 'certificat': a['certificat'], 'versions': copie}, SECOURS_DHCP)
+        try:
+            agent_dhcp(p, 'relier', {'role': 'principal', 'moi': ip_p, 'pair': ip_s, 'certificat': b['certificat'], 'versions': {v: {'sha': x['sha']} for v, x in copie.items()}}, PRINCIPAL_DHCP)
+            fin, x = time.monotonic() + 45, {}
+            while x.get('niveau') != 'ok':
+                if time.monotonic() > fin:
+                    raise Refus('Les deux serveurs ne se synchronisent pas : ouvrez les ports TCP 8067 (IPv4) et 8068 (IPv6) entre eux, dans les deux sens. Rien n\'a été changé sur le serveur principal')
+                time.sleep(1)
+                x = H.liaison(*POOL.map(lambda q: json.loads(agent_dhcp(q[0], 'etat', qui=q[1])), ((p, PRINCIPAL_DHCP), (s, SECOURS_DHCP))))
+        except Refus:
+            for serveur, taire in ((s, True), (p, False)):      # le secours se tait avant que le principal reste seul
+                with contextlib.suppress(Refus):
+                    agent_dhcp(serveur, 'delier', {'taire': taire})
+            raise
+        ecrire_json('dhcp_secours.json', {**s, 'lie': True})
+        modules = sorted({m for x in copie.values() for m in x['modules']})
+        return f"Le serveur principal utilise aussi {', '.join(modules)}, que le secours n'a pas : ajoutez-les à la main dans sa configuration si vos réseaux en dépendent." if modules else ''
+
+
+def retirer_secours(forcer):
+    with seul_secours() as (p, s):
+        if not s:
+            return
+        if s['lie']:
+            try:
+                agent_dhcp(s, 'delier', {'taire': True}, SECOURS_DHCP)
+            except Refus as e:
+                if not forcer:
+                    raise Refus(f'{e}. S\'il ne doit plus jamais servir, retirez-le quand même') from None
+            agent_dhcp(p, 'delier', {'taire': False}, PRINCIPAL_DHCP)
+        ecrire_json('dhcp_secours.json', None)
+        if s not in SERVEURS.values():
+            oublier_cle(s)
+
+
+def promouvoir_secours():
+    """Le principal est perdu : le secours prend sa place, seul."""
+    with seul_secours() as (p, s):
+        if not s or not s['lie']:
+            raise Refus('Aucun serveur de secours actif')
+        try:
+            agent_dhcp(p, 'etat')
+        except Refus:
+            pass
+        else:
+            raise Refus('Le serveur principal répond : il reste le principal')
+        agent_dhcp(s, 'delier', {'taire': False}, SECOURS_DHCP)
+        ecrire_json('dhcp.json', {'hote': s['hote'], 'port': s['port']})
+        ecrire_json('dhcp_secours.json', None)
+        if p not in SERVEURS.values():
+            oublier_cle(p)
+
+
+@app.post('/api/dhcp/secours')
+def dhcp_secours():
+    """Ajoute le serveur de secours, sans encore le mettre en service."""
+    c = corps()
+    neuf = serveur_valide('dhcp', c.get('adresse'), c.get('port'))[1]
+    with seul_secours() as (p, s):
+        if not p:
+            raise Refus('Reliez d\'abord votre serveur DHCP principal')
+        if s and s['lie']:
+            raise Refus('Retirez d\'abord le serveur de secours actuel')
+        if neuf['hote'] == p['hote']:
+            raise Refus('C\'est déjà le serveur principal')
+        if s and {**neuf, 'lie': False} != s and s not in SERVEURS.values():
+            oublier_cle(s)
+        ecrire_json('dhcp_secours.json', {**neuf, 'lie': False})
+    return jsonify(ok=True)
+
+
+@app.post('/api/dhcp/secours/<action>')
+def dhcp_secours_agir(action):
+    c, message = corps(), ''
+    if action == 'activer':
+        message = activer_secours()
+    elif action == 'recopier':
+        recopier()
+    elif action == 'retirer':
+        retirer_secours(c.get('forcer') is True)
+    elif action == 'promouvoir':
+        promouvoir_secours()
+    else:
+        raise Refus('Action inconnue')
+    noter(f"{g.moi['nom']} : serveur DHCP de secours, {action}")
+    return jsonify(ok=True, avertissement=message)
 
 
 def preparer():

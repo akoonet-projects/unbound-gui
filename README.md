@@ -33,7 +33,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 
 - **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`, regroupées par domaine. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
 - **Résolution inverse** : retrouver un nom à partir d'une adresse IP.
-- **DHCP** (facultatif) : relier votre serveur DHCP, Kea ou ISC dhcpd, pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses. Avec Kea, vous gérez aussi les réservations, les plages IPv4 et IPv6 et les VLAN.
+- **DHCP** (facultatif) : relier votre serveur DHCP, Kea ou ISC dhcpd, pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses. Avec Kea, vous gérez aussi les réservations, les plages IPv4 et IPv6, les VLAN et un serveur de secours.
 - **Blacklist** : bloquer un domaine à la main, s'abonner à des listes mises à jour chaque nuit, ajouter des exceptions.
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
 - **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
@@ -163,7 +163,39 @@ Pour chaque réseau, indiquez comment les demandes des appareils arrivent au ser
 - L'interface refuse les réseaux et les plages qui se recouvrent, ou une plage qui contient la passerelle, un serveur DNS ou le serveur DHCP.
 - L'adresse d'un réseau existant ne se change pas : ajoutez le nouveau, puis supprimez l'ancien. Supprimer un réseau supprime aussi ses réservations.
 
+### Ajouter un serveur DHCP de secours
+
+Un second serveur Kea peut recopier en continu les baux du premier. Si le serveur principal s'arrête, le secours répond à sa place au bout de 30 secondes, avec les mêmes adresses. Quand le principal revient, il récupère les baux et reprend son rôle tout seul.
+
+![Le secours a pris le relais](docs/screenshots/secours.png)
+
+Il vous faut une seconde machine avec Kea 2.0 ou plus récent :
+
+- le même Kea que sur le principal : `apt install kea-dhcp4-server`, et `kea-dhcp6-server` si vous distribuez de l'IPv6 ;
+- une adresse IP fixe, et une carte dans les mêmes réseaux que le principal, quel que soit son nom ;
+- la même heure que le principal (NTP) : Kea coupe la liaison au-delà d'une minute d'écart ;
+- les ports TCP 8067 (IPv4) et 8068 (IPv6) ouverts entre les deux serveurs, dans les deux sens.
+
+Ensuite :
+
+1. Dans Administration, partie Serveurs, cliquez sur « Ajouter un serveur de secours ».
+2. Lancez sur cette machine, en root, la commande affichée.
+3. Cliquez sur « Activer le secours ». Si la liaison ne s'établit pas, tout est remis comme avant.
+4. Si un pare-feu ou un switch relaie le DHCP, indiquez-y les deux serveurs.
+
+À savoir :
+
+- Les réseaux et les réservations du secours sont remplacés par ceux du principal. Vos changements faits dans l'interface vont ensuite sur les deux. S'il en manque un, ou si vous modifiez le principal à la main, l'interface le signale et propose « Recopier maintenant ».
+- Chaque changement interrompt les réponses du DHCP quelques secondes. Les appareils déjà connectés gardent leur adresse.
+- Les modules de Kea et les bases de données ne sont pas recopiés. L'interface refuse un Kea qui garde ses baux ou ses réservations dans une base.
+- La liaison est chiffrée. Chaque serveur a sa clé, qui n'en sort pas, et n'accepte que l'autre.
+- Si le lien réseau entre les deux serveurs est coupé alors qu'ils marchent tous les deux, chacun répond de son côté jusqu'à son retour. L'interface le signale.
+- Tant que le principal est arrêté, les réservations et les réseaux ne se modifient pas. S'il est perdu, « En faire le serveur principal » donne sa place au secours.
+- Un secours retiré ne répond plus aux appareils, pour ne pas avoir deux DHCP séparés sur le même réseau.
+
 ### Retirer l'agent du serveur DHCP
+
+S'il y a un serveur de secours, retirez-le d'abord dans l'interface.
 
 ```bash
 rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent /usr/local/sbin/unbound-gui-kea
@@ -314,7 +346,7 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 
 - **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Sans HTTPS, le mot de passe circule en clair sur votre réseau : placez l'interface derrière un proxy HTTPS, puis mettez `HTTPS=oui`.
 - La clé SSH ne permet que de lire la configuration d'Unbound (sans les clés), son état, ses statistiques et son journal, de mettre à jour `root.hints`, de redémarrer Unbound et d'appliquer une modification contrôlée. L'agent refait lui-même le contrôle : il n'accepte que les directives prévues.
-- Sur le serveur DHCP, la même clé ne permet que de lire la configuration sans ses mots de passe, les baux et, avec Kea, de modifier les réservations, les réseaux et leurs plages.
+- Sur le serveur DHCP, la même clé ne permet que de lire la configuration sans ses mots de passe, les baux et, avec Kea, de modifier les réservations, les réseaux et leurs plages, et de régler le serveur de secours. Le secours n'accepte du principal que des réseaux et des réservations : ni module à charger, ni fichier à écrire.
 - Après 8 mots de passe refusés depuis une adresse, il faut attendre 5 minutes. Un navigateur qui a déjà ouvert une session avec ce compte garde ses propres essais : personne ne peut donc vous bloquer en se trompant exprès. Une session dure 7 jours au plus, et 12 heures sans activité ; « Se déconnecter » la ferme vraiment, même si son cookie a été copié.
 - Les paquets Python sont figés avec leur empreinte (`requirements.txt`), et chaque version est comparée à la base des failles connues. `./install.sh` reprend aussi la dernière image Python : relancez-le de temps en temps, même sans nouvelle version.
 - Un compte non administrateur ne peut s'abonner qu'à une liste publiée sur Internet. Une liste hébergée dans votre réseau doit être ajoutée par un administrateur : sinon, ce compte pourrait se servir de l'interface pour joindre vos autres machines.

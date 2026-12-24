@@ -1,14 +1,14 @@
 name: DHCP
 on:
   push:
-    paths: ["server/*dhcp*", "server/*kea*", "app/app.py", "app/dhcp.py", "tests/kea_clients*", ".github/workflows/dhcp.yml"]
+    paths: ["server/*dhcp*", "server/*kea*", "app/app.py", "app/dhcp.py", "tests/kea_clients*", "tests/kea_secours*", ".github/workflows/dhcp.yml"]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   clients:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -20,3 +20,5 @@ jobs:
           sudo aa-teardown || true       # le profil de dhclient l'empeche d'ecrire ses baux ailleurs
       - name: VLAN et relais, avec de vrais clients
         run: sudo CI=1 unshare -m -n -p -f --mount-proc bash tests/kea_clients.sh
+      - name: Panne du serveur principal, puis du secours
+        run: sudo CI=1 unshare -m -n -p -f --mount-proc bash tests/kea_secours.sh
