@@ -102,3 +102,5 @@ dl h2,.serre h2.mono{font-size:16px}
 .tuiles .carte:nth-child(1){--t:#1b66c0;background:#e2eefc}.tuiles .carte:nth-child(2){--t:#0c7650;background:#dcf4e9}
 .tuiles .carte:nth-child(3){--t:#b02a5e;background:#fce6ee}.tuiles .carte:nth-child(4){--t:#8f5600;background:#fdefd3}
 .tuiles .carte:nth-child(5){--t:#6d3fc0;background:#efe8fc}.tuiles .aide{color:#3c535b}
+dialog.large{width:min(860px,calc(100vw - 32px))}.colonnes.serrees{gap:0 22px}.colonnes>fieldset{min-width:0}select{padding:8px 6px}input[readonly]{background:#f0f4f5;color:var(--doux)}
+.famille+.famille{margin-top:8px;padding-top:8px;border-top:1px dashed var(--trait)}input::placeholder,textarea::placeholder{color:#7d9097}

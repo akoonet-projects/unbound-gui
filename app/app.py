@@ -43,7 +43,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.15'
+VERSION = '2026.12.16'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -213,7 +213,7 @@ ACCES = {
     'serveur': (ADMIN, ()), 'serveur_supprimer': (ADMIN, ()), 'modele': (ADMIN, ()), 'journal': (ADMIN, ()), 'dhcp_regler': (ADMIN, ()),
     'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
     'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
-    'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)),
+    'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)), 'dhcp_reseau': (ADMIN, ()),
     'agents': (ADMIN, ()),
     'utilisateurs': (ADMIN, ()), 'utilisateur': (ADMIN, ()), 'utilisateur_supprimer': (ADMIN, ()),
 }
@@ -1875,14 +1875,15 @@ def adresses_dns():
 def dhcp():
     """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
     s = lire_json('dhcp.json', None)
-    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': []}
+    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': [], 'interfaces': [], 'reglable': False, 'dns_geres': [], 'relais': []}
     if not s:
         return jsonify(r)
     try:
         texte = ssh_vers(s, 'unboundgui-dhcp', 'lire').decode('utf-8', 'replace')
         if texte.startswith('{'):
             r['type'] = 'kea'
-            c, baux, r['notes'], r['droits'] = H.lire_kea(json.loads(texte))
+            brut = json.loads(texte)
+            c, baux, r['notes'], r['droits'] = H.lire_kea(brut)
             if g.moi['role'] == 'lecture':
                 r['droits'] = {}
         else:
@@ -1895,10 +1896,16 @@ def dhcp():
             c = {k: c4[k] + c6[k] for k in c4}
             baux = H.lire_baux(x['baux4']) + H.lire_baux6(x['baux6'])
         r['appareils'] = H.appareils(c, baux)
-        r['reseaux'] = H.reseaux(c)
+        if r['type'] == 'kea':
+            r['reseaux'], r['interfaces'] = H.reseaux_kea(brut), brut.get('interfaces', [])
+            r['relais'] = H.adresses_relais(brut)
+            r['reglable'] = 'interfaces' in brut and g.moi['role'] == 'admin' and any(r['droits'].values())      # sinon, agent plus ancien
+        else:
+            r['reseaux'] = H.reseaux(c)
         ok = [x['f'] for x in lire_tous().values() if x['ok']]
         noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok and 'noms' in g.moi['pages'] else {}
-        r['alertes'] = H.alertes(c, noms, adresses_dns(), baux, r['type'] == 'kea')
+        geres = adresses_dns()
+        r['alertes'], r['dns_geres'] = H.alertes(c, noms, geres, baux, r['type'] == 'kea'), list(geres)
     except (Injoignable, Rejet) as e:
         r['erreur'] = str(e)
     except (ValueError, RecursionError, IndexError, KeyError, TypeError, AttributeError) as e:
@@ -1954,20 +1961,95 @@ def reservation_demandee(x):
     return r
 
 
-@app.post('/api/dhcp/reservation')
-def dhcp_reservation():
+def reseau_demande(x):
+    """Traduit la saisie d'un reseau, en IPv4, en IPv6 ou les deux, en changements pour l'agent."""
+    ancien, neuf = x.get('ancien') or {}, x.get('neuf') or {}
+    if not isinstance(ancien, dict) or not isinstance(neuf, dict):
+        raise Refus('Demande invalide')
+
+    def texte(d, cle):
+        return str(d.get(cle) or '').strip()
+
+    def cidr(t, v):
+        try:
+            r = ipaddress.ip_network(t, strict=False)
+            if r.version != int(v) or '/' not in t:
+                raise ValueError
+        except ValueError:
+            raise Refus(f"Réseau IPv{v} invalide : « {t} ». Exemple : {'192.168.20.0/24' if v == '4' else '2001:db8:20::/64'}") from None
+        if str(r.network_address) != str(ipaddress.ip_address(t.split('/')[0])):
+            raise Refus(f'« {t} » est une adresse dans un réseau. Vouliez-vous dire {r} ?')
+        return str(r)
+
+    def liste(t, v):
+        return [R.ip_valide(a, int(v)) for a in re.split(r'[\s,;]+', t) if a]
+
+    def plages(t, v):
+        r = []
+        for l in filter(None, map(str.strip, re.split(r'[\n,;]+', t))):
+            m = re.fullmatch(r'(\S+?)\s*(?:-|–|\bà\b|\s)\s*(\S+)', l)
+            if not m:
+                raise Refus(f'Plage invalide : « {l} ». Écrivez une adresse de début et une de fin, par exemple 192.168.20.100 - 192.168.20.199')
+            r.append([R.ip_valide(m[1], int(v)), R.ip_valide(m[2], int(v))])
+        return r
+
+    def entier(t, quoi, mini, maxi):
+        if not t:
+            return None
+        if not re.fullmatch(r'\d{1,9}', t, re.A) or not mini <= int(t) <= maxi:
+            raise Refus(f'{quoi} : indiquez un nombre de {mini} à {maxi}')
+        return int(t)
+
+    nom, vlan = texte(neuf, 'nom'), entier(texte(neuf, 'vlan'), 'Numéro de VLAN', 1, 4094)
+    if len(nom) > 40 or not nom.isprintable():
+        raise Refus('Nom du réseau : 40 caractères au plus')
+    relais = re.split(r'[\s,;]+', texte(neuf, 'relais')) if texte(neuf, 'relais') and neuf.get('par_relais') and not texte(neuf, 'carte') else []
+    if mauvais := [a for a in relais if not R.est_ip(a)]:
+        raise Refus(f'Adresse du relais invalide : « {mauvais[0]} »')
+    r = []
+    for v in '46':
+        avant = cidr(texte(ancien, v), v) if texte(ancien, v) else None
+        apres = cidr(texte(neuf, 'reseau' + v), v) if texte(neuf, 'reseau' + v) else None
+        if not avant and not apres:
+            continue
+        domaine = texte(neuf, 'domaine' + v).rstrip('.').lower()
+        if domaine and not re.fullmatch(r'[a-z0-9_](?:[a-z0-9_.-]{0,251}[a-z0-9_])?', domaine):
+            raise Refus(f'Domaine invalide : « {domaine} »')
+        r.append({'version': v, 'ancien': avant, 'neuf': apres and {
+            'reseau': apres, 'plages': plages(texte(neuf, 'plages' + v), v), 'passerelle': (liste(texte(neuf, 'passerelle4'), v) or [''])[0] if v == '4' else '',
+            'dns': liste(texte(neuf, 'dns' + v), v), 'domaine': domaine, 'duree': entier(texte(neuf, 'duree' + v), 'Durée des baux, en secondes', 60, 31536000),
+            'nom': nom, 'vlan': vlan, 'carte': texte(neuf, 'carte'), 'par_relais': bool(neuf.get('par_relais')) and not texte(neuf, 'carte'), 'relais': [str(ipaddress.ip_address(a)) for a in relais if ipaddress.ip_address(a).version == int(v)]}})
+    if not r:
+        raise Refus('Indiquez un réseau IPv4 ou IPv6')
+    return r
+
+
+@app.post('/api/dhcp/reseau')
+def dhcp_reseau():
+    return changer_dhcp('reseaux', reseau_demande)
+
+
+def changer_dhcp(commande_agent, demande):
     x = corps()
-    changements, sha = reservation_demandee(x), x.get('droits')
+    changements, sha = demande(x), x.get('droits')
     if not isinstance(sha, dict) or not all(re.fullmatch(r'[0-9a-f]{64}', str(sha.get(c['version']))) for c in changements):
-        raise Refus('Kea n\'est pas modifiable d\'ici pour cette version d\'IP. Actualisez la page')
+        absent = next(c['version'] for c in changements if not isinstance(sha, dict) or not re.fullmatch(r'[0-9a-f]{64}', str(sha.get(c['version']))))
+        raise Refus(f"Kea n'est pas modifiable d'ici en IPv{absent} : il n'est pas en marche pour cette version, ou sa configuration inclut d'autres fichiers")
     s = lire_json('dhcp.json', None)
     if not s:
         raise Refus('Serveur DHCP retiré')
     try:
-        ssh_vers(s, 'unboundgui-dhcp', 'modifier', json.dumps({'sha': sha, 'changements': changements}).encode())
+        ssh_vers(s, 'unboundgui-dhcp', commande_agent, json.dumps({'sha': sha, 'changements': changements}).encode())
     except (Injoignable, Rejet) as e:
-        raise Refus('Agent à mettre à jour avec la commande affichée en bas de la page' if 'Commande refusee' in str(e) else str(e)) from None
+        raise Refus('Agent du serveur DHCP à mettre à jour avec la commande de l\'onglet Administration' if 'Commande refusee' in str(e) else str(e)) from None
+    if commande_agent == 'reseaux':
+        noter(f"{g.moi['nom']} a changé les réseaux du DHCP : " + ', '.join(f"{c['ancien'] or 'ajout'} -> {(c['neuf'] or {}).get('reseau', 'supprimé')}" for c in changements))
     return jsonify(ok=True)
+
+
+@app.post('/api/dhcp/reservation')
+def dhcp_reservation():
+    return changer_dhcp('modifier', reservation_demandee)
 
 
 def preparer():

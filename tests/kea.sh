@@ -11,11 +11,15 @@ apt-get install -y -q kea-dhcp4-server kea-dhcp6-server openssh-server sudo proc
 kea-dhcp4 -v
 IP=$(hostname -I | awk '{print $1}')
 for v in 4 6; do install -m 640 -o _kea -g _kea "tests/kea-dhcp$v.conf" "/etc/kea/kea-dhcp$v.conf"; done
+# Prise de commande, pour demander a Kea ce qu'il a vraiment charge (sans systemd : AppArmor choisit son dossier)
+if [ -z "${SYSTEMD:-}" ]; then
+  for v in 4 6; do sed -i "s#\"Dhcp$v\": {#&\n    \"control-socket\": { \"socket-type\": \"unix\", \"socket-name\": \"/run/kea/essai$v\" },#" "/etc/kea/kea-dhcp$v.conf"; done
+fi
 if [ -n "${SYSTEMD:-}" ]; then
   systemctl restart kea-dhcp4-server kea-dhcp6-server; systemctl start ssh
 else
   export KEA_LOCKFILE_DIR=/run/verrous-kea
-  install -d -o _kea -g _kea /run/kea "$KEA_LOCKFILE_DIR" /var/lib/kea
+  install -d -m 750 -o _kea -g _kea /run/kea "$KEA_LOCKFILE_DIR" /var/lib/kea      # 750 : exige par Kea 2.6.3
   for v in 4 6; do setpriv --reuid=_kea --regid=_kea --init-groups "kea-dhcp$v" -c "/etc/kea/kea-dhcp$v.conf" > "/tmp/kea$v.log" 2>&1 & done
   mkdir -p /run/sshd; /usr/sbin/sshd
 fi
@@ -25,7 +29,7 @@ python3 app/app.py commande >/dev/null 2>&1 || true
 python3 -c 'import sys; sys.path.insert(0, "app"); import app; app.preparer()'
 bash server/setup-dhcp.sh "$(cat "$DATA/ssh/id_ed25519.pub")" "$IP" | tee /tmp/relie
 grep -q 'avec modification' /tmp/relie
-python3 tests/kea.py
+PYTHONPATH=tests python3 tests/kea_reseaux.py      # lance aussi kea.py
 for v in 4 6; do      # Kea a bien relu son fichier, sans erreur
   if [ -n "${SYSTEMD:-}" ]; then journalctl -u "kea-dhcp$v-server" --no-pager > "/tmp/kea$v.log"; fi
   grep -q 'DYNAMIC_RECONFIGURATION' "/tmp/kea$v.log"

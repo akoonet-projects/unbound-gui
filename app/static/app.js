@@ -58,6 +58,7 @@ function boite(titre, contenu, valider, action, danger) {
   const err = h('p', { class: 'erreur', role: 'alert' });
   const b = h('button', { class: danger ? 'danger' : 'principal' }, valider);
   const d = $('#boite');
+  d.className = '';
   d.replaceChildren(h('form', {
     onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await action(b); d.close(); } catch (x) { err.textContent = x.message; } }
   }, h('h2', {}, titre), contenu, err, h('div', { class: 'pied' }, h('button', { type: 'button', onclick: () => d.close() }, 'Annuler'), b)));
@@ -285,16 +286,94 @@ function carteDhcp() {
   const z = h('div', {}, h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture du serveur DHCP…')));
   const retirer = () => boite('Retirer le serveur DHCP ?', h('p', {}, 'Ses appareils ne seront plus affichés ici. Le serveur DHCP lui-même n\'est pas modifié.'), 'Retirer', async () => { await api('dhcp', { supprimer: true }); baux = null; dessiner(); }, true);
   const montrer = x => {
+    const kea = x.type === 'kea' && !x.erreur;
     if (!x.serveur) return z.replaceChildren(h('section', { class: 'carte' }, h('p', {}, admin() ? 'Aucun serveur DHCP relié. En reliant le vôtre, vous verrez les appareils du réseau et leurs réservations dans l\'onglet DHCP.' : 'Aucun serveur DHCP relié.'), admin() && relierDhcpBouton()));
     z.replaceChildren(h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', { class: 'mono' }, x.serveur.hote),
       admin() && h('span', { class: 'fin' }, h('button', { class: 'lien', 'aria-label': 'Modifier le serveur DHCP', onclick: () => relierDhcp(x.serveur) }, 'Modifier'), h('button', { class: 'lien danger', 'aria-label': 'Retirer le serveur DHCP', onclick: retirer }, 'Retirer'))),
       x.erreur ? h('p', { class: 'erreur' }, x.erreur) : h('dl', {}, h('dt', {}, 'Logiciel'), h('dd', {}, x.type === 'kea' ? 'Kea' : 'ISC dhcpd, en lecture seulement'),
-        h('dt', {}, 'Réseaux'), h('dd', {}, x.reseaux.length ? x.reseaux.map(r => h('div', {}, h('span', { class: 'mono' }, r.reseau), h('span', { class: 'aide' }, r.plages.length ? ' : ' + r.plages.map(p => p[0] === p[1] ? p[0] : `${p[0]} à ${p[1]}`).join(', ') : ' : aucune plage'))) : 'aucun'),
+        !kea && [h('dt', {}, 'Réseaux'), h('dd', {}, x.reseaux.length ? x.reseaux.map(r => h('div', {}, h('span', { class: 'mono' }, r.reseau), h('span', { class: 'aide' }, r.plages.length ? ' : ' + r.plages.map(p => p[0] === p[1] ? p[0] : `${p[0]} à ${p[1]}`).join(', ') : ' : aucune plage'))) : 'aucun')],
         h('dt', {}, 'Appareils'), h('dd', {}, nb(x.appareils.length))),
-      x.commande && h('details', x.erreur ? { open: '' } : {}, h('summary', {}, 'Commande pour le relier ou mettre à jour son agent'), h('p', { class: 'aide espace' }, 'À lancer en root sur le serveur DHCP.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, x.commande)), h('button', { onclick: copier }, 'Copier la commande'))));
+      x.commande && h('details', x.erreur ? { open: '' } : {}, h('summary', {}, 'Commande pour le relier ou mettre à jour son agent'), h('p', { class: 'aide espace' }, 'À lancer en root sur le serveur DHCP.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, x.commande)), h('button', { onclick: copier }, 'Copier la commande'))), ...(kea ? [carteReseaux(x)] : []));
   };
   lireBaux().then(montrer).catch(e => z.replaceChildren(h('section', { class: 'carte' }, h('p', { class: 'erreur' }, e.message))));
   return z;
+}
+/* Un reseau (ou VLAN) peut avoir une partie IPv4 et une partie IPv6 : elles sont reunies par leur VLAN, sinon par leur nom */
+function grouper(l) {
+  const r = new Map();
+  l.forEach((s, i) => {
+    const cle = s.vlan ? 'v' + s.vlan : s.nom ? 'n' + s.nom : 'i' + i, d = r.get(cle);
+    if (d && !d[s.v]) d[s.v] = s; else r.set(d ? 'i' + i : cle, { [s.v]: s });
+  });
+  return [...r.values()];
+}
+const DUREES = [[600, '10 minutes'], [3600, '1 heure'], [28800, '8 heures'], [43200, '12 heures'], [86400, '1 jour'], [259200, '3 jours'], [604800, '7 jours'], [2592000, '30 jours']];
+const duree = s => (DUREES.find(d => d[0] === s) || [0, s % 3600 ? s % 60 ? nb(s) + ' secondes' : nb(s / 60) + ' minutes' : nb(s / 3600) + ' heures'])[1];
+const plageTexte = p => p[0] === p[1] ? p[0] : `${p[0]} à ${p[1]}`;
+function carteReseaux(x) {
+  const groupes = grouper(x.reseaux), partout = (g, f) => ['4', '6'].filter(v => g[v]).map(v => f(g[v], v));
+  const titre = g => { const s = g[4] || g[6]; return s.nom || (s.vlan ? 'VLAN ' + s.vlan : s.reseau); };
+  const supprimer = g => {
+    const n = partout(g, s => s.reservations).reduce((a, b) => a + b, 0);
+    boite(`Supprimer ${titre(g)} ?`, [h('p', {}, 'Kea ne donnera plus d\'adresse aux appareils de ce réseau. Ceux qui en ont une la perdront à la fin de leur bail.'), h('p', { class: 'mono' }, partout(g, s => s.reseau).join(', ')),
+      n > 0 && h('p', { class: 'erreur' }, `${pl(n, 'réservation sera supprimée', 'réservations seront supprimées')} avec ce réseau.`)], 'Supprimer',
+      async b => { b.disabled = true; try { await api('dhcp/reseau', { droits: x.droits, ancien: Object.fromEntries(partout(g, (s, v) => [v, s.reseau])) }); avis('Réseau supprimé de Kea'); dessiner(); } finally { b.disabled = false; } }, true);
+  };
+  const lignes = (g, f) => partout(g, (s, v) => h('div', { class: 'famille' }, f(s, v)));
+  const heritee = (s, k) => s.propre[k] && s.propre[k].length ? s.propre[k].join(', ') : s.herite[k] && s.herite[k].length ? s.herite[k].join(', ') : '';
+  return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, 'Réseaux et plages'), h('span', { class: 'aide' }, 'Un réseau par VLAN, en IPv4, en IPv6 ou les deux.')), x.reglable && h('button', { class: 'principal fin', onclick: () => editerReseauDhcp(x) }, 'Ajouter un réseau')),
+    !x.reglable && admin() && h('p', { class: 'note' }, x.interfaces.length ? 'La configuration de Kea ne peut pas être modifiée d\'ici.' : 'Pour ajouter ou modifier des réseaux, mettez à jour l\'agent avec la commande ci-dessus.'),
+    ['4', '6'].filter(v => !(v in x.droits)).map(v => h('p', { class: 'aide' }, `Kea n'est pas en marche en IPv${v} sur ce serveur.`)),
+    h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, ['Réseau', 'Adresses', 'Plages distribuées', 'Passerelle et DNS', 'Bail', ''].map(t => h('th', {}, t)))),
+      h('tbody', {}, groupes.length ? groupes.map(g => { const s = g[4] || g[6]; return h('tr', {},
+        h('td', {}, h('b', {}, s.nom || h('span', { class: 'aide' }, 'Sans nom')), s.vlan && h('div', {}, h('span', { class: 'note public' }, 'VLAN ' + s.vlan)), h('div', { class: 'aide' }, s.carte ? 'Carte ' + s.carte : s.relais.length ? 'Relais ' + s.relais.join(', ') : s.par_relais ? 'Par un relais' : '')),
+        h('td', {}, lignes(g, s => h('span', { class: 'mono' }, s.reseau))),
+        h('td', {}, lignes(g, s => s.plages.length ? s.plages.map(p => h('span', { class: 'mono' }, plageTexte(p))) : h('span', { class: 'aide' }, 'aucune'))),
+        h('td', {}, lignes(g, (s, v) => [v === '4' && h('div', { class: 'aide' }, heritee(s, 'passerelle') ? 'Passerelle ' + heritee(s, 'passerelle') : 'Pas de passerelle'), h('div', { class: 'aide' }, heritee(s, 'dns') ? 'DNS ' + heritee(s, 'dns') : 'Pas de DNS')])),
+        h('td', {}, lignes(g, s => h('span', { class: 'entier' }, duree(s.propre.duree || s.herite.duree)))),
+        h('td', { class: 'actions' }, x.reglable && [h('button', { class: 'lien', 'aria-label': 'Modifier ' + titre(g), onclick: () => editerReseauDhcp(x, g) }, 'Modifier'), ' ', h('button', { class: 'lien danger', 'aria-label': 'Supprimer ' + titre(g), onclick: () => supprimer(g) }, 'Supprimer')])); }) : h('tr', {}, h('td', { colspan: 6, class: 'vide' }, 'Aucun réseau.'))))));
+}
+/* g : reseau a modifier ({4: ..., 6: ...}) ; sans lui, nouveau reseau */
+function editerReseauDhcp(x, g) {
+  const s = g ? g[4] || g[6] : { nom: '', vlan: null, carte: '', relais: [] }, relais = g ? [...new Set(['4', '6'].flatMap(v => g[v] ? g[v].relais : []))] : [];
+  const parRelais = g ? ['4', '6'].some(v => g[v] && g[v].par_relais) : true, mode = s.carte ? 'carte' : parRelais ? 'relais' : 'auto';
+  const isoles = v => g && g[v] ? [] : x.reseaux.filter(r => r.v === v && !r.nom && !r.vlan && grouper(x.reseaux).some(y => y[v] === r && !y[v === '4' ? '6' : '4']) && !(g && (g[4] === r || g[6] === r)));
+  const famille = v => {
+    const z = h('div', {}), d = g && g[v], gv = x.dns_geres.filter(a => a.includes(':') === (v === '6')).join(', ');
+    const remplir = d => {
+      const id = k => `k-${k}${v}`, zone = (k, texte, val, aide, ph) => [h('label', { for: id(k) }, texte), h('input', { type: 'text', id: id(k), class: 'mono', value: val || '', placeholder: ph || '', autocomplete: 'off', spellcheck: 'false' }), aide && h('div', { class: 'aide' }, aide)];
+      const ex = v === '4' ? ['192.168.20.0/24', '192.168.20.100 - 192.168.20.199', '192.168.20.1'] : ['2001:db8:20::/64', '2001:db8:20::1000 - 2001:db8:20::1fff'], her = d ? d.herite : { dns: [], domaine: [], duree: null, passerelle: [] };
+      const du = d ? d.propre.duree : v === '4' ? 86400 : null;
+      const nets = zone('reseau', 'Réseau', d && d.reseau, null, ex[0]); if (d) nets[1].readOnly = true;
+      z.replaceChildren(...[...nets, h('label', { for: id('plages') }, 'Plages à distribuer'), h('textarea', { id: id('plages'), rows: 2, placeholder: ex[1], spellcheck: 'false', value: d ? d.plages.map(p => p.join(' - ')).join('\n') : '' }), h('div', { class: 'aide' }, 'Une par ligne. Aucune : seuls les appareils réservés reçoivent une adresse.'),
+        v === '4' && zone('passerelle', 'Passerelle', d && d.propre.passerelle.join(', '), null, her.passerelle.join(', ') || ex[2]), zone('dns', 'Serveurs DNS', d ? d.propre.dns.join(', ') : gv, d && !d.propre.dns.length && her.dns.length ? 'Vide : ceux du réglage général de Kea.' : null, her.dns.join(', ')),
+        zone('domaine', 'Domaine', d && d.propre.domaine.join(', '), null, her.domaine.join(', ') || 'facultatif'),
+        h('label', { for: id('duree') }, 'Durée des baux'), h('select', { id: id('duree') }, h('option', { value: '', selected: !du }, 'Réglage général de Kea' + (her.duree ? ` (${duree(her.duree)})` : '')), DUREES.map(([n, t]) => h('option', { value: String(n), selected: du === n }, t)), du && !DUREES.some(e => e[0] === du) && h('option', { value: String(du), selected: true }, duree(du)))].flat().filter(Boolean));
+    };
+    const libres = isoles(v), dispo = v in x.droits;
+    if (!dispo) z.append(h('p', { class: 'aide' }, `Kea n'est pas en marche en IPv${v} sur ce serveur.`));
+    else if (d) remplir(d);
+    const autre = g && g[v === '4' ? '6' : '4'];
+    const garder = d && dispo && autre && h('select', { 'aria-label': `Partie IPv${v}`, onchange: e => { e.target.value ? remplir(d) : z.replaceChildren(h('p', { class: 'erreur' }, `La partie IPv${v} sera supprimée de Kea` + (d.reservations ? `, avec ${pl(d.reservations, 'réservation', 'réservations')}.` : '.'))); } }, h('option', { value: '1' }, `Garder l'IPv${v}`), h('option', { value: '' }, `Supprimer l'IPv${v}`));
+    const choix = !d && dispo && h('select', { 'aria-label': `Partie IPv${v}`, id: 'k-choix' + v, onchange: e => { const c = e.target.value; c === '' ? z.replaceChildren() : remplir(c === 'neuf' ? null : libres[Number(c)]); } }, h('option', { value: '', selected: v === '6' || Boolean(g) }, `Pas d'IPv${v}`), h('option', { value: 'neuf', selected: v === '4' && !g }, 'Nouveau réseau'), libres.map((r, i) => h('option', { value: String(i) }, 'Réseau existant ' + r.reseau)));
+    if (!d && dispo && v === '4' && !g) remplir(null);
+    return { noeud: h('fieldset', {}, h('legend', {}, 'IPv' + v), choix, garder, z), ancien: () => d ? d.reseau : choix && /^\d+$/.test(choix.value) ? libres[Number(choix.value)].reseau : '' };
+  };
+  const f4 = famille('4'), f6 = famille('6'), cartes = x.interfaces, val = id => $(id) ? $(id).value.trim() : '';
+  const zRelais = h('div', { hidden: mode !== 'relais' }, champ('k-relais', 'Adresse du relais', relais.join(', '), 'Facultatif. À remplir seulement si le relais transmet depuis une adresse hors de ce réseau.', true), x.relais.length > 0 && h('div', { class: 'aide' }, 'Dans le relais, indiquez ce serveur : ' + x.relais.join(', ') + '.')), zCarte = h('div', { hidden: mode !== 'carte' }, h('label', { for: 'k-carte' }, 'Carte réseau'), h('select', { id: 'k-carte' }, cartes.map(c => h('option', { value: c.nom, selected: c.nom === s.carte }, c.nom + (c.vlan ? ` (VLAN ${c.vlan})` : '') + (c.adresses.length ? ' : ' + c.adresses.join(', ') : ' : sans adresse')))), h('div', { class: 'aide' }, 'La carte doit déjà exister sur le serveur, avec une adresse dans ce réseau.'));
+  const bouton = (k, t, aide) => h('label', { class: 'case' }, h('input', { type: 'radio', name: 'k-mode', value: k, checked: k === mode, onchange: () => { zRelais.hidden = k !== 'relais'; zCarte.hidden = k !== 'carte'; } }), h('span', {}, t, h('span', { class: 'aide' }, h('br'), aide)));
+  boite(g ? 'Modifier ' + (s.nom || s.reseau) : 'Ajouter un réseau', [h('div', { class: 'colonnes serrees' }, h('div', {}, champ('k-nom', 'Nom', s.nom)), h('div', {}, champ('k-vlan', 'Numéro de VLAN', s.vlan ? String(s.vlan) : '', 'Facultatif, pour information.', true))),
+    h('div', { class: 'colonnes' }, f4.noeud, f6.noeud),
+    h('fieldset', {}, h('legend', {}, 'Comment les demandes arrivent'), mode === 'auto' && bouton('auto', 'Comme aujourd\'hui', 'Aucun réglage particulier : Kea reconnaît le réseau à l\'adresse du relais ou de la carte.'),
+      bouton('relais', 'Par un relais DHCP', 'Le pare-feu ou le switch de ce VLAN transmet les demandes au serveur.'), zRelais, bouton('carte', 'Par une carte réseau du serveur', 'Le serveur a lui-même une carte dans ce réseau.'), zCarte),
+    !g && h('p', { class: 'note' }, 'Vérifiez qu\'aucun autre DHCP ne sert déjà ce réseau, par exemple votre pare-feu ou votre box.')
+  ], 'Enregistrer', async b => {
+    const m = $('input[name=k-mode]:checked').value, neuf = { nom: val('#k-nom'), vlan: val('#k-vlan'), carte: m === 'carte' ? val('#k-carte') : '', par_relais: m === 'relais', relais: m === 'relais' ? val('#k-relais') : '' };
+    for (const v of ['4', '6']) for (const k of ['reseau', 'plages', 'passerelle', 'dns', 'domaine', 'duree']) neuf[k + v] = val(`#k-${k}${v}`);
+    b.disabled = true;
+    try { await api('dhcp/reseau', { droits: x.droits, ancien: { 4: f4.ancien(), 6: f6.ancien() }, neuf }); avis('Réseau enregistré dans Kea'); dessiner(); } finally { b.disabled = false; }
+  });
+  $('#boite').classList.add('large');
 }
 /* Pages de l'onglet Administration */
 const pagesAdmin = () => admin() && h('div', { class: 'choix', role: 'group', 'aria-label': 'Administration' }, [['serveurs', 'Serveurs'], ['utilisateurs', 'Utilisateurs']].map(([k, t]) => h('button', { 'aria-pressed': String(onglet === k), onclick: () => aller(k) }, t)));

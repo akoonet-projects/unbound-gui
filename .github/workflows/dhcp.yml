@@ -1,0 +1,22 @@
+name: DHCP
+on:
+  push:
+    paths: ["server/*dhcp*", "server/*kea*", "app/app.py", "app/dhcp.py", "tests/kea_clients*", ".github/workflows/dhcp.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  clients:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q kea-dhcp4-server kea-dhcp6-server isc-dhcp-client isc-dhcp-relay python3-flask python3-waitress python3-dnspython
+          sudo systemctl stop kea-dhcp4-server kea-dhcp6-server isc-dhcp-relay || true
+          sudo aa-teardown || true       # le profil de dhclient l'empeche d'ecrire ses baux ailleurs
+      - name: VLAN et relais, avec de vrais clients
+        run: sudo CI=1 unshare -m -n -p -f --mount-proc bash tests/kea_clients.sh

@@ -111,7 +111,7 @@ def test_ecriture_partout_sans_administrer(muettes):
     c, j, _ = entrer('lea')
     assert {(m, ep) for m, _, ep in routes() if ep != 'connexion'} - permises(c, j) == {
         ('GET', 'agents'), ('GET', 'utilisateurs'), ('POST', 'utilisateur'), ('POST', 'utilisateur_supprimer'), ('POST', 'serveur'), ('POST', 'serveur_supprimer'),
-        ('POST', 'modele'), ('POST', 'journal'), ('POST', 'dhcp_regler')}
+        ('POST', 'modele'), ('POST', 'journal'), ('POST', 'dhcp_regler'), ('POST', 'dhcp_reseau')}
 
 
 def faux_serveurs():

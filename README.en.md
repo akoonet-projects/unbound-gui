@@ -33,7 +33,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 
 - **Local names**: search, add, edit and delete entries in `a-records.conf`, grouped by domain. Your comments are kept and likely typos are flagged.
 - **Reverse lookups**: find a name from an IP address.
-- **DHCP** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations.
+- **DHCP** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations, IPv4 and IPv6 ranges, and VLANs.
 - **Blacklist**: block a domain by hand, subscribe to lists updated every night, add exceptions.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
@@ -51,7 +51,7 @@ Every change goes through `unbound-checkconf`. If Unbound rejects it or fails to
 
 ## Disclaimer
 
-- **Use at your own risk.** This application is provided as is, without any warranty. It changes the configuration of your DNS servers and can change the reservations of your DHCP server: back them up before installing it, and try it on a test server first.
+- **Use at your own risk.** This application is provided as is, without any warranty. It changes the configuration of your DNS servers and can change the networks and reservations of your DHCP server: back them up before installing it, and try it on a test server first.
 - **Liability.** The author accepts no liability for any bug, service outage, data loss or other damage related to its use.
 - **Independent project.** The author is not affiliated with Unbound or with NLnet Labs, which develops it. This project is neither endorsed nor supported by them. Unbound is named only to identify the software that the application manages.
 - **Compatibility.** A major version change of Unbound may stop the application from working. Before updating Unbound, check this project's release notes and try the update on a single server.
@@ -114,7 +114,7 @@ About the copy:
 
 Optional, for IPv4 and IPv6:
 
-- **Kea**: reading, and editing reservations;
+- **Kea**: reading, and editing reservations, networks and ranges;
 - **ISC dhcpd** (`dhcpd.conf` and `dhcpd6.conf`): read-only.
 
 If both are installed, the agent picks Kea as soon as it is running. To connect your server:
@@ -138,13 +138,32 @@ In the DHCP tab, « Réserver » (reserve) fixes the address of a device that is
 
 ![Reservation](docs/screenshots/reservation.png)
 
-- The agent only changes reservations, in Kea's configuration file. The rest of the file and your comments are kept.
+- The agent only changes what you ask for, in Kea's configuration file. The rest of the file and your comments are kept.
 - Kea checks the new configuration before it replaces the old one, then reloads it without stopping. If Kea did stop, the old one would be put back.
 - The last 20 versions are kept on the DHCP server, in `/var/backups/unbound-gui-dhcp`.
 - In IPv6, a device is recognised by its DUID, or by its MAC address if it sends it.
-- Ranges, options and networks are still edited in the file. Reservations kept in a database or in an included file (`<?include`) cannot be edited here.
+- Reservations kept in a database or in an included file (`<?include`) cannot be edited here.
 
-To remove the agent from the DHCP server:
+### Managing Kea networks, ranges and VLANs
+
+In the Administration tab, Serveurs (servers) section, « Réseaux et plages » (networks and ranges) lists the networks served by Kea. An administrator can add, edit or delete them, in IPv4, IPv6 or both: ranges, gateway, DNS servers, domain and lease time.
+
+![A VLAN's network](docs/screenshots/vlan.png)
+
+For each network, say how device requests reach the server:
+
+- **Through a DHCP relay** (« Par un relais DHCP »): the VLAN's firewall or switch forwards the requests. Enter the DHCP server's address there; the form reminds you of it. In IPv6, the server needs a fixed address.
+- **Through one of the server's network cards** (« Par une carte réseau du serveur »): the server has a card in this VLAN, for example `eth0.30`, with an address in this network. The interface does not create that card.
+
+Good to know:
+
+- Creating the VLAN on your switches and firewall, and setting up the relay there, is still up to you.
+- Check that no other DHCP server already serves this network.
+- In IPv6, the gateway is announced by your router, not by DHCP. The router must also tell devices to use DHCPv6 (the "Managed" flag of router advertisements).
+- The interface refuses overlapping networks and ranges, and a range containing the gateway, a DNS server or the DHCP server.
+- The address of an existing network cannot be changed: add the new one, then delete the old one. Deleting a network also deletes its reservations.
+
+### Removing the agent from the DHCP server
 
 ```bash
 rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent /usr/local/sbin/unbound-gui-kea
@@ -295,7 +314,7 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 
 - **Do not expose the interface to the Internet**: whoever gets in controls your DNS. Without HTTPS, the password travels in clear text on your network: put the interface behind an HTTPS proxy, then set `HTTPS=oui`.
 - The SSH key only allows reading Unbound's configuration (without keys), status, statistics and log, updating `root.hints`, restarting Unbound, and applying a checked change. The agent repeats the check itself: it only accepts the expected directives.
-- On the DHCP server, the same key only allows reading the configuration without its passwords, the leases and, with Kea, editing reservations.
+- On the DHCP server, the same key only allows reading the configuration without its passwords, the leases and, with Kea, editing reservations, networks and their ranges.
 - After 8 rejected passwords from one address, you have to wait 5 minutes. A browser that has already logged in to that account keeps its own attempts, so nobody can lock you out by failing on purpose. A session lasts 7 days at most, and 12 hours without activity; « Se déconnecter » (log out) really closes it, even if its cookie was copied.
 - Python packages are pinned with their hashes (`requirements.txt`), and each version is checked against known vulnerabilities. `./install.sh` also pulls the latest Python image: run it again from time to time, even without a new version.
 - A non-administrator account can only subscribe to a list published on the Internet. A list hosted on your network must be added by an administrator: otherwise, that account could use the interface to reach your other machines.

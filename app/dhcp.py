@@ -207,8 +207,23 @@ def reseaux(c):
     for d in c['dns']:
         n = ipaddress.ip_network(d['reseau'], False)
         dedans = [p for p in c['plages'] if ipaddress.ip_address(p[0]).version == n.version and ipaddress.ip_address(p[0]) in n]
-        r.append({'reseau': d['reseau'], 'plages': dedans, 'dns': d['serveurs']})
+        r.append({'v': str(n.version), 'reseau': d['reseau'], 'plages': dedans, 'dns': d['serveurs']})
     return r
+
+
+def adresses_relais(x):
+    """Adresses de ce serveur a indiquer dans un relais DHCP."""
+    ecoute = {v: d.get('ecoute', []) for v, d in x['versions'].items()}
+    r = [i.split('/')[1] for i in ecoute.get('4', []) if '/' in i]
+    for c in x.get('interfaces', []):
+        if not r and not c['vlan'] and ({'*', c['nom']} & set(ecoute.get('4', []))):
+            r = [a.split('/')[0] for a in c['adresses'] if ':' not in a][:1]
+    return r + [i.split('/')[1] for i in ecoute.get('6', []) if '/' in i]
+
+
+def reseaux_kea(x):
+    """Les reseaux de Kea, avec tout ce que l'interface sait y regler."""
+    return [{'v': v, **s, 'reseau': str(ipaddress.ip_network(s['reseau'])), 'nom': propre(s.get('nom') or '')} for v, d in sorted(x['versions'].items()) if v in ('4', '6') for s in d['reseaux']]
 
 
 def lire_kea(x, maintenant=None):

@@ -1,9 +1,10 @@
 #!/bin/bash
 # Agent installe sur le serveur DHCP, lance en root via sudo par la cle SSH de
-# l'interface. Trois commandes :
+# l'interface. Quatre commandes :
 #   lire     -> dhcpd : configuration (secrets masques) puis baux, en IPv4 et en IPv6
 #               Kea : reseaux, reservations et baux, lus par unbound-gui-kea
 #   modifier <- Kea seulement : ajouter, changer ou supprimer des reservations
+#   reseaux  <- Kea seulement : ajouter, changer ou supprimer un reseau et ses plages
 #   version  -> empreintes de ce script et de unbound-gui-kea, pour savoir s'ils sont a jour
 set -uo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
@@ -11,7 +12,7 @@ erreur() { echo "$1" >&2; exit 1; }
 KEA=/usr/local/sbin/unbound-gui-kea
 case "${1:-}" in
   version) for f in "${BASH_SOURCE[0]}" "$KEA"; do [ ! -f "$f" ] || sha256sum < "$f" | cut -d' ' -f1; done; exit 0 ;;
-  modifier) [ -x "$KEA" ] || erreur "Seul Kea peut etre modifie"; exec python3 -I "$KEA" modifier ;;
+  modifier | reseaux) [ -x "$KEA" ] || erreur "Seul Kea peut etre modifie"; exec python3 -I "$KEA" "$1" ;;
   lire) if [ -x "$KEA" ] && python3 -I "$KEA" present; then exec python3 -I "$KEA" lire; fi ;;
   *) erreur "Commande refusee" ;;
 esac

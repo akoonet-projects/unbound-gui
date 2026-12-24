@@ -50,7 +50,7 @@ installer() {
     [ -f "$ici/unbound-gui-kea" ] || stop "pour Kea, utilisez la commande affichee par unbound-gui 2026.12.7 ou plus recent"
     if ! command -v python3 >/dev/null; then apt-get update -q && apt-get install -y -q python3; fi
     install -m 755 -o root -g root "$ici/unbound-gui-kea" "$KEA"
-    if python3 -I "$KEA" present; then droits="avec modification des reservations de Kea"; fi
+    if python3 -I "$KEA" present; then droits="avec modification des reservations et des reseaux de Kea"; fi
   fi
   "$AGENT" lire >/dev/null || stop "lecture de la configuration DHCP impossible"
 

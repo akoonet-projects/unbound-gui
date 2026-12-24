@@ -1,9 +1,12 @@
 #!/usr/bin/python3 -I
-"""Partie Kea de l'agent DHCP, lancee en root par unbound-gui-dhcp-agent. Deux commandes :
+"""Partie Kea de l'agent DHCP, lancee en root par unbound-gui-dhcp-agent. Trois commandes :
   lire     -> JSON : reseaux, plages, DNS annonces, reservations et baux. Rien d'autre ne sort,
               donc ni mot de passe de base de donnees, ni cle.
-  modifier <- JSON : ajouter, changer ou supprimer des reservations. L'agent ne sait rien
-              modifier d'autre, et le verifie sur le resultat."""
+  modifier <- JSON : ajouter, changer ou supprimer des reservations.
+  reseaux  <- JSON : ajouter, changer ou supprimer un reseau, avec ses plages et son VLAN.
+L'agent ne sait rien modifier d'autre, et le verifie sur le resultat."""
+import copy
+import csv
 import fcntl
 import hashlib
 import ipaddress
@@ -32,10 +35,10 @@ def stop(texte, code=1):
 # ---------- JSON de Kea (commentaires acceptes), avec la position de chaque element ----------
 
 class Noeud:
-    __slots__ = ('genre', 'v', 'debut', 'fin')
+    __slots__ = ('genre', 'v', 'debut', 'fin', 'cle')      # cle : position du nom, pour un champ d'objet
 
     def __init__(self, genre, v, debut, fin):
-        self.genre, self.v, self.debut, self.fin = genre, v, debut, fin
+        self.genre, self.v, self.debut, self.fin, self.cle = genre, v, debut, fin, debut
 
     def get(self, cle):
         return next((n for k, n in self.v if k == cle), None) if self.genre == '{' else None
@@ -73,10 +76,11 @@ def analyser(t):
                     cle = json.loads(m[0])
                     if any(k == cle for k, _ in v):
                         faute(j)
-                    j = passer(m.end())
+                    debut, j = j, passer(m.end())
                     if t[j:j + 1] != ':':
                         faute(j)
                     n = valeur(j + 1, prof + 1)
+                    n.cle = debut
                     v.append((cle, n))
                 else:
                     n = valeur(j, prof + 1)
@@ -165,6 +169,50 @@ def reseaux(racine, v):
     return [(s, c) for s, c in r if s.get('subnet')]
 
 
+VIDE = Noeud('[', [], 0, 0)
+OPTIONS = {'4': {'dns': ('domain-name-servers', 6), 'passerelle': ('routers', 3), 'domaine': ('domain-name', 15)},
+           '6': {'dns': ('dns-servers', 23), 'domaine': ('domain-search', 24)}}
+
+
+def interfaces():
+    """Cartes reseau du serveur, avec leur VLAN et leurs adresses."""
+    try:
+        p = subprocess.run(['ip', '-d', '-j', 'addr'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+        l = json.loads(p.stdout or b'[]')
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+    r = []
+    for x in l:
+        if not x.get('ifname') or x['ifname'] == 'lo':
+            continue
+        i = x.get('linkinfo') or {}
+        r.append({'nom': x['ifname'], 'vlan': (i.get('info_data') or {}).get('id') if i.get('info_kind') == 'vlan' else None,
+                  'adresses': [f"{a['local']}/{a['prefixlen']}" for a in x.get('addr_info', []) if a.get('local') and a.get('scope') != 'link'],
+                  # Une adresse recue d'une box peut changer, et Kea refuserait alors de demarrer
+                  'fixes6': [a['local'] for a in x.get('addr_info', []) if a.get('family') == 'inet6' and a.get('scope') == 'global' and not a.get('dynamic') and not a.get('temporary')]})
+    return r
+
+
+def perso(s):
+    """Ce que l'interface note dans un reseau : nom et VLAN."""
+    u = s.get('user-context')
+    u = u.simple().get('unbound-gui') if u is not None and u.genre == '{' else None
+    return u if isinstance(u, dict) else {}
+
+
+def details(s, chemin, v, n_reservations):
+    o = OPTIONS[v]
+    herite = {k: next((d for d in (option(x, *o[k]) for x in reversed(chemin[:-1])) if d), []) for k in o}
+    propre = {k: option(s, *o[k]) or [] for k in o}
+    u, carte = perso(s), reglage(chemin, 'interface', '') or ''
+    relais = next((x.get('relay').simple() for x in reversed(chemin) if x.get('relay') is not None), {})
+    duree = s.get('valid-lifetime')
+    return {'id': s.get('id').v if s.get('id') else None, 'nom': str(u.get('nom') or ''), 'vlan': u.get('vlan') if isinstance(u.get('vlan'), int) else None,
+            'propre': {**propre, 'duree': duree.v if duree else None}, 'herite': {**herite, 'duree': reglage(chemin[:-1], 'valid-lifetime', 7200)},
+            'carte': carte, 'par_relais': bool(relais or u.get('relais')), 'relais': relais.get('ip-addresses') or ([relais['ip-address']] if relais.get('ip-address') else []),
+            'partage': chemin[1].get('name').v if len(chemin) == 3 and chemin[1].get('name') else '', 'reservations': n_reservations, 'prefixes': bool((s.get('pd-pools') or VIDE).v)}
+
+
 def reservations(racine, v):
     """-> [(reservation, sous-reseau ou None)]"""
     r = []
@@ -238,17 +286,18 @@ def lire_baux(racine, v):
 
 
 def lire():
-    r = {'type': 'kea', 'versions': {}}
+    r = {'type': 'kea', 'versions': {}, 'interfaces': interfaces()}
     for v, s in sorted(versions().items()):
         t, racine, raison = charger(v, s)
         nom, code = ('domain-name-servers', 6) if v == '4' else ('dns-servers', 23)
         try:
-            res = []
+            res, compte = [], [s for _, s in reservations(racine, v)]
             for n, chemin in reseaux(racine, v):
                 propre = option(n, nom, code)
                 dns = next((d for d in (option(x, nom, code) for x in reversed(chemin)) if d is not None), [])
                 res.append({'reseau': str(reseau(n)), 'dns': dns, 'dns_propre': propre is not None,
-                            'plages': [bornes(p.get('pool').v) for p in (n.get('pools') or Noeud('[', [], 0, 0)).v if p.get('pool')]})
+                            'plages': [bornes(p.get('pool').v) for p in (n.get('pools') or VIDE).v if p.get('pool')],
+                            **details(n, chemin, v, compte.count(n))})
             rsv = []
             for x, _ in reservations(racine, v):
                 d = x.simple()
@@ -257,7 +306,8 @@ def lire():
         except (ValueError, AttributeError, TypeError, KeyError) as e:
             stop(f"Configuration de Kea non comprise ({s['conf']}) : {e}")
         baux, note = lire_baux(racine, v)
-        r['versions'][v] = {'sha': hashlib.sha256(t.encode()).hexdigest(), 'raison': raison, 'reseaux': res, 'reservations': rsv, 'baux': baux or [], 'note': note}
+        ecoutees = (racine.get('interfaces-config') or Noeud('{', [], 0, 0)).get('interfaces')
+        r['versions'][v] = {'ecoute': [x for x in (ecoutees.simple() if ecoutees is not None else []) if isinstance(x, str)], 'sha': hashlib.sha256(t.encode()).hexdigest(), 'raison': raison, 'reseaux': res, 'reservations': rsv, 'baux': baux or [], 'note': note}
     print(json.dumps(r))
 
 
@@ -395,6 +445,300 @@ def changer(t, v, ancien, neuf):
     return inserer(t, s, d)
 
 
+# ---------- reseaux ----------
+
+def poser(t, objet, cle, valeur):
+    """Change, ajoute ou retire (None) un champ d'un objet, sans toucher au reste du texte."""
+    n, champs = objet.get(cle), [x for _, x in objet.v]
+    if valeur is None:
+        if n is None:
+            return t
+        i = champs.index(n)
+        if i:
+            return t[:champs[i - 1].fin] + t[n.fin:]
+        return t[:n.cle] + t[champs[1].cle if len(champs) > 1 else n.fin:]
+    if n is not None:
+        return t if n.simple() == valeur else t[:n.debut] + ecrire_objet(valeur, marge(t, n.cle)) + t[n.fin:]
+    i = objet.debut + 1
+    if not champs:
+        m = marge(t, objet.debut)
+        return f'{t[:i]}\n{m}  "{cle}": {ecrire_objet(valeur, m + "  ")}\n{m}{t[objet.fin - 1:]}'
+    m = marge(t, champs[0].cle)
+    return f'{t[:i]}\n{m}"{cle}": {ecrire_objet(valeur, m)},{t[i:]}'
+
+
+def ajouter_a(t, liste, x):
+    if liste.v:
+        d = liste.v[-1]
+        m = marge(t, d.debut)
+        return f'{t[:d.fin]},\n{m}{ecrire_objet(x, m)}{t[d.fin:]}'
+    m = marge(t, liste.debut)
+    return f'{t[:liste.debut]}[\n{m}  {ecrire_objet(x, m + "  ")}\n{m}]{t[liste.fin:]}'
+
+
+def retirer_de(t, liste, i):
+    x = liste.v[i]
+    if len(liste.v) == 1:
+        return f'{t[:liste.debut]}[ ]{t[liste.fin:]}'
+    return t[:liste.v[i - 1].fin] + t[x.fin:] if i else t[:x.debut] + t[liste.v[1].debut:]
+
+
+def situer(t, v, r):
+    """-> racine, sous-reseau, chemin"""
+    racine = analyser(t).get(f'Dhcp{v}')
+    return (racine, *next(((s, c) for s, c in reseaux(racine, v) if reseau(s) == r), (None, None)))
+
+
+def valider_reseau(n, v):
+    """Controle la forme de la demande. -> valeurs typees"""
+    def ip(x):
+        x = ipaddress.ip_address(x) if isinstance(x, str) and '%' not in x else None
+        if x is None or str(x.version) != v:
+            raise ValueError
+        return x
+    try:
+        r = {'reseau': ipaddress.ip_network(n['reseau']), 'plages': [(ip(a), ip(b)) for a, b in n['plages']], 'passerelle': ip(n['passerelle']) if n['passerelle'] else None,
+             'dns': [ip(x) for x in n['dns']], 'relais': [ip(x) for x in n['relais']], **{k: n[k] for k in ('domaine', 'duree', 'nom', 'vlan', 'carte', 'par_relais')}}
+        assert str(r['reseau'].version) == v and len(r['plages']) <= 50 and len(r['dns']) <= 8 and len(r['relais']) <= 8
+        assert all(isinstance(r[k], str) for k in ('domaine', 'nom', 'carte')) and len(r['nom']) <= 40 and r['nom'].isprintable()
+        assert not r['domaine'] or NOM.fullmatch(r['domaine'])
+        assert r['duree'] is None or type(r['duree']) is int and 60 <= r['duree'] <= 31536000
+        assert r['vlan'] is None or type(r['vlan']) is int and 1 <= r['vlan'] <= 4094
+        assert type(r['par_relais']) is bool and (r['par_relais'] or not r['relais']) and not (r['carte'] and r['par_relais']) and not (r['passerelle'] and v == '6')
+    except (KeyError, TypeError, ValueError, AssertionError):
+        stop('Demande illisible')
+    return r
+
+
+def coherent(n, v, racine, tous, s, chemin, cartes):
+    """Refuse ce que Kea accepterait mais qui ne marcherait pas."""
+    r = n['reseau']
+    if v == '4' and not 8 <= r.prefixlen <= 30 or v == '6' and not 16 <= r.prefixlen <= 126:
+        stop(f'{r} : taille de réseau non prise en charge')
+    if r.is_multicast or r.is_loopback or r.is_unspecified or r.is_link_local:
+        stop(f'{r} ne peut pas être distribué par un DHCP')
+    for x, _ in tous:
+        if x is not s and reseau(x).overlaps(r):
+            stop(f'{r} recouvre le réseau {reseau(x)}, déjà géré par Kea')
+    bords = (r[0], r[-1]) if v == '4' else ()
+    fixes = {i.ip: c['nom'] for c in cartes for i in map(ipaddress.ip_interface, c['adresses'])}
+    p = sorted(n['plages'])
+    for i, (a, b) in enumerate(p):
+        if a not in r or b not in r:
+            stop(f'La plage {a} à {b} sort du réseau {r}')
+        if a > b:
+            stop(f'La plage {a} à {b} est à l\'envers')
+        if i and a <= p[i - 1][1]:
+            stop(f'Les plages {p[i - 1][0]} à {p[i - 1][1]} et {a} à {b} se chevauchent')
+        for x in bords:
+            if a <= x <= b:
+                stop(f'La plage {a} à {b} contient {x}, l\'adresse du réseau ou de diffusion')
+        if n['passerelle'] and a <= n['passerelle'] <= b:
+            stop(f"La passerelle {n['passerelle']} est dans la plage {a} à {b}")
+        for x in fixes:
+            if x.version == r.version and a <= x <= b:
+                stop(f'La plage {a} à {b} contient {x}, l\'adresse de ce serveur DHCP')
+        for x in n['dns']:
+            if a <= x <= b:
+                stop(f'La plage {a} à {b} contient {x}, un de vos serveurs DNS')
+    if n['passerelle'] and (n['passerelle'] not in r or n['passerelle'] in bords):
+        stop(f"La passerelle {n['passerelle']} n'est pas une adresse de {r}")
+    if s is not None and reglage(chemin, 'reservations-out-of-pool', False):
+        for x in (s.get('reservations') or VIDE).v:
+            for i in ips(x, v):
+                if any(a <= ipaddress.ip_address(i) <= b for a, b in p):
+                    stop(f'{i} est réservée et se trouverait dans une plage, ce que votre configuration interdit (reservations-out-of-pool)')
+    if n['carte']:
+        c = next((c for c in cartes if c['nom'] == n['carte']), None)
+        if not c:
+            stop(f"La carte réseau {n['carte']} n'existe pas sur ce serveur")
+        if v == '4' and not any(ipaddress.ip_interface(i).ip in r for i in c['adresses']):
+            stop(f"La carte {n['carte']} n'a pas d'adresse dans {r}. Donnez-lui en une sur le serveur, puis recommencez")
+        if n['vlan'] and c['vlan'] and c['vlan'] != n['vlan']:
+            stop(f"La carte {n['carte']} est dans le VLAN {c['vlan']}, pas {n['vlan']}")
+
+
+def numeroter(t, v):
+    """Kea relie ses baux au numero du reseau. S'il les numerotait seul (reseaux partages d'abord, puis les autres),
+    ces numeros sont ecrits, pour qu'un ajout ou un retrait ne les decale pas."""
+    racine = analyser(t).get(f'Dhcp{v}')
+    tous = [s for s, c in reseaux(racine, v) if len(c) == 3] + [s for s, c in reseaux(racine, v) if len(c) == 2]
+    sans = [s for s in tous if not (s.get('id') and s.get('id').v)]
+    if sans and len(sans) < len(tous):
+        stop('Certains réseaux ont un numéro (id) et d\'autres non : donnez-en un à chacun dans la configuration de Kea')
+    for i, r in enumerate([reseau(s) for s in sans], 1):
+        t = poser(t, situer(t, v, r)[1], 'id', i)
+    return t
+
+
+def numero_libre(racine, v):
+    """Jamais un numero deja vu dans les baux : ils seraient attribues au nouveau reseau."""
+    pris = {s.get('id').v for s, _ in reseaux(racine, v)}
+    for f in lire_baux(racine, v)[0] or []:
+        pris |= {int(l['subnet_id']) for l in csv.DictReader(f.splitlines()) if (l.get('subnet_id') or '').isdigit()}
+    return max(pris, default=0) + 1
+
+
+def ecouter(t, v, carte):
+    """Ajoute la carte a celles que Kea ecoute. -> texte, ajoutee ?"""
+    racine = analyser(t).get(f'Dhcp{v}')
+    c = racine.get('interfaces-config')
+    if c is None:
+        return poser(t, racine, 'interfaces-config', {'interfaces': [carte]}), True
+    l = c.get('interfaces')
+    if l is None:
+        return poser(t, c, 'interfaces', [carte]), True
+    if any(x.split('/')[0] in ('*', carte) for x in l.simple()):
+        return t, False
+    return ajouter_a(t, l, carte), True
+
+
+def ecouter_relais6(t, cartes):
+    """Un relais IPv6 ecrit a une adresse precise du serveur, que Kea n'ecoute que si elle est citee."""
+    c = analyser(t).get('Dhcp6').get('interfaces-config')
+    l = c.get('interfaces') if c is not None else None
+    ecoutees = l.simple() if l is not None else []
+    if any('/' in x for x in ecoutees):
+        return t
+    for x in cartes:
+        if x.get('fixes6') and ('*' in ecoutees or x['nom'] in ecoutees):
+            return ajouter_a(t, l, f"{x['nom']}/{x['fixes6'][0]}")
+    stop('Pour servir l\'IPv6 par un relais, ce serveur doit avoir une adresse IPv6 fixe sur une carte que Kea écoute')
+
+
+def ne_plus_ecouter(t, v, carte):
+    """Retire une carte que l'interface avait ajoutee, si aucun reseau ne s'en sert plus."""
+    racine = analyser(t).get(f'Dhcp{v}')
+    l = (racine.get('interfaces-config') or Noeud('{', [], 0, 0)).get('interfaces')
+    if l is None or carte not in l.simple() or any(reglage(c, 'interface', '') == carte for _, c in reseaux(racine, v)):
+        return t
+    return retirer_de(t, l, l.simple().index(carte))
+
+
+def poser_option(t, v, r, nom, code, valeurs):
+    s = situer(t, v, r)[1]
+    if (option(s, nom, code) or []) == valeurs:
+        return t
+    l, x = s.get('option-data'), {'name': nom, 'data': ', '.join(valeurs)}
+    if l is None:
+        return poser(t, s, 'option-data', [x]) if valeurs else t
+    for i, o in enumerate(l.v):
+        d = o.simple()
+        if d.get('name') == nom or d.get('code') == code:
+            if not valeurs:
+                return retirer_de(t, l, i)
+            if d.get('csv-format') is False or o.get('data') is None:
+                return t[:o.debut] + ecrire_objet(x, marge(t, o.debut)) + t[o.fin:]
+            return poser(t, o, 'data', x['data'])
+    return ajouter_a(t, l, x) if valeurs else t
+
+
+def changer_reseau(t, v, ancien, n, cartes):
+    """Ajoute, change ou supprime (n vide) un reseau. -> nouveau texte"""
+    t = numeroter(t, v)
+    r = n['reseau'] if n else ancien
+    racine, s, chemin = situer(t, v, ancien or r)
+    if ancien and s is None:
+        stop(f'{ancien} n\'est plus dans la configuration de Kea. Actualisez la page', 4)
+    u = dict(perso(s)) if s is not None else {}
+    carte_avant = reglage(chemin, 'interface', '') if s is not None else ''
+    if not n:
+        l = chemin[-2].get(f'subnet{v}')
+        t = retirer_de(t, l, l.v.index(s))
+        return ne_plus_ecouter(t, v, carte_avant) if u.get('carte-ajoutee') else t
+    if ancien and ancien != r:
+        stop('L\'adresse d\'un réseau existant ne se change pas : ajoutez le nouveau, puis supprimez l\'ancien')
+    if not ancien and s is not None:
+        stop(f'{r} est déjà géré par Kea')
+    coherent(n, v, racine, reseaux(racine, v), s, chemin, cartes)
+
+    ajoutee = bool(u.get('carte-ajoutee')) and n['carte'] == carte_avant
+    if n['carte']:
+        t, neuve = ecouter(t, v, n['carte'])
+        ajoutee = ajoutee or neuve
+        racine, s, chemin = situer(t, v, r)
+    elif n['par_relais'] and v == '6':
+        t = ecouter_relais6(t, cartes)
+        racine, s, chemin = situer(t, v, r)
+    if s is None:
+        x = {'id': numero_libre(racine, v), 'subnet': str(r), 'pools': []}
+        l = racine.get(f'subnet{v}')
+        t = poser(t, racine, f'subnet{v}', [x]) if l is None else ajouter_a(t, l, x)
+
+    # Plages : celles qui ne changent pas gardent leurs reglages
+    voulues = [(str(a), str(b)) for a, b in n['plages']]
+    def plages():
+        l = situer(t, v, r)[1].get('pools')
+        return l, [tuple(bornes(p.get('pool').v)) for p in l.v] if l else []
+    while True:
+        l, p = plages()
+        i = next((i for i, x in enumerate(p) if x not in voulues), None)
+        if i is None:
+            break
+        t = retirer_de(t, l, i)
+    for x in voulues:
+        l, p = plages()
+        if x not in p:
+            y = {'pool': f'{x[0]} - {x[1]}'}
+            t = poser(t, situer(t, v, r)[1], 'pools', [y]) if l is None else ajouter_a(t, l, y)
+
+    o = OPTIONS[v]
+    t = poser_option(t, v, r, *o['dns'], [str(x) for x in n['dns']])
+    t = poser_option(t, v, r, *o['domaine'], [n['domaine']] if n['domaine'] else [])
+    if v == '4':
+        t = poser_option(t, v, r, *o['passerelle'], [str(n['passerelle'])] if n['passerelle'] else [])
+
+    def champ(cle, valeur):
+        return poser(t, situer(t, v, r)[1], cle, valeur)
+    _, s, chemin = situer(t, v, r)
+    if (s.get('valid-lifetime').v if s.get('valid-lifetime') else None) != n['duree']:
+        # Les delais de renouvellement doivent rester plus courts que le bail
+        d = n['duree']
+        base = d if v == '4' or not d else d * 3 // 4
+        t = champ('valid-lifetime', d)
+        if v == '6':
+            t = champ('preferred-lifetime', base)
+        for cle, part in (('renew-timer', 2), ('rebind-timer', 1.25)):
+            if d is None or reglage(chemin, cle, None) is not None:
+                t = champ(cle, None if d is None else int(base / part))
+    if n['carte'] or s.get('interface') is not None:
+        t = champ('interface', n['carte'] or None)
+    if n['relais'] or s.get('relay') is not None:
+        t = champ('relay', {'ip-addresses': [str(x) for x in n['relais']]} if n['relais'] else None)
+    autres = situer(t, v, r)[1].get('user-context')
+    autres = autres.simple() if autres is not None and autres.genre == '{' else {}
+    u = {k: x for k, x in (('nom', n['nom']), ('vlan', n['vlan']), ('relais', n['par_relais']), ('carte-ajoutee', ajoutee)) if x}
+    autres = {**{k: x for k, x in autres.items() if k != 'unbound-gui'}, **({'unbound-gui': u} if u else {})}
+    t = champ('user-context', autres or None)
+    if carte_avant and carte_avant != n['carte'] and situer(t, v, r)[1] is not None:
+        t = ne_plus_ecouter(t, v, carte_avant) if perso(s).get('carte-ajoutee') else t
+    return t
+
+
+GERES = ('pools', 'option-data', 'valid-lifetime', 'preferred-lifetime', 'renew-timer', 'rebind-timer', 'user-context', 'interface', 'relay')
+
+
+def epure(x, v, r, garder, ids):
+    """La configuration, sans ce que « reseaux » a le droit de changer pour le reseau r."""
+    x = copy.deepcopy(x[f'Dhcp{v}'])
+    c = x.get('interfaces-config', {})
+    c.pop('interfaces', None)
+    if not c:
+        x.pop('interfaces-config', None)
+    for p in [x, *x.get('shared-networks', [])]:
+        l = []
+        for s in p.pop(f'subnet{v}', []):
+            if ipaddress.ip_network(s['subnet'], strict=False) == r:
+                if not garder:
+                    continue
+                s = {k: y for k, y in s.items() if k not in GERES}
+            if ids:
+                s.pop('id', None)
+            l.append(s)
+        p['reseaux'] = l
+    return x
+
+
 def sans_reservations(x):
     if isinstance(x, dict):
         return {k: sans_reservations(y) for k, y in x.items() if k != 'reservations'}
@@ -433,13 +777,14 @@ def recharger(s):
     return True
 
 
-def modifier():
+def modifier(reseaux_aussi=False):
     os.umask(0o077)
     try:
         q = json.loads(sys.stdin.buffer.read(100_001).decode()) if not sys.stdin.isatty() else {}
         demandes = [(c['version'], c['ancien'], c['neuf']) for c in q['changements']]
         shas = dict(q['sha'])
         assert 0 < len(demandes) <= 20 and all(v in ('4', '6') and (a or n) for v, a, n in demandes)
+        assert not reseaux_aussi or len({v for v, _, _ in demandes}) == len(demandes)      # un reseau par version
     except (ValueError, KeyError, TypeError, AssertionError, RecursionError):
         stop('Demande illisible')
     verrou = open('/run/unbound-gui-dhcp.lock', 'w')
@@ -452,7 +797,7 @@ def modifier():
     else:
         stop('Une autre modification est en cours')
 
-    kea, prets, tmp = versions(), {}, []
+    kea, prets, tmp, cartes, cibles = versions(), {}, [], interfaces() if reseaux_aussi else [], {}
     try:
         for v, ancien, neuf in demandes:
             if v not in kea:
@@ -465,14 +810,25 @@ def modifier():
                     stop('La configuration de Kea a changé entre-temps. Actualisez la page', 4)
                 prets[v] = [t, t]
             try:
-                a = ipaddress.ip_address(ancien) if ancien else None
+                a = (ipaddress.ip_network if reseaux_aussi else ipaddress.ip_address)(ancien) if ancien else None
             except ValueError:
                 stop('Demande illisible')
+            if reseaux_aussi:
+                n = valider_reseau(neuf, v) if neuf else None
+                prets[v][1] = changer_reseau(prets[v][1], v, a, n, cartes)
+                cibles[v] = (a or n['reseau'], bool(a and n))
+                continue
             prets[v][1] = changer(prets[v][1], v, a, valider(neuf, v) if neuf else None)
 
         prets = {v: x for v, x in prets.items() if x[0] != x[1]}
         for v, x in prets.items():
-            if sans_reservations(analyser(x[0]).simple()) != sans_reservations(analyser(x[1]).simple()):
+            avant, apres = (analyser(y).simple() for y in x[:2])
+            if reseaux_aussi:
+                ids = any('id' not in s for p in [avant[f'Dhcp{v}'], *avant[f'Dhcp{v}'].get('shared-networks', [])] for s in p.get(f'subnet{v}', []))
+                egal = epure(avant, v, *cibles[v], ids) == epure(apres, v, *cibles[v], ids) and {**avant, f'Dhcp{v}': 0} == {**apres, f'Dhcp{v}': 0}
+            else:
+                egal = sans_reservations(avant) == sans_reservations(apres)
+            if not egal:
                 stop('Modification inattendue : rien n\'a été changé')
             f = kea[v]['conf']
             x.append(deposer(f, x[1], os.stat(f)))
@@ -514,6 +870,8 @@ if __name__ == '__main__':
         lire()
     elif sys.argv[1:] == ['modifier']:
         modifier()
+    elif sys.argv[1:] == ['reseaux']:
+        modifier(True)
     elif sys.argv[1:] == ['present']:
         sys.exit(0 if versions() else 1)
     else:

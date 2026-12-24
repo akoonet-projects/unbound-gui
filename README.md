@@ -33,7 +33,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 
 - **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`, regroupées par domaine. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
 - **Résolution inverse** : retrouver un nom à partir d'une adresse IP.
-- **DHCP** (facultatif) : relier votre serveur DHCP, Kea ou ISC dhcpd, pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses. Avec Kea, vous gérez aussi les réservations.
+- **DHCP** (facultatif) : relier votre serveur DHCP, Kea ou ISC dhcpd, pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses. Avec Kea, vous gérez aussi les réservations, les plages IPv4 et IPv6 et les VLAN.
 - **Blacklist** : bloquer un domaine à la main, s'abonner à des listes mises à jour chaque nuit, ajouter des exceptions.
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
 - **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
@@ -51,7 +51,7 @@ Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se
 
 ## Avertissement
 
-- **Utilisation à vos risques et périls.** Cette application est fournie telle quelle, sans aucune garantie. Elle modifie la configuration de vos serveurs DNS et peut modifier les réservations de votre serveur DHCP : sauvegardez-les avant de l'installer et essayez-la d'abord sur un serveur de test.
+- **Utilisation à vos risques et périls.** Cette application est fournie telle quelle, sans aucune garantie. Elle modifie la configuration de vos serveurs DNS et peut modifier les réseaux et les réservations de votre serveur DHCP : sauvegardez-les avant de l'installer et essayez-la d'abord sur un serveur de test.
 - **Responsabilité.** L'auteur dégage toute responsabilité en cas de bug, de coupure de service, de perte de données ou de tout autre dommage lié à son utilisation.
 - **Projet indépendant.** L'auteur n'est pas affilié à Unbound ni à NLnet Labs, qui le développe. Ce projet n'est ni approuvé ni soutenu par eux. Unbound est cité uniquement pour indiquer le logiciel que l'application gère.
 - **Compatibilité.** Un changement majeur de version d'Unbound peut empêcher l'application de fonctionner. Avant de mettre à jour Unbound, consultez les notes de version de ce projet et faites l'essai sur un seul serveur.
@@ -114,7 +114,7 @@ Pour la copie :
 
 Facultatif, en IPv4 et IPv6 :
 
-- **Kea** : lecture, et modification des réservations ;
+- **Kea** : lecture, et modification des réservations, des réseaux et des plages ;
 - **ISC dhcpd** (`dhcpd.conf` et `dhcpd6.conf`) : lecture seule.
 
 Si les deux sont installés, l'agent choisit Kea dès qu'il est en marche. Pour relier votre serveur :
@@ -138,13 +138,32 @@ Dans l'onglet DHCP, « Réserver » fixe l'adresse d'un appareil déjà connect�
 
 ![Réservation](docs/screenshots/reservation.png)
 
-- L'agent ne modifie que les réservations, dans le fichier de configuration de Kea. Le reste du fichier et vos commentaires sont gardés.
+- L'agent ne modifie que ce que vous demandez, dans le fichier de configuration de Kea. Le reste du fichier et vos commentaires sont gardés.
 - Kea vérifie la nouvelle configuration avant qu'elle ne remplace l'ancienne, puis la relit sans s'arrêter. S'il s'arrêtait, l'ancienne serait remise.
 - Les 20 dernières versions sont gardées sur le serveur DHCP, dans `/var/backups/unbound-gui-dhcp`.
 - En IPv6, un appareil est reconnu par son DUID, ou par son adresse MAC s'il la transmet.
-- Les plages, les options et les réseaux se modifient toujours dans le fichier. Les réservations gardées dans une base de données ou dans un fichier inclus (`<?include`) ne sont pas modifiables ici.
+- Les réservations gardées dans une base de données ou dans un fichier inclus (`<?include`) ne sont pas modifiables ici.
 
-Pour retirer l'agent du serveur DHCP :
+### Gérer les réseaux, les plages et les VLAN de Kea
+
+Dans l'onglet Administration, partie Serveurs, « Réseaux et plages » réunit les réseaux servis par Kea. Un administrateur peut en ajouter, les modifier ou les supprimer, en IPv4, en IPv6 ou les deux : plages, passerelle, serveurs DNS, domaine et durée des baux.
+
+![Réseau d'un VLAN](docs/screenshots/vlan.png)
+
+Pour chaque réseau, indiquez comment les demandes des appareils arrivent au serveur :
+
+- **Par un relais DHCP** : le pare-feu ou le switch du VLAN transmet les demandes. Indiquez-y l'adresse du serveur DHCP, que le formulaire rappelle. En IPv6, le serveur doit avoir une adresse fixe.
+- **Par une carte réseau du serveur** : le serveur a une carte dans ce VLAN, par exemple `eth0.30`, avec une adresse dans ce réseau. L'interface ne crée pas cette carte.
+
+À savoir :
+
+- Créer le VLAN sur vos switchs et votre pare-feu, et y régler le relais, reste à faire de votre côté.
+- Vérifiez qu'aucun autre DHCP ne sert déjà ce réseau.
+- En IPv6, la passerelle est annoncée par votre routeur, pas par le DHCP. Il doit aussi indiquer aux appareils d'utiliser le DHCPv6 (option « Managed » des annonces de routeur).
+- L'interface refuse les réseaux et les plages qui se recouvrent, ou une plage qui contient la passerelle, un serveur DNS ou le serveur DHCP.
+- L'adresse d'un réseau existant ne se change pas : ajoutez le nouveau, puis supprimez l'ancien. Supprimer un réseau supprime aussi ses réservations.
+
+### Retirer l'agent du serveur DHCP
 
 ```bash
 rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent /usr/local/sbin/unbound-gui-kea
@@ -295,7 +314,7 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 
 - **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Sans HTTPS, le mot de passe circule en clair sur votre réseau : placez l'interface derrière un proxy HTTPS, puis mettez `HTTPS=oui`.
 - La clé SSH ne permet que de lire la configuration d'Unbound (sans les clés), son état, ses statistiques et son journal, de mettre à jour `root.hints`, de redémarrer Unbound et d'appliquer une modification contrôlée. L'agent refait lui-même le contrôle : il n'accepte que les directives prévues.
-- Sur le serveur DHCP, la même clé ne permet que de lire la configuration sans ses mots de passe, les baux et, avec Kea, de modifier les réservations.
+- Sur le serveur DHCP, la même clé ne permet que de lire la configuration sans ses mots de passe, les baux et, avec Kea, de modifier les réservations, les réseaux et leurs plages.
 - Après 8 mots de passe refusés depuis une adresse, il faut attendre 5 minutes. Un navigateur qui a déjà ouvert une session avec ce compte garde ses propres essais : personne ne peut donc vous bloquer en se trompant exprès. Une session dure 7 jours au plus, et 12 heures sans activité ; « Se déconnecter » la ferme vraiment, même si son cookie a été copié.
 - Les paquets Python sont figés avec leur empreinte (`requirements.txt`), et chaque version est comparée à la base des failles connues. `./install.sh` reprend aussi la dernière image Python : relancez-le de temps en temps, même sans nouvelle version.
 - Un compte non administrateur ne peut s'abonner qu'à une liste publiée sur Internet. Une liste hébergée dans votre réseau doit être ajoutée par un administrateur : sinon, ce compte pourrait se servir de l'interface pour joindre vos autres machines.
