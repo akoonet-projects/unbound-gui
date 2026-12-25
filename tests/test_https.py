@@ -116,6 +116,7 @@ def test_erreur_acme_sans_secret():
     t = W.erreur_acme('2026/12/25 10:00:00 [INFO] [dns.example.net] acme: Obtaining\n2026/12/25 10:00:01 Could not obtain certificates:\n\terror: one or more domains had a problem:\n[dns.example.net] ovh: jeton-tres-secret refused\n', {'A': 'jeton-tres-secret', 'B': 'x'})
     assert t == 'Certificat refusé. Détail : [dns.example.net] ovh: *** refused'
     for brut, cause in (('acme: error: 400 :: urn:ietf:params:acme:error:invalidContact :: Error validating contact(s) :: contact email has invalid domain', 'Adresse e-mail'), ('plesk: could not find zone for domain', 'ne gère pas'),
+                        ('cloudflare: failed to find zone example.net.: unable to communicate with the API server: error: Get "https://api.cloudflare.com/client/v4/zones": dial tcp: lookup api.cloudflare.com: server misbehaving', 'ne répond pas'),
                         ('cloudflare: failed to find zone example.net.: [status code 403] 9109: Invalid access token', 'Identifiants'), ('ovh: Error 403: This application key is invalid', 'Identifiants'),
                         ('acme: error: 429 :: urn:ietf:params:acme:error:rateLimited', 'Trop de demandes'), ('Incorrect TXT record found at _acme', 'pas été vu')):
         assert cause in W.erreur_acme(brut, {}), brut

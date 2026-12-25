@@ -64,7 +64,8 @@ assert x['zone'] == 'example.net' and x['serveurs'], x
 p('acces/acme', **{**q, 'fournisseur': 'cloudflare'}, valeurs={'CF_DNS_API_TOKEN': 'faux-jeton-0123456789-0123456789-01234567'})
 x = attendre(p)
 print('Faux jeton :', x['erreur'])
-assert x['erreur'].startswith('Identifiants refusés') and not any(m in x['erreur'] for m in ('REFUSED', 'could not find zone', 'start of authority', 'faux-jeton', 'DNS call error')) and 'cloudflare' in x['erreur'], x['erreur']
+# Vrai Cloudflare : depuis GitHub, il lui arrive de ne pas repondre
+assert x['erreur'].startswith(('Identifiants refusés', 'Le fournisseur DNS ne répond pas')) and not any(m in x['erreur'] for m in ('REFUSED', 'could not find zone', 'start of authority', 'faux-jeton', 'DNS call error')) and 'cloudflare' in x['erreur'], x['erreur']
 p('acces/acme', **q, valeurs={'code': 'httpreq', 'variables': 'HTTPREQ_ENDPOINT=http://essai-pont:8000'})
 x = attendre(p)
 assert x['actif'] and x['source'] == 'acme' and not x['erreur'] and x['certificat']['noms'] == ['dns.example.net'], x

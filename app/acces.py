@@ -320,6 +320,7 @@ def obtenir(dossier, nom, email, code, valeurs):
 CAUSES = ((r'invalidContact|invalid contact|contact email', 'Adresse e-mail refusée : vérifiez ce qui suit le @'),
           (r'rateLimited|too many', 'Trop de demandes : Let\'s Encrypt impose d\'attendre avant de recommencer'),
           (r'CAA', 'Votre domaine interdit Let\'s Encrypt : corrigez son enregistrement CAA'),
+          (r'unable to communicate with the API server|context deadline exceeded|connection refused|no such host', 'Le fournisseur DNS ne répond pas : vérifiez son adresse et le pare-feu'),
           (r'\b(401|403)\b|unauthori[sz]ed|forbidden|authenticat|invalid (api )?(key|token|credential)|not (valid|granted)|access denied|permission', 'Identifiants refusés par le fournisseur DNS : vérifiez le jeton et ses droits'),
           (r'could not find (the )?(start of authority|zone)|zone .*not found|no zone|failed to find zone', 'Ce fournisseur DNS ne gère pas votre domaine, ou le jeton n\'y donne pas accès'),
           (r'Incorrect TXT|No TXT record|propagation|time limit exceeded', 'L\'enregistrement DNS temporaire n\'a pas été vu à temps. Recommencez dans quelques minutes'),
