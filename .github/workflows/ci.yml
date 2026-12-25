@@ -18,7 +18,7 @@ jobs:
       - run: pip install --require-hashes -r requirements.txt && pip install pytest pip-audit && pytest -q
       - name: Failles connues dans les dependances
         run: pip-audit --require-hashes -r requirements.txt
-      - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent server/setup-dhcp.sh server/unbound-gui-dhcp-agent tests/integration.sh tests/adresses.sh tests/kea.sh tests/kea_clients.sh tests/kea_secours.sh
+      - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent server/setup-dhcp.sh server/unbound-gui-dhcp-agent tests/integration.sh tests/adresses.sh tests/kea.sh tests/kea_clients.sh tests/kea_secours.sh tests/dhcpd_relance.sh
       - name: Construire et demarrer l'image
         run: |
           docker build -t unbound-gui .
@@ -55,6 +55,8 @@ jobs:
         run: sudo bash tests/adresses.sh
       - name: Vrai Unbound avec systemd, journald et AppArmor
         run: sudo CI=1 SYSTEMD=1 bash tests/integration.sh
+      - name: Vrai dhcpd avec systemd
+        run: sudo CI=1 bash tests/dhcpd_relance.sh
       - name: Vrai Kea avec systemd et AppArmor
         run: sudo CI=1 SYSTEMD=1 bash tests/kea.sh
       - if: failure()

@@ -41,7 +41,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Requested sites** (off by default): the most requested and most blocked sites, with or without per-device detail, and a world map of the servers.
 - **Test a name**: see what each server answers and which rule blocks a name.
 - **Synchronisation**: if the servers differ, the interface shows the difference and asks which version to keep.
-- **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked.
+- **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked. Reload or restart the DHCP server.
 - **History**: see who changed what, compare and restore an earlier version.
 - **Users**: several accounts, read-only or read and write, with a choice of pages for each.
 
@@ -115,7 +115,7 @@ About the copy:
 Optional, for IPv4 and IPv6:
 
 - **Kea**: reading, and editing reservations, networks and ranges;
-- **ISC dhcpd** (`dhcpd.conf` and `dhcpd6.conf`): read-only.
+- **ISC dhcpd** (`dhcpd.conf` and `dhcpd6.conf`): reading and restarting, without editing.
 
 If both are installed, the agent picks Kea as soon as it is running. To connect your server:
 
@@ -162,6 +162,15 @@ Good to know:
 - In IPv6, the gateway is announced by your router, not by DHCP. The router must also tell devices to use DHCPv6 (the "Managed" flag of router advertisements).
 - The interface refuses overlapping networks and ranges, and a range containing the gateway, a DNS server or the DHCP server.
 - The address of an existing network cannot be changed: add the new one, then delete the old one. Deleting a network also deletes its reservations.
+
+### Reloading or restarting DHCP
+
+Changes made in the interface take effect by themselves. If you edit the DHCP server's files by hand, two buttons apply them, in the Administration tab, under Serveurs (servers):
+
+- **Recharger** (reload, Kea only): Kea reads its configuration again without stopping.
+- **Redémarrer** (restart, Kea and ISC dhcpd): the service stops and starts again, within a few seconds. If it was stopped, it is started.
+
+The configuration is checked first: if it contains an error, the error is displayed and the server keeps running with the old one. With a backup server, your changes are then copied to it. Restarting requires systemd.
 
 ### Adding a backup DHCP server
 
@@ -346,7 +355,7 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 
 - **Do not expose the interface to the Internet**: whoever gets in controls your DNS. Without HTTPS, the password travels in clear text on your network: put the interface behind an HTTPS proxy, then set `HTTPS=oui`.
 - The SSH key only allows reading Unbound's configuration (without keys), status, statistics and log, updating `root.hints`, restarting Unbound, and applying a checked change. The agent repeats the check itself: it only accepts the expected directives.
-- On the DHCP server, the same key only allows reading the configuration without its passwords, the leases and, with Kea, editing reservations, networks and their ranges, and setting up the backup server. The backup only accepts networks and reservations from the main server: no library to load, no file to write.
+- On the DHCP server, the same key only allows reading the configuration without its passwords, the leases and, with Kea, editing reservations, networks and their ranges, and setting up the backup server. It also allows reloading or restarting DHCP. The backup only accepts networks and reservations from the main server: no library to load, no file to write.
 - After 8 rejected passwords from one address, you have to wait 5 minutes. A browser that has already logged in to that account keeps its own attempts, so nobody can lock you out by failing on purpose. A session lasts 7 days at most, and 12 hours without activity; « Se déconnecter » (log out) really closes it, even if its cookie was copied.
 - Python packages are pinned with their hashes (`requirements.txt`), and each version is checked against known vulnerabilities. `./install.sh` also pulls the latest Python image: run it again from time to time, even without a new version.
 - A non-administrator account can only subscribe to a list published on the Internet. A list hosted on your network must be added by an administrator: otherwise, that account could use the interface to reach your other machines.

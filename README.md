@@ -41,7 +41,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Sites demandés** (désactivé par défaut) : les sites les plus demandés et les plus bloqués, avec ou sans le détail par appareil, et une carte du monde des serveurs.
 - **Tester un nom** : voir ce que répond chaque serveur et quelle règle bloque un nom.
 - **Synchronisation** : si les serveurs diffèrent, l'interface montre l'écart et demande quelle version garder.
-- **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration.
+- **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration. Recharger ou redémarrer le serveur DHCP.
 - **Historique** : savoir qui a modifié quoi, comparer et restaurer une version précédente.
 - **Utilisateurs** : plusieurs comptes, en lecture seule ou en lecture et écriture, avec le choix des pages de chacun.
 
@@ -115,7 +115,7 @@ Pour la copie :
 Facultatif, en IPv4 et IPv6 :
 
 - **Kea** : lecture, et modification des réservations, des réseaux et des plages ;
-- **ISC dhcpd** (`dhcpd.conf` et `dhcpd6.conf`) : lecture seule.
+- **ISC dhcpd** (`dhcpd.conf` et `dhcpd6.conf`) : lecture et redémarrage, sans modification.
 
 Si les deux sont installés, l'agent choisit Kea dès qu'il est en marche. Pour relier votre serveur :
 
@@ -162,6 +162,15 @@ Pour chaque réseau, indiquez comment les demandes des appareils arrivent au ser
 - En IPv6, la passerelle est annoncée par votre routeur, pas par le DHCP. Il doit aussi indiquer aux appareils d'utiliser le DHCPv6 (option « Managed » des annonces de routeur).
 - L'interface refuse les réseaux et les plages qui se recouvrent, ou une plage qui contient la passerelle, un serveur DNS ou le serveur DHCP.
 - L'adresse d'un réseau existant ne se change pas : ajoutez le nouveau, puis supprimez l'ancien. Supprimer un réseau supprime aussi ses réservations.
+
+### Recharger ou redémarrer le DHCP
+
+Les changements faits dans l'interface sont pris en compte tout seuls. Si vous modifiez les fichiers du serveur DHCP à la main, deux boutons les appliquent, dans l'onglet Administration, partie Serveurs :
+
+- **Recharger** (Kea seulement) : Kea relit sa configuration sans s'arrêter.
+- **Redémarrer** (Kea et ISC dhcpd) : le service s'arrête et repart, en quelques secondes. S'il était arrêté, il est relancé.
+
+La configuration est vérifiée avant : si elle contient une erreur, elle s'affiche et le serveur continue avec l'ancienne. Avec un serveur de secours, vos modifications y sont ensuite recopiées. Le redémarrage demande systemd.
 
 ### Ajouter un serveur DHCP de secours
 
@@ -346,7 +355,7 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 
 - **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Sans HTTPS, le mot de passe circule en clair sur votre réseau : placez l'interface derrière un proxy HTTPS, puis mettez `HTTPS=oui`.
 - La clé SSH ne permet que de lire la configuration d'Unbound (sans les clés), son état, ses statistiques et son journal, de mettre à jour `root.hints`, de redémarrer Unbound et d'appliquer une modification contrôlée. L'agent refait lui-même le contrôle : il n'accepte que les directives prévues.
-- Sur le serveur DHCP, la même clé ne permet que de lire la configuration sans ses mots de passe, les baux et, avec Kea, de modifier les réservations, les réseaux et leurs plages, et de régler le serveur de secours. Le secours n'accepte du principal que des réseaux et des réservations : ni module à charger, ni fichier à écrire.
+- Sur le serveur DHCP, la même clé ne permet que de lire la configuration sans ses mots de passe, les baux et, avec Kea, de modifier les réservations, les réseaux et leurs plages, et de régler le serveur de secours. Elle permet aussi de recharger ou de redémarrer le DHCP. Le secours n'accepte du principal que des réseaux et des réservations : ni module à charger, ni fichier à écrire.
 - Après 8 mots de passe refusés depuis une adresse, il faut attendre 5 minutes. Un navigateur qui a déjà ouvert une session avec ce compte garde ses propres essais : personne ne peut donc vous bloquer en se trompant exprès. Une session dure 7 jours au plus, et 12 heures sans activité ; « Se déconnecter » la ferme vraiment, même si son cookie a été copié.
 - Les paquets Python sont figés avec leur empreinte (`requirements.txt`), et chaque version est comparée à la base des failles connues. `./install.sh` reprend aussi la dernière image Python : relancez-le de temps en temps, même sans nouvelle version.
 - Un compte non administrateur ne peut s'abonner qu'à une liste publiée sur Internet. Une liste hébergée dans votre réseau doit être ajoutée par un administrateur : sinon, ce compte pourrait se servir de l'interface pour joindre vos autres machines.

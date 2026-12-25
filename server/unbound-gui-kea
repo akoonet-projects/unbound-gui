@@ -4,6 +4,8 @@
               donc ni mot de passe de base de donnees, ni cle.
   modifier <- JSON : ajouter, changer ou supprimer des reservations.
   reseaux  <- JSON : ajouter, changer ou supprimer un reseau, avec ses plages et son VLAN.
+  relire : Kea relit sa configuration sans s'arreter, si elle est valide
+  redemarrer : redemarre Kea, ou le relance s'il est arrete, si sa configuration est valide
 Avec un serveur de secours (haute disponibilite de Kea, mode hot-standby) :
   etat     -> JSON : qui sert les appareils, et empreinte de ce que les deux serveurs partagent
   preparer -> JSON : certificat de ce serveur pour la liaison entre les deux
@@ -900,6 +902,86 @@ def modifier(reseaux_aussi=False):
     print('ok')
 
 
+# ---------- redemarrage ----------
+
+def service_de(pid):
+    """Service systemd d'un processus, '' s'il a ete lance autrement."""
+    try:
+        m = re.search(r'/([\w@.\\-]+\.service)(?:/|$)', open(f'/proc/{pid}/cgroup').read(), re.M)
+        return m[1] if m else ''
+    except OSError:
+        return ''
+
+
+def systemctl(*a):
+    return subprocess.run(['systemctl', *a], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90)
+
+
+def journal(service, *a):
+    """Derniere erreur ecrite par Kea dans le journal de systemd, '' s'il n'y en a pas."""
+    if not service:
+        return ''
+    j = subprocess.run(['journalctl', '-u', service, '-o', 'cat', '--no-pager', *a], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20).stdout.decode(errors='replace')
+    l = [x for x in j.splitlines() if re.search(r'\b(ERROR|FATAL)\b', x)]
+    return re.sub(r'^.*?(ERROR|FATAL) *', '', l[-1])[:400] if l else ''
+
+
+def relire():
+    verrou, kea = verrouiller(), versions()
+    if not kea:
+        stop('Kea est arrêté sur ce serveur : redémarrez-le')
+    for v, s in sorted(kea.items()):
+        e = verifier(v, s, s['conf'])
+        if e:
+            stop(f'Kea refuse sa configuration IPv{v} : elle n\'a pas été relue. {e}', 3)
+    for v, s in sorted(kea.items()):
+        debut = f'@{time.time():.3f}'
+        if not recharger(s):
+            stop(f'Kea pour IPv{v} s\'est arrêté en relisant sa configuration. Corrigez-la, puis redémarrez-le', 5)
+        e = journal(service_de(s['pid']), '--since', debut)
+        if 'RECONFIGURATION_FAIL' in e or 'CONFIG_LOAD_FAIL' in e:
+            stop(f'Kea pour IPv{v} n\'a pas pu appliquer sa configuration : {e}', 5)
+    verrou.close()
+    print(' '.join(f'IPv{v}' for v in sorted(kea)))
+
+
+def redemarrer():
+    if not os.path.isdir('/run/systemd/system'):
+        stop('Ce serveur n\'utilise pas systemd : redémarrez Kea à la main')
+    verrou, kea, services = verrouiller(), versions(), {}
+    for v in '46':
+        if v in kea:
+            services[v] = service_de(kea[v]['pid'])
+            if not services[v]:
+                stop(f'Kea pour IPv{v} n\'a pas été lancé par systemd : redémarrez-le à la main')
+            e = verifier(v, kea[v], kea[v]['conf'])          # avant d'arreter quoi que ce soit
+            if e:
+                stop(f'Kea refuse sa configuration IPv{v} : il n\'a pas été redémarré. {e}', 3)
+        else:                                                # arrete, mais prevu au demarrage : on le relance
+            s = next((s for s in (f'kea-dhcp{v}-server.service', f'isc-kea-dhcp{v}-server.service', f'kea-dhcp{v}.service') if systemctl('is-enabled', '--quiet', s).returncode == 0), None)
+            if s:
+                services[v] = s
+    if not services:
+        stop('Kea n\'est pas installé sur ce serveur')
+    pannes = []
+    for v, s in services.items():
+        systemctl('reset-failed', s)
+        systemctl('restart', s)
+        ancien, bon = kea.get(v, {}).get('pid'), 0
+        for _ in range(40):                                  # en marche, et pas seulement un instant
+            time.sleep(0.25)
+            p = versions().get(v)
+            bon = bon + 1 if p and p['pid'] != ancien else 0
+            if bon >= 8:
+                break
+        else:
+            pannes.append(f"Kea pour IPv{v} ne démarre pas : {journal(s, '-n', '60') or 'voyez journalctl -u ' + s}")
+    verrou.close()
+    if pannes:
+        stop(' '.join(pannes), 5)
+    print(' '.join(f'IPv{v}' for v in services))
+
+
 # ---------- serveur de secours ----------
 
 DOSSIER = '/etc/kea/unbound-gui'          # sous /etc/kea : AppArmor n'y laisse Kea lire que la
@@ -1384,6 +1466,10 @@ if __name__ == '__main__':
         modifier()
     elif sys.argv[1:] == ['reseaux']:
         modifier(True)
+    elif sys.argv[1:] == ['relire']:
+        relire()
+    elif sys.argv[1:] == ['redemarrer']:
+        redemarrer()
     elif len(sys.argv) == 2 and sys.argv[1] in SECOURS:
         SECOURS[sys.argv[1]]()
     elif sys.argv[1:] == ['present']:

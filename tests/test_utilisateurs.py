@@ -94,7 +94,7 @@ UNE_PAGE = {
     'stats': {('GET', 'stats'), ('GET', 'activite')},
     'sites': {('GET', 'sites'), ('GET', 'sites_appareils'), ('GET', 'sites_domaine'), ('GET', 'sites_listes')},
     'historique': {('GET', 'historique')},
-    'serveurs': {('GET', 'racine'), ('POST', 'racine_agir'), ('POST', 'redemarrer')},
+    'serveurs': {('GET', 'racine'), ('POST', 'racine_agir'), ('POST', 'redemarrer'), ('POST', 'dhcp_service')},
 }
 
 

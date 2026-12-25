@@ -6,6 +6,8 @@
 #   modifier <- Kea seulement : ajouter, changer ou supprimer des reservations
 #   reseaux  <- Kea seulement : ajouter, changer ou supprimer un reseau et ses plages
 #   etat, preparer, exporter, relier, copier, delier : Kea seulement, serveur de secours
+#   relire   -> Kea seulement : relit sa configuration sans s'arreter, si elle est valide
+#   redemarrer -> redemarre le DHCP, ou le relance s'il est arrete, si sa configuration est valide
 #   version  -> empreintes de ce script et de unbound-gui-kea, pour savoir s'ils sont a jour
 set -uo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
@@ -15,17 +17,21 @@ case "${1:-}" in
   version) for f in "${BASH_SOURCE[0]}" "$KEA"; do [ ! -f "$f" ] || sha256sum < "$f" | cut -d' ' -f1; done; exit 0 ;;
   modifier | reseaux | etat | preparer | exporter | relier | copier | delier) [ -x "$KEA" ] || erreur "Seul Kea peut etre modifie"; exec python3 -I "$KEA" "$1" ;;
   lire) if [ -x "$KEA" ] && python3 -I "$KEA" present; then exec python3 -I "$KEA" lire; fi ;;
+  relire) [ -x "$KEA" ] && ! pgrep -x dhcpd >/dev/null || python3 -I "$KEA" present 2>/dev/null || erreur "dhcpd ne sait pas relire sa configuration : redemarrez-le"; exec python3 -I "$KEA" relire ;;
+  redemarrer) if [ -x "$KEA" ] && { python3 -I "$KEA" present || { ! pgrep -x dhcpd >/dev/null && compgen -G '/usr/sbin/kea-dhcp[46]' >/dev/null; }; }; then exec python3 -I "$KEA" redemarrer; fi ;;
   *) erreur "Commande refusee" ;;
 esac
 
 CONF4=/etc/dhcp/dhcpd.conf BAUX4=/var/lib/dhcp/dhcpd.leases
 CONF6=/etc/dhcp/dhcpd6.conf BAUX6=/var/lib/dhcp/dhcpd6.leases
+MARCHE=''
 # Emplacements reels : ceux des processus dhcpd en marche
 for p in $(pgrep -x dhcpd); do
   # Un utilisateur ordinaire peut nommer son programme « dhcpd » : on ne le croit pas
   [ "$(stat -c %u "/proc/$p" 2>/dev/null || echo 9999)" -lt 1000 ] || continue
   mapfile -d '' -t a < "/proc/$p/cmdline" 2>/dev/null || continue
   v=4; [[ " ${a[*]} " != *" -6 "* ]] || v=6
+  MARCHE="$MARCHE $v"
   for ((i = 1; i < ${#a[@]}; i++)); do
     case "${a[$i]}" in
       -cf) if [ $v = 4 ]; then CONF4="${a[$((i + 1))]:-$CONF4}"; else CONF6="${a[$((i + 1))]:-$CONF6}"; fi ;;
@@ -34,6 +40,28 @@ for p in $(pgrep -x dhcpd); do
   done
 done
 [ -f "$CONF4" ] || [ -f "$CONF6" ] || erreur "Aucun serveur DHCP trouve : ni Kea en marche, ni configuration de dhcpd ($CONF4 ou $CONF6)"
+
+if [ "$1" = redemarrer ]; then
+  [ -d /run/systemd/system ] || erreur "Ce serveur n'utilise pas systemd : redémarrez dhcpd à la main"
+  for v in 4 6; do      # avant d'arreter quoi que ce soit
+    [[ $MARCHE == *$v* ]] || continue
+    if [ $v = 4 ]; then f=$CONF4; else f=$CONF6; fi
+    e=$(dhcpd -t "-$v" -cf "$f" 2>&1 </dev/null) || erreur "dhcpd refuse sa configuration IPv$v : il n'a pas été redémarré. $(grep -m2 -E 'line [0-9]+|rror' <<< "$e" | tr '\n' ' ' | cut -c1-400)"
+  done
+  fait=''
+  for s in isc-dhcp-server isc-dhcp-server6 dhcpd dhcpd6; do
+    systemctl is-active --quiet "$s" || systemctl is-enabled --quiet "$s" 2>/dev/null || continue
+    # Sous Ubuntu, le service IPv6 est prevu au demarrage meme sans configuration : on ne le lance pas s'il ne tournait pas
+    if [[ $s == *6 && $MARCHE != *6* && -n $fait ]]; then continue; fi
+    systemctl reset-failed "$s" 2>/dev/null
+    systemctl restart "$s" </dev/null >/dev/null 2>&1; sleep 2
+    systemctl is-active --quiet "$s" || erreur "$s ne démarre pas : voyez journalctl -u $s"
+    fait+="$s "
+  done
+  [ -n "$fait" ] || erreur "Aucun service dhcpd trouvé : redémarrez-le à la main"
+  pgrep -x dhcpd >/dev/null || erreur "dhcpd ne démarre pas : voyez journalctl -u ${fait%% *}"
+  echo "$fait"; exit 0
+fi
 
 # Suit les lignes include, sans boucle
 declare -A VUS=()

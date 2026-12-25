@@ -43,7 +43,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.17'
+VERSION = '2026.12.18'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -209,7 +209,7 @@ ACCES = {
     'blocage': (ECRIRE, ('blacklist',)), 'source': (ECRIRE, ('blacklist',)), 'sources_actualiser': (ECRIRE, ('blacklist',)),
     'synchroniser': (ECRIRE, CONTENU), 'tester': (LIRE, ('tester',)),
     'historique': (LIRE, ('historique',)), 'historique_diff': (LIRE, ('historique', *CONTENU)), 'historique_restaurer': (ECRIRE, ('historique', *CONTENU)),
-    'racine': (LIRE, ('serveurs',)), 'racine_agir': (ECRIRE, ('serveurs',)), 'redemarrer': (ECRIRE, ('serveurs',)),
+    'racine': (LIRE, ('serveurs',)), 'racine_agir': (ECRIRE, ('serveurs',)), 'redemarrer': (ECRIRE, ('serveurs',)), 'dhcp_service': (ECRIRE, ('serveurs',)),
     'serveur': (ADMIN, ()), 'serveur_supprimer': (ADMIN, ()), 'modele': (ADMIN, ()), 'journal': (ADMIN, ()), 'dhcp_regler': (ADMIN, ()),
     'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
     'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
@@ -2201,6 +2201,26 @@ def promouvoir_secours():
         ecrire_json('dhcp_secours.json', None)
         if p not in SERVEURS.values():
             oublier_cle(p)
+
+
+@app.post('/api/dhcp/service/<action>')
+def dhcp_service(action):
+    """Pour les changements faits a la main : ceux de l'interface sont deja pris en compte."""
+    secours, avertissement = corps().get('secours') is True, ''
+    if action not in ('relire', 'redemarrer'):
+        raise Refus('Action inconnue')
+    with seul_secours() as (p, s):
+        cible, qui = (s, SECOURS_DHCP) if secours else (p, PRINCIPAL_DHCP)
+        if not cible:
+            raise Refus('Ce serveur DHCP n\'est plus dans la liste')
+        agent_dhcp(cible, action, qui=qui if s else '')
+        noter(f"{g.moi['nom']} a {'redémarré le DHCP' if action == 'redemarrer' else 'fait relire la configuration du DHCP'} sur {cible['hote']}")
+    if s and s['lie'] and not secours:
+        try:
+            recopier()                # un changement fait a la main sur le principal va aussi sur le secours
+        except Refus as e:
+            avertissement = f'C\'est fait sur le serveur principal, mais le secours n\'est pas à jour. {e}'
+    return jsonify(ok=True, avertissement=avertissement)
 
 
 @app.post('/api/dhcp/secours')

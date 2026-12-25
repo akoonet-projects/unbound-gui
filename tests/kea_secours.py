@@ -134,6 +134,18 @@ assert not post('dhcp/reservation', droits=lire()['droits'], neuf={'nom': 'borne
 assert '192.168.1.60' in conf('sec')
 attendre('ok')
 
+# Changement a la main sur le principal, puis « Recharger » : le secours le recoit aussi
+f = T / 'pri/etc/kea-dhcp4.conf'
+f.write_text(f.read_text().replace('"maison.lan"', '"bureau.lan"'))
+assert lire()['secours']['a_jour'] is False
+assert not post('dhcp/service/relire')['avertissement'] and 'bureau.lan' in conf('sec')
+attendre('ok')
+assert lire()['secours']['a_jour']
+post('dhcp/service/relire', secours=True)
+post('dhcp/service/arreter', 409)
+attendre('ok')
+print('Recharge apres un changement a la main : OK')
+
 # Panne du principal
 couper('pri')
 debut = time.monotonic()

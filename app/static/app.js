@@ -312,8 +312,26 @@ const promouvoirSecours = () => boite('Faire du secours le serveur principal ?',
   h('p', { class: 'erreur' }, 'Ne rallumez pas l\'ancien serveur tel quel sur ce réseau : il distribuerait aussi des adresses. Réinstallez-le, puis ajoutez-le comme serveur de secours.')], 'Confirmer', agirSecours('promouvoir', {}, 'Le secours est devenu le serveur principal', 'En cours…'), true);
 const NIVEAUX = { ok: ['local', 'En ordre'], attente: ['', 'En cours'], alerte: ['bloque', 'À vérifier'], erreur: ['bloque', 'Problème'] };
 const commandeDhcp = (x, ouverte) => x.commande && h('details', ouverte ? { open: '' } : {}, h('summary', {}, 'Commande pour le relier ou mettre à jour son agent'), h('p', { class: 'aide espace' }, 'À lancer en root sur ce serveur DHCP.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, x.commande)), h('button', { onclick: copier }, 'Copier la commande'));
+/* Recharger : Kea relit ses fichiers sans s'arreter. Redemarrer : le service s'arrete et repart. */
+function relancerDhcp(x, secours, redemarrer) {
+  const mot = redemarrer ? 'Redémarrer' : 'Recharger', hote = (secours ? x.secours : x.serveur).hote;
+  boite(redemarrer ? `Redémarrer le DHCP sur ${hote} ?` : `Recharger la configuration du DHCP sur ${hote} ?`, [
+    h('p', {}, 'Utile après une modification faite à la main dans ses fichiers. Les changements faits dans cette interface sont déjà pris en compte.'),
+    h('p', { class: 'aide' }, redemarrer ? 'La configuration est vérifiée avant l\'arrêt. Les nouvelles demandes attendent quelques secondes, et les appareils déjà connectés gardent leur adresse. La machine elle-même ne redémarre pas.' : 'La configuration est vérifiée, puis Kea la relit sans s\'arrêter. Si elle contient une erreur, rien ne change.'),
+    x.secours && x.secours.lie && !secours && h('p', { class: 'aide' }, 'Vos modifications sont ensuite recopiées sur le serveur de secours.')
+  ], mot, async b => {
+    b.disabled = true; b.textContent = 'En cours…';
+    try {
+      const y = await api('dhcp/service/' + (redemarrer ? 'redemarrer' : 'relire'), { secours: Boolean(secours) });
+      avis(y.avertissement || (redemarrer ? 'Serveur DHCP redémarré' : 'Configuration du DHCP rechargée'), Boolean(y.avertissement)); baux = null; dessiner();
+    } finally { b.disabled = false; b.textContent = mot; }
+  });
+}
+const boutonsDhcp = (x, secours, marche) => peut('serveurs') && [
+  marche && h('button', { class: 'lien', 'aria-label': 'Recharger le serveur DHCP' + (secours ? ' de secours' : ''), onclick: () => relancerDhcp(x, secours, false) }, 'Recharger'),
+  h('button', { class: 'lien', 'aria-label': 'Redémarrer le serveur DHCP' + (secours ? ' de secours' : ''), onclick: () => relancerDhcp(x, secours, true) }, 'Redémarrer')];
 function carteSecours(x) {
-  const s = x.secours, titre = s && h('div', { class: 'barre serre' }, h('h2', { class: 'mono' }, s.hote), h('span', { class: 'note public' }, 'Secours'), admin() && h('span', { class: 'fin' }, h('button', { class: 'lien danger', 'aria-label': 'Retirer le serveur de secours', onclick: () => retirerSecours(s) }, 'Retirer')));
+  const s = x.secours, titre = s && h('div', { class: 'barre serre' }, h('h2', { class: 'mono' }, s.hote), h('span', { class: 'note public' }, 'Secours'), h('span', { class: 'fin' }, boutonsDhcp(x, true, !s.erreur), admin() && h('button', { class: 'lien danger', 'aria-label': 'Retirer le serveur de secours', onclick: () => retirerSecours(s) }, 'Retirer')));
   if (!s) return x.reglable && h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, 'Serveur de secours'), h('span', { class: 'aide' }, 'Un second serveur Kea prend le relais si celui-ci s\'arrête.')), h('button', { class: 'fin', onclick: ajouterSecours }, 'Ajouter un serveur de secours')));
   if (!s.lie) return h('section', { class: 'carte' }, titre, s.erreur ? h('p', { class: 'erreur' }, s.erreur) : h('p', {}, 'Relié, mais pas encore en service.'),
     admin() && !s.erreur && h('button', { class: 'principal', onclick: activerSecours }, 'Activer le secours'), commandeDhcp(x, s.erreur));
@@ -331,7 +349,7 @@ function carteDhcp() {
     const kea = x.type === 'kea' && !x.erreur, panne = x.erreur || (x.secours && x.secours.erreur_principal) || '';
     if (!x.serveur) return z.replaceChildren(h('section', { class: 'carte' }, h('p', {}, admin() ? 'Aucun serveur DHCP relié. En reliant le vôtre, vous verrez les appareils du réseau et leurs réservations dans l\'onglet DHCP.' : 'Aucun serveur DHCP relié.'), admin() && relierDhcpBouton()));
     const principal = h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', { class: 'mono' }, x.serveur.hote), x.secours && h('span', { class: 'note public' }, 'Principal'),
-      admin() && !x.secours && h('span', { class: 'fin' }, h('button', { class: 'lien', 'aria-label': 'Modifier le serveur DHCP', onclick: () => relierDhcp(x.serveur) }, 'Modifier'), h('button', { class: 'lien danger', 'aria-label': 'Retirer le serveur DHCP', onclick: retirer }, 'Retirer'))),
+      h('span', { class: 'fin' }, boutonsDhcp(x, false, kea && !panne), admin() && !x.secours && h('button', { class: 'lien', 'aria-label': 'Modifier le serveur DHCP', onclick: () => relierDhcp(x.serveur) }, 'Modifier'), admin() && !x.secours && h('button', { class: 'lien danger', 'aria-label': 'Retirer le serveur DHCP', onclick: retirer }, 'Retirer'))),
       panne ? h('p', { class: 'erreur' }, panne) : h('dl', {}, h('dt', {}, 'Logiciel'), h('dd', {}, x.type === 'kea' ? 'Kea' : 'ISC dhcpd, en lecture seulement'),
         !kea && [h('dt', {}, 'Réseaux'), h('dd', {}, x.reseaux.length ? x.reseaux.map(r => h('div', {}, h('span', { class: 'mono' }, r.reseau), h('span', { class: 'aide' }, r.plages.length ? ' : ' + r.plages.map(p => p[0] === p[1] ? p[0] : `${p[0]} à ${p[1]}`).join(', ') : ' : aucune plage'))) : 'aucun')],
         h('dt', {}, 'Appareils'), h('dd', {}, nb(x.appareils.length))),
