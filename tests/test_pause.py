@@ -22,6 +22,8 @@ def serveurs(monkeypatch):
             raise A.Injoignable('muet')
         if commande == 'lire':
             return A.paquet(s[nom])
+        if commande == 'ecoute':
+            return b''
         mot, sha = commande.split()
         assert mot == 'appliquer'
         if sha != hashlib.sha256(b''.join(s[nom][k].encode() for k in A.FICHIERS)).hexdigest():

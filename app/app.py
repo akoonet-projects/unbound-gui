@@ -2,6 +2,7 @@
 import base64
 import collections
 import contextlib
+import copy
 import datetime
 import difflib
 import functools
@@ -44,6 +45,7 @@ import acces as W
 import dhcp as H
 import listes as L
 import pays as P
+import plan as N
 import racine as Z
 import regles as R
 import sauvegarde as S
@@ -171,7 +173,7 @@ def definir_mdp(mdp):
 # ---------- utilisateurs ----------
 
 PRINCIPAL = 'admin'                       # toujours administrateur ; son mot de passe se redefinit en ligne de commande
-PAGES = ('noms', 'inverse', 'dhcp', 'blacklist', 'zones', 'reseaux', 'tester', 'stats', 'sites', 'historique', 'serveurs')
+PAGES = ('noms', 'inverse', 'dhcp', 'plan', 'blacklist', 'zones', 'reseaux', 'tester', 'stats', 'sites', 'historique', 'serveurs')
 CONTENU = ('noms', 'inverse', 'blacklist', 'zones', 'reseaux')      # tout ce que contient une version de l'historique
 ROLES = ('lecture', 'ecriture', 'admin')
 LEURRE = scrypt('', 'leurre')             # pour qu'un nom inconnu prenne autant de temps qu'un mauvais mot de passe
@@ -220,6 +222,8 @@ ACCES = {
     'serveur': (ADMIN, ()), 'serveur_supprimer': (ADMIN, ()), 'modele': (ADMIN, ()), 'journal': (ADMIN, ()), 'dhcp_regler': (ADMIN, ()),
     'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
     'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
+    'plan': (LIRE, ('plan',)), 'plan_fiche': (ECRIRE, ('plan',)), 'plan_reseau': (ECRIRE, ('plan',)), 'plan_connus': (ECRIRE, ('plan',)), 'reveiller': (ECRIRE, ('plan',)),
+    'noms_auto': (LIRE, ('noms', 'dhcp')), 'noms_auto_regler': (ECRIRE, ('noms', 'dhcp')),
     'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)), 'dhcp_reseau': (ADMIN, ()), 'dhcp_secours': (ADMIN, ()), 'dhcp_secours_agir': (ADMIN, ()),
     'agents': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()), 'acces_dns': (ADMIN, ()), 'interface': (ADMIN, ()), 'interface_agir': (ADMIN, ()), 'sauvegarder': (ADMIN, ()), 'restaurer': (ADMIN, ()),
     'utilisateurs': (ADMIN, ()), 'utilisateur': (ADMIN, ()), 'utilisateur_supprimer': (ADMIN, ()),
@@ -920,7 +924,7 @@ def statique(nom):
 
 
 LISTES = {'a', 'aaaa', 'adresses', 'ajouter', 'retirer', 'pages'}      # champs qui contiennent une liste de textes
-OBJETS = {'valeurs', 'ancien', 'neuf', 'droits'}                                  # texte, ou objet simple
+OBJETS = {'valeurs', 'ancien', 'neuf', 'droits', 'domaines'}                                  # texte, ou objet simple
 
 
 def simple(v):
@@ -1060,6 +1064,8 @@ def filtrer(r, moi):
         r.update(fichier='', fichier_sha='')
     if 'blacklist' not in voit:
         r.update(bloques=[], exceptions=[], nb_listes=0, sources=[], pause=0, en_pause=[])
+    if 'plan' not in voit:
+        r['nouveaux'] = 0
     if 'zones' not in voit:
         r['zones'] = []
     if 'reseaux' not in voit:
@@ -1077,7 +1083,7 @@ def tout():
     r = {'jeton': session['jeton'], 'sources': sources(), 'heure': HEURE, 'version': VERSION, 'mdp_env': bool(os.environ.get('MOT_DE_PASSE')), 'commande': commande(),
          'serveurs': [{'nom': n, 'adresse': s['hote'], 'port': s['port'], 'ok': x['ok'], 'erreur': x.get('erreur', '')} for n, x in tous.items() if (s := SERVEURS.get(n))],
          'ecart': None, 'zones': [], 'reseaux': [], 'docker': '', 'noms': [], 'ptr': [], 'fichier': '', 'bloques': [], 'exceptions': [], 'nb_listes': 0,
-         'pause': round(pause_reste()), 'en_pause': [n for n, f in ok.items() if f.get('pause')]}
+         'nouveaux': sum(not x.get('connu', True) for x in inventaire()['fiches'].values()), 'pause': round(pause_reste()), 'en_pause': [n for n, f in ok.items() if f.get('pause')]}
     if r['en_pause'] and not r['pause'] and not (DATA / 'pause.json').exists():      # serveur copie ou revenu avec d'anciens fichiers
         ecrire_json('pause.json', {'fin': 0})
         REVEIL_PAUSE.set()
@@ -1085,6 +1091,10 @@ def tout():
         return filtrer(r, g.moi)
     n0, f = next(iter(ok.items()))
     r.update(R.analyser(f['a']))
+    auto = N.separer(f['a'])[1]
+    for n in r['noms']:
+        n['auto'] = R.cle(n['nom']) in auto
+    r['ptr'] = [{**p, 'auto': any(R.meme_ip(p['ip'], i) for i in auto.get(R.cle(p['nom']), ()))} for p in r['ptr']]
     r['fichier'] = f['a'].encode('utf-8', 'surrogateescape').decode('utf-8', 'replace')
     r['fichier_sha'] = hashlib.sha256(f['a'].encode('utf-8', 'surrogateescape')).hexdigest()
     r['bloques'], r['exceptions'] = R.lire_blocs(f['manuel'])
@@ -1162,8 +1172,7 @@ def nom():
     c = corps()
 
     def f(x):
-        y = {**x, 'a': R.definir_nom(x['a'], c.get('ancien'), c.get('nom'), c.get('a') or [], c.get('aaaa') or [],
-                                     bool(c.get('sous_domaines')), bool(c.get('inverse')))}
+        y = {**x, 'a': N.sur_manuel(x['a'], lambda t: R.definir_nom(t, c.get('ancien'), c.get('nom'), c.get('a') or [], c.get('aaaa') or [], bool(c.get('sous_domaines')), bool(c.get('inverse'))))}
         verifier_conflit(y)
         return y
     return modifier(('Modification de ' if c.get('ancien') else 'Ajout de ') + str(c.get('nom')), f)
@@ -1172,7 +1181,7 @@ def nom():
 @app.post('/api/nom/supprimer')
 def nom_supprimer():
     n = str(corps().get('nom'))
-    return modifier(f'Suppression de {n}', lambda x: {'a': R.supprimer_nom(x['a'], n)})
+    return modifier(f'Suppression de {n}', lambda x: {'a': N.sur_manuel(x['a'], lambda t: R.supprimer_nom(t, n))})
 
 
 @app.post('/api/ptr')
@@ -1184,7 +1193,7 @@ def ptr():
     if a and not (isinstance(a, dict) and isinstance(a.get('ip'), str) and isinstance(a.get('nom'), str)):
         raise Refus('Demande invalide')
     action = f"Résolution inverse {c.get('ip')} → {c.get('nom')}" if c.get('ip') else f"Suppression de la résolution inverse {a['ip']}"
-    return modifier(action, lambda x: {'a': R.definir_ptr(x['a'], a, c.get('ip'), c.get('nom'))})
+    return modifier(action, lambda x: {'a': N.sur_manuel(x['a'], lambda t: R.definir_ptr(t, a, c.get('ip'), c.get('nom')))})
 
 
 @app.post('/api/zone')
@@ -2213,6 +2222,19 @@ def lire_les_deux(s, s2, r):
     return texte, autre
 
 
+def interpreter_dhcp(texte):
+    """Reponse de l'agent -> (type, reponse brute de Kea, configuration, baux, remarques, droits d'ecriture)"""
+    if texte.startswith('{'):
+        brut = json.loads(texte)
+        return ('kea', brut, *H.lire_kea(brut))
+    x = re.split(r'^#=(\w+)=#$', texte, flags=re.M)
+    x = dict(zip(x[1::2], x[2::2]))
+    if not {'conf4', 'baux4', 'conf6', 'baux6', 'fin'} <= set(x):
+        raise ValueError('réponse incomplète, relancez la commande ci-dessous')
+    c4, c6 = H.lire_config(x['conf4']), H.lire_config(x['conf6'])
+    return 'dhcpd', None, {k: c4[k] + c6[k] for k in c4}, H.lire_baux(x['baux4']) + H.lire_baux6(x['baux6']), [], {}
+
+
 @app.get('/api/dhcp')
 def dhcp():
     """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
@@ -2222,21 +2244,9 @@ def dhcp():
         return jsonify(r)
     try:
         texte, autre = lire_les_deux(s, s2, r)
-        if texte.startswith('{'):
-            r['type'] = 'kea'
-            brut = json.loads(texte)
-            c, baux, r['notes'], r['droits'] = H.lire_kea(brut)
-            if g.moi['role'] == 'lecture':
-                r['droits'] = {}
-        else:
-            r['type'] = 'dhcpd'
-            x = re.split(r'^#=(\w+)=#$', texte, flags=re.M)
-            x = dict(zip(x[1::2], x[2::2]))
-            if not {'conf4', 'baux4', 'conf6', 'baux6', 'fin'} <= set(x):
-                raise ValueError('réponse incomplète, relancez la commande ci-dessous')
-            c4, c6 = H.lire_config(x['conf4']), H.lire_config(x['conf6'])
-            c = {k: c4[k] + c6[k] for k in c4}
-            baux = H.lire_baux(x['baux4']) + H.lire_baux6(x['baux6'])
+        r['type'], brut, c, baux, r['notes'], r['droits'] = interpreter_dhcp(texte)
+        if g.moi['role'] == 'lecture':
+            r['droits'] = {}
         r['appareils'] = H.appareils(c, baux)
         r['occupation'] = H.occupation(c, baux, [v for v, d in brut['versions'].items() if d.get('note')] if r['type'] == 'kea' else ())
         if r['type'] == 'kea':
@@ -2413,7 +2423,219 @@ def agent_dhcp(s, commande_agent, donnees=None, qui=''):
 
 @app.post('/api/dhcp/reservation')
 def dhcp_reservation():
-    return changer_dhcp('modifier', reservation_demandee)
+    r = changer_dhcp('modifier', reservation_demandee)
+    REVEIL_AUTO.set()                     # noms automatiques
+    return r
+
+
+# ---------- plan d'adressage, fiches des appareils et noms automatiques ----------
+VERROU_PLAN = threading.RLock()
+AUTO = {'erreur': '', 'laisses': []}      # dernier passage
+REVEIL_AUTO = threading.Event()
+
+
+def inventaire():
+    return {**copy.deepcopy(N.VIDE), **lire_json('inventaire.json', {})}
+
+
+def lire_plan_dhcp():
+    """-> {'type', 'reseaux', 'reservations', 'baux', 'droits', 'erreur'} ; vide sans serveur DHCP ou s'il ne repond pas."""
+    s, s2 = lire_json('dhcp.json', None), lire_json('dhcp_secours.json', None)
+    r = {'type': '', 'reseaux': [], 'reservations': [], 'baux': [], 'droits': {}, 'erreur': '', 'lu_ici': False}
+    if not s:
+        return r
+    etat = {}
+    try:
+        r['type'], brut, c, r['baux'], _, r['droits'] = interpreter_dhcp(lire_les_deux(s, s2, etat)[0])
+        r['reseaux'], r['reservations'] = H.reseaux_kea(brut) if brut else H.reseaux(c), c['reservations']
+        if (etat.get('secours') or {}).get('lu_ici'):
+            r['droits'] = {}
+    except (Injoignable, Rejet) as e:
+        r['erreur'] = str(e)
+    except (ValueError, RecursionError, IndexError, KeyError, TypeError, AttributeError) as e:
+        r['erreur'] = f'Configuration DHCP illisible : {e}'
+    return r
+
+
+def noter_appareils(d):
+    if d['erreur'] or not d['type']:
+        return
+    with VERROU_PLAN:
+        inv = inventaire()
+        if N.observer(inv, d['reservations'], d['baux'], time.time()):
+            ecrire_json('inventaire.json', inv)
+
+
+def mettre_a_jour_noms(d):
+    """Recalcule la liste des noms automatiques. Si le DHCP ne repond pas, ou ne sert plus un reseau, ses noms restent."""
+    domaines = {r: x for r, x in inventaire()['domaines'].items() if x}
+    if d['erreur']:
+        AUTO['erreur'] = d['erreur']
+        return
+    lus = {str(ipaddress.ip_network(r['reseau'])) for r in d['reseaux']}
+    with VERROU:
+        tous, f = bases()
+        manuel, avant = N.separer(f['a'])
+        if not domaines and not avant:
+            AUTO.update(erreur='', laisses=[])
+            return
+        voulus, laisses = N.noms_voulus(d['reservations'], {r: x for r, x in domaines.items() if r in lus}, set(R.lire_blocs(f['manuel'])[0]))
+        for nom, ips in avant.items():      # reseaux que Kea ne presente pas en ce moment
+            if nom not in voulus and all(any(N.dans(i, r) for r in domaines if r not in lus) for i in ips):
+                voulus[nom] = ips
+        a = N.assembler(manuel, voulus)
+        apres = N.separer(a)[1]
+        laisses += [{'ip': ', '.join(ips), 'nom': n, 'raison': 'Ce nom existe déjà dans les noms locaux'} for n, ips in voulus.items() if n not in apres]
+        if a != f['a']:
+            plus, moins, autres = len(set(apres) - set(avant)), len(set(avant) - set(apres)), sum(avant[n] != apres[n] for n in set(avant) & set(apres))
+            neuf = {**f, 'a': a}
+            verifier_conflit(neuf)
+            neuf['listes'] = generer_listes(neuf)
+            pousser(tous, neuf, f'Noms automatiques : {plus} ajoutés, {moins} retirés, {autres} changés', avant=f)
+        AUTO.update(erreur='', laisses=laisses)
+
+
+def suivre_reseau():
+    """Toutes les 5 minutes, et apres chaque changement de reservation : appareils vus, puis noms automatiques."""
+    while True:
+        REVEIL_AUTO.clear()
+        try:
+            if lire_json('dhcp.json', None):
+                d = lire_plan_dhcp()
+                noter_appareils(d)
+                try:
+                    mettre_a_jour_noms(d)
+                except Refus as e:
+                    AUTO['erreur'] = str(e)
+        except Exception as e:
+            print('Plan du réseau :', e, flush=True)
+        REVEIL_AUTO.wait(300)
+
+
+@app.get('/api/plan')
+def plan():
+    d = lire_plan_dhcp()
+    noter_appareils(d)
+    inv, ok = inventaire(), [x['f'] for x in lire_tous().values() if x['ok']]
+    noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok and 'noms' in g.moi['pages'] else {}
+    r = N.etablir(inv, d, noms, adresses_dns())
+    reserver = permis(g.moi, ECRIRE, ('dhcp',))
+    return jsonify(**r, fiches=[N.presenter(k, f) for k, f in inv['fiches'].items()], erreur=d['erreur'], type=d['type'], droits=d['droits'] if reserver else {},
+                   domaines={k: x for k, x in inv['domaines'].items() if x})
+
+
+@app.post('/api/plan/fiche')
+def plan_fiche():
+    c = corps()
+    with VERROU_PLAN:
+        inv, ident = inventaire(), str(c.get('id') or '')
+        if c.get('supprimer'):
+            if not inv['fiches'].pop(ident, None):
+                raise Refus('Cette fiche n\'existe plus')
+        else:
+            ident = N.definir_fiche(inv, ident, c, secrets.token_hex(5))
+        ecrire_json('inventaire.json', inv)
+    return jsonify(id=ident)
+
+
+@app.post('/api/plan/connus')
+def plan_connus():
+    """ajouter : adresses MAC reconnues."""
+    l = set(corps().get('ajouter') or [])
+    with VERROU_PLAN:
+        inv = inventaire()
+        for k in l & set(inv['fiches']):
+            inv['fiches'][k]['connu'] = True
+        ecrire_json('inventaire.json', inv)
+    return jsonify(ok=True)
+
+
+@app.post('/api/plan/reseau')
+def plan_reseau():
+    c = corps()
+    ancien = str(c.get('ancien') or '')
+    d = None if c.get('supprimer') else lire_plan_dhcp()
+    with VERROU_PLAN:
+        inv = inventaire()
+        if c.get('supprimer'):
+            if not inv['reseaux'].pop(ancien, None):
+                raise Refus(f'{ancien} n\'existe plus')
+        else:
+            N.definir_reseau(inv, ancien, c, {str(ipaddress.ip_network(r['reseau'])) for r in d['reseaux']})
+        ecrire_json('inventaire.json', inv)
+    return jsonify(ok=True)
+
+
+@app.post('/api/plan/reveiller')
+def reveiller():
+    """Le signal ne traverse pas les routeurs : il part de celui de vos serveurs qui a une carte dans le reseau de l'appareil."""
+    c = corps()
+    mac = N.mac_valide(c.get('mac'))
+    try:
+        reseau = ipaddress.IPv4Network(str(c.get('reseau') or ''))
+    except ValueError:
+        raise Refus('Indiquez le réseau IPv4 de l\'appareil') from None
+    tous = {(s['hote'], 'unboundgui'): (n, s) for n, s in SERVEURS.items()}
+    for k, n in (('dhcp.json', 'DHCP'), ('dhcp_secours.json', 'DHCP')):
+        if s := lire_json(k, None):
+            tous[s['hote'], 'unboundgui-dhcp'] = (n, s)
+
+    def demander(x, suite=''):
+        (_, compte_ssh), (nom, s) = x
+        try:
+            return nom, ssh_vers(s, compte_ssh, f'reveiller {mac} {reseau}{suite}').decode('ascii', 'replace').split()
+        except Rejet as e:
+            return nom, ['ancien' if 'Commande refusee' in str(e) else 'erreur']
+        except Injoignable:
+            return nom, ['muet']
+    res = list(POOL.map(demander, tous.items()))
+    par = [n for n, x in res if x[:1] == ['direct']]
+    if par:
+        return jsonify(par=par, direct=True)
+    if any(x == ['ancien'] for _, x in res):
+        raise Refus('Agent à mettre à jour : relancez sur ce serveur la commande de l\'onglet Administration')
+    absent = next((t for t, (_, x) in zip(tous.items(), res) if x == ['absent']), None)
+    if not absent:
+        raise Refus('Aucun serveur n\'a pu envoyer le signal')
+    nom, x = demander(absent, ' route')
+    if x != ['route']:
+        raise Refus('Aucun serveur n\'a pu envoyer le signal')
+    return jsonify(par=[nom], direct=False)
+
+
+@app.get('/api/noms-auto')
+def noms_auto():
+    inv, d = inventaire(), lire_plan_dhcp()
+    vus = {str(ipaddress.ip_network(r['reseau'])): r.get('nom') or '' for r in d['reseaux']}
+    return jsonify(reseaux=[{'reseau': n, 'nom': vus.get(n, '') or inv['reseaux'].get(n, {}).get('nom', ''), 'domaine': inv['domaines'].get(n, '')} for n in dict.fromkeys([*vus, *inv['domaines']])],
+                   erreur=d['erreur'] or AUTO['erreur'], laisses=AUTO['laisses'], dhcp=bool(lire_json('dhcp.json', None)))
+
+
+@app.post('/api/noms-auto')
+def noms_auto_regler():
+    """domaines : {reseau: domaine, ou vide pour ne creer aucun nom}"""
+    propres = {}
+    for n, x in (corps().get('domaines') or {}).items():
+        try:
+            n = str(ipaddress.ip_network(n))
+        except ValueError:
+            raise Refus('Demande invalide') from None
+        if str(x or '').strip():
+            propres[n] = R.cle(R.nom_valide(x, point=False))
+    d = lire_plan_dhcp()
+    if d['erreur']:
+        raise Refus(d['erreur'])
+    with VERROU_PLAN:
+        inv = inventaire()
+        avant, inv['domaines'] = inv['domaines'], propres
+        ecrire_json('inventaire.json', inv)
+    try:
+        mettre_a_jour_noms(d)
+    except Refus:
+        with VERROU_PLAN:
+            ecrire_json('inventaire.json', {**inventaire(), 'domaines': avant})
+        raise
+    return jsonify(ok=True)
 
 
 # ---------- serveur DHCP de secours : haute disponibilite de Kea, le secours recopie toujours le principal ----------
@@ -2847,6 +3069,7 @@ if __name__ == '__main__':
     preparer()
     threading.Thread(target=planificateur, daemon=True).start()
     threading.Thread(target=gardien_pause, daemon=True).start()
+    threading.Thread(target=suivre_reseau, daemon=True).start()
     if MESURE:
         threading.Thread(target=releveur, daemon=True).start()
     print('À lancer en root sur chaque serveur Unbound :\n' + commande(), flush=True)

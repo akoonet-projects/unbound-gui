@@ -15,6 +15,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - [Installation](#installation)
 - [Adding a server](#adding-a-server)
 - [Connecting a DHCP server](#connecting-a-dhcp-server)
+- [Network plan](#network-plan)
 - [Name and HTTPS certificate](#name-and-https-certificate)
 - [Blocking](#blocking)
 - [Updating](#updating)
@@ -48,6 +49,8 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked. Reload or restart the DHCP server.
 - **History**: see who changed what, compare and restore an earlier version.
 - **HTTPS**: give the interface a name, with a Let's Encrypt certificate renewed automatically, or your own.
+- **Network plan**: every address of your networks, device records, newcomers and wake-up.
+- **Automatic names**: each DHCP reservation creates its local name, in a separate list.
 - **Languages**: English and French. The interface follows your browser, or the language chosen by an administrator.
 - **Backup**: download an encrypted file of the interface, to start again on another machine.
 - **New versions**: the interface announces each new version, with the command to run.
@@ -224,6 +227,36 @@ userdel unboundgui-dhcp
 rm -rf /var/lib/unbound-gui-dhcp
 ```
 
+## Network plan
+
+The Network plan tab gathers what the interface knows about each address: DHCP, local names and what you record yourself.
+
+![Address plan](docs/screenshots/en/plan.png)
+
+- **Addresses**: one cell per address. Your DHCP networks are already there; add the others by hand, with their site and VLAN (IPv4, /16 at most). In IPv6, only known addresses are listed.
+- **First free address** opens the record of an available address, preferably outside the DHCP ranges. You can record it, reserve it in Kea and name it in one go.
+- **Devices**: name, vendor, location, notes, first and last seen. The vendor comes from the public IEEE registry, included in the application. Many phones use a random MAC address, which hides it.
+- **New devices**: MAC addresses that your DHCP had never seen. Their number is shown in the tab. On the first reading, every device present is considered known.
+
+![New devices](docs/screenshots/en/plan-nouveaux.png)
+
+The interface reads DHCP every 5 minutes. It does not see a device with a static address: record it by hand. A device without a name, location or notes is forgotten 180 days after it was last seen. At work, tell users about this tracking.
+
+### Waking a device
+
+“Wake” sends a Wake-on-LAN signal. The device must accept it, in its BIOS and its system. The signal is sent by whichever of your Unbound or DHCP servers has a network card in the device's network. If none has, it goes through the router, which often rejects it.
+
+### Automatic names
+
+In the Local names tab, below your own names, “Automatic names” creates a name and a reverse lookup for each DHCP reservation. Choose one domain per network: with `home.lan`, the reservation “nas” gives `nas.home.lan`.
+
+![Automatic names](docs/screenshots/en/noms-automatiques.png)
+
+- The list follows reservations: change of address or name, or deletion.
+- A name written by hand always wins. Two reservations with the same name create only one; the list says so.
+- If DHCP does not answer, the names stay in place.
+- They are written in a separate block at the end of `a-records.conf`. Do not edit this block: it is rewritten.
+
 ## Name and HTTPS certificate
 
 The interface can be opened with a full name and over HTTPS, for example `https://dns.example.com`. Everything is set in the Administration tab, under “HTTPS access”, with an administrator account.
@@ -292,6 +325,8 @@ Your settings (`.env`) and data are kept.
 
 > [!WARNING]
 > **The agent has changed since version 2026.12.9.** Then run the command from the Administration tab again on **each Unbound server**. The agent changed again in 2026.12.11, to fix a security flaw: if you are coming from a version older than that one, run the command again, even if you already did so for 2026.12.9.
+
+The agent changes again with device wake-up. Without the new agent, everything else keeps working.
 
 Since 2026.12.13, you no longer have to remember this: `install.sh` and the interface name the servers whose agent is out of date, with the command to run. The DHCP server is checked too.
 

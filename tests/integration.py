@@ -360,6 +360,26 @@ assert lea.get('/api/tester?nom=hugo.exemple.fr').status_code == 200 and hugo.ge
 assert c.get('/api/historique').json[0]['par'] == 'hugo'
 print('Utilisateurs : OK')
 
+# Noms automatiques : dans leur bloc, servis par le vrai Unbound ; reveil : l'agent repond par SSH
+import ipaddress  # noqa: E402
+
+d = {'type': 'kea', 'reseaux': [{'v': '4', 'reseau': '192.168.77.0/24', 'plages': []}], 'reservations': [{'ip': '192.168.77.5', 'mac': '00:11:22:33:44:55', 'nom': 'Télé'}], 'baux': [], 'droits': {}, 'erreur': ''}
+A.ecrire_json('inventaire.json', {'domaines': {'192.168.77.0/24': 'auto.exemple.lan'}})
+A.mettre_a_jour_noms(d)
+assert reponse('tele.auto.exemple.lan')[1] == ['192.168.77.5'] and reponse('5.77.168.192.in-addr.arpa', 'PTR')[1] == ['tele.auto.exemple.lan.']
+post('nom', nom='manuel.exemple.lan', a=['192.168.77.9'], aaaa=[], sous_domaines=False, inverse=False)
+assert reponse('tele.auto.exemple.lan')[1] == ['192.168.77.5'] and reponse('manuel.exemple.lan')[1] == ['192.168.77.9']
+A.mettre_a_jour_noms({**d, 'reservations': []})
+assert reponse('tele.auto.exemple.lan')[1] == [] and reponse('manuel.exemple.lan')[1] == ['192.168.77.9']
+post('nom/supprimer', nom='manuel.exemple.lan')
+(A.DATA / 'inventaire.json').unlink()
+x = post('plan/reveiller', mac='00:11:22:33:44:55', reseau='203.0.113.0/24')
+assert x == {'par': ['dns1'], 'direct': False}, x
+carte = subprocess.run("ip -4 -o addr show scope global | sed -n 's/.* inet \\([^ ]*\\) .*brd .*/\\1/p' | head -1", shell=True, capture_output=True, text=True).stdout.strip()
+if carte:
+    assert post('plan/reveiller', mac='00:11:22:33:44:55', reseau=str(ipaddress.ip_interface(carte).network))['direct']
+print('Noms automatiques et reveil : OK')
+
 # Pause du blocage : le vrai Unbound repond de nouveau, puis bloque encore, sans rien perdre
 post('blocage', liste='bloques', ajouter=['example.com'])
 fichiers = [Path('/etc/unbound') / A.FICHIERS[k] for k in ('manuel', 'listes')]

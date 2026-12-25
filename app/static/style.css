@@ -24,8 +24,8 @@ header button{background:#ffffff1f;border-color:#ffffff80;color:#fff}header butt
 #etat-serveurs{display:flex;gap:8px;flex:1;flex-wrap:wrap;margin-left:10px}
 .serveur{display:inline-flex;align-items:center;gap:7px;border-radius:7px;padding:4px 11px;background:var(--ok-pale);color:var(--ok);font-size:14px}
 .serveur.ko{background:var(--ko-pale);color:var(--ko)}.serveur.ecart{background:var(--alerte-pale);color:var(--alerte)}.serveur b{font-weight:600}
-nav{display:flex;gap:2px;padding:0 28px;background:var(--carte);border-bottom:1px solid var(--trait);overflow-x:auto}
-nav button{flex:none;border:0;border-bottom:3px solid color-mix(in srgb,var(--accent) 38%,#fff);border-radius:7px 7px 0 0;background:none;padding:9px 7px;color:var(--doux)}
+nav{display:flex;gap:1px;padding:0 28px;background:var(--carte);border-bottom:1px solid var(--trait);overflow-x:auto}
+nav button{flex:none;border:0;border-bottom:3px solid color-mix(in srgb,var(--accent) 38%,#fff);border-radius:7px 7px 0 0;background:none;padding:9px 5px;color:var(--doux);white-space:nowrap}
 nav button[aria-current=page]{background:var(--accent-pale);color:var(--accent);border-color:var(--accent);font-weight:600}
 nav button:focus-visible{outline-offset:-3px}
 main,#ecart,#agents,#pause{max-width:1240px;margin:0 auto;padding:22px 28px}#ecart,#agents,#pause{padding-bottom:0}#ecart:empty,#agents:empty,#pause:empty{display:none}
@@ -89,7 +89,7 @@ button.lien.mono{text-align:left;white-space:normal;word-break:break-word}button
 .grille-pages{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 18px}.grille-pages .case{margin:7px 0 0}td.pages{max-width:420px;white-space:normal}
 #compte{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Une couleur par famille de rubriques : noms, DHCP, blocage, redirections, acces, mesures, administration */
-[data-onglet=dhcp]{--accent:#6d3fc0;--accent-pale:#efe8fc}
+[data-onglet=dhcp],[data-onglet=plan]{--accent:#6d3fc0;--accent-pale:#efe8fc}
 [data-onglet=blacklist]{--accent:#b02a5e;--accent-pale:#fce6ee}
 [data-onglet=zones]{--accent:#0c7650;--accent-pale:#dcf4e9}
 [data-onglet=reseaux]{--accent:#8f5600;--accent-pale:#fdefd3}
@@ -109,3 +109,8 @@ dialog.large{width:min(860px,calc(100vw - 32px))}.colonnes.serrees{gap:0 22px}.c
 .plages>div{display:grid;grid-template-columns:minmax(210px,1.3fr) 2fr minmax(150px,auto);gap:4px 16px;align-items:center;padding:7px 0;border-top:1px solid var(--trait)}.plages>div:first-child{border-top:0}
 .jauge{height:12px;border-radius:6px;background:#e3eaec;overflow:hidden}.jauge i{display:block;height:100%;background:var(--accent)}.jauge.pleine i{background:var(--ko)}
 @media(max-width:760px){.plages>div{grid-template-columns:1fr}}
+.grille-ip{display:grid;grid-template-columns:repeat(auto-fill,minmax(42px,1fr));gap:4px}.ip{min-width:0;padding:6px 0;border:1px solid var(--trait);border-radius:6px;background:#fff;color:var(--doux);font:13px var(--mono);text-align:center}
+.ip.reserve{background:#6d3fc0;border-color:#6d3fc0;color:#fff}.ip.bail{background:#d9c8f7;border-color:#b99bea;color:#3f1f7d}.ip.fixe{background:#cfe9ef;border-color:#8cc4d1;color:#0b4a57}.ip.passerelle{background:#14282f;border-color:#14282f;color:#fff}
+.ip.conflit{background:var(--ko);border-color:var(--ko);color:#fff}.ip.plage{border-style:dashed;border-color:#b99bea}.ip.hors{border-color:transparent;background:#f3f6f7;color:#a9b6bb}button.ip:not(:disabled):hover{outline:2px solid var(--accent)}
+i.ip{display:inline-block;width:18px;height:14px;padding:0;margin-right:6px;vertical-align:-2px}.legende:has(i.ip){margin-top:14px;flex-wrap:wrap}.defile{max-height:330px;overflow:auto}tr.choisi{background:var(--accent-pale)}tr.choisi button.lien.mono{font-weight:600}.entier .aide{display:block}
+.entier button.mono{white-space:nowrap}

@@ -21,7 +21,7 @@ TAILLE_MAX = 1_350_000                    # une fois en base64, tient dans une d
 CLAIR_MAX = 200_000_000
 MANIFESTE = 'sauvegarde.json'
 SIMPLES = ('motdepasse', 'utilisateurs.json', 'serveurs.json', 'sources.json', 'dhcp.json', 'dhcp_secours.json', 'https.json', 'interface.json',
-           'racine.json', 'journal.json', 'ssh/id_ed25519', 'ssh/id_ed25519.pub', 'ssh/known_hosts', 'https/serveur.pem', 'https/acme.json')
+           'racine.json', 'journal.json', 'inventaire.json', 'ssh/id_ed25519', 'ssh/id_ed25519.pub', 'ssh/known_hosts', 'https/serveur.pem', 'https/acme.json')
 VERSIONS = re.compile(r'historique/\d{8}-\d{6}-\d{6}\.json')
 INDISPENSABLES = {'motdepasse', 'serveurs.json', 'ssh/id_ed25519', 'ssh/id_ed25519.pub'}
 

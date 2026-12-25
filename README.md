@@ -15,6 +15,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - [Installation](#installation)
 - [Ajouter un serveur](#ajouter-un-serveur)
 - [Relier un serveur DHCP](#relier-un-serveur-dhcp)
+- [Plan réseau](#plan-réseau)
 - [Nom et certificat HTTPS](#nom-et-certificat-https)
 - [Blocage](#blocage)
 - [Mise à jour](#mise-à-jour)
@@ -48,6 +49,8 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration. Recharger ou redémarrer le serveur DHCP.
 - **Historique** : savoir qui a modifié quoi, comparer et restaurer une version précédente.
 - **HTTPS** : donner un nom à l'interface, avec un certificat de Let's Encrypt renouvelé tout seul, ou le vôtre.
+- **Plan réseau** : toutes les adresses de vos réseaux, les fiches des appareils, les nouveaux venus et le réveil à distance.
+- **Noms automatiques** : chaque réservation DHCP crée son nom local, dans une liste à part.
 - **Langues** : français et anglais. L'interface suit la langue du navigateur, ou celle choisie par un administrateur.
 - **Sauvegarde** : télécharger un fichier chiffré de l'interface, pour repartir sur une autre machine.
 - **Nouvelles versions** : l'interface annonce chaque nouvelle version, avec la commande à lancer.
@@ -224,6 +227,36 @@ userdel unboundgui-dhcp
 rm -rf /var/lib/unbound-gui-dhcp
 ```
 
+## Plan réseau
+
+L'onglet Plan réseau réunit ce que l'interface sait de chaque adresse : DHCP, noms locaux et ce que vous notez vous-même.
+
+![Plan d'adressage](docs/screenshots/plan.png)
+
+- **Adresses** : une case par adresse. Les réseaux de votre DHCP y sont déjà ; ajoutez les autres à la main, avec leur site et leur VLAN (IPv4, /16 au plus). En IPv6, seules les adresses connues sont listées.
+- **Première adresse libre** ouvre la fiche d'une adresse disponible, de préférence hors des plages DHCP. Vous pouvez la noter, la réserver dans Kea et la nommer en une fois.
+- **Appareils** : nom, fabricant, emplacement, notes, première et dernière apparition. Le fabricant vient du registre public de l'IEEE, inclus dans l'application. Beaucoup de téléphones utilisent une adresse MAC aléatoire, qui ne permet pas de le connaître.
+- **Nouveaux appareils** : les adresses MAC que votre DHCP n'avait jamais vues. Leur nombre s'affiche dans l'onglet. À la première lecture, tous les appareils présents sont considérés comme connus.
+
+![Nouveaux appareils](docs/screenshots/plan-nouveaux.png)
+
+L'interface lit le DHCP toutes les 5 minutes. Elle ne voit pas un appareil à adresse fixe : notez-le à la main. Un appareil sans nom, lieu ni notes est oublié 180 jours après sa dernière apparition. En entreprise, informez les utilisateurs de ce suivi.
+
+### Réveiller un appareil
+
+« Réveiller » envoie un signal Wake-on-LAN. L'appareil doit l'accepter, dans son BIOS et son système. Le signal part de celui de vos serveurs Unbound ou DHCP qui a une carte dans le réseau de l'appareil. Si aucun n'en a, il part à travers le routeur, qui le refuse souvent.
+
+### Noms automatiques
+
+Dans l'onglet Noms locaux, sous vos propres noms, « Noms automatiques » crée un nom et une résolution inverse pour chaque réservation DHCP. Choisissez un domaine par réseau : avec `maison.lan`, la réservation « nas » donne `nas.maison.lan`.
+
+![Noms automatiques](docs/screenshots/noms-automatiques.png)
+
+- La liste suit les réservations : changement d'adresse, de nom, ou suppression.
+- Un nom écrit à la main l'emporte toujours. Deux réservations de même nom n'en créent qu'un ; la liste l'indique.
+- Si le DHCP ne répond pas, les noms restent en place.
+- Ils sont écrits dans un bloc à part, à la fin de `a-records.conf`. Ne modifiez pas ce bloc : il est réécrit.
+
 ## Nom et certificat HTTPS
 
 L'interface peut s'ouvrir avec un nom complet et en HTTPS, par exemple `https://dns.example.com`. Tout se règle dans l'onglet Administration, partie Accès HTTPS, avec un compte administrateur.
@@ -292,6 +325,8 @@ Vos réglages (`.env`) et vos données sont conservés.
 
 > [!WARNING]
 > **À partir de la version 2026.12.9, l'agent a changé.** Relancez ensuite la commande de l'onglet Administration sur **chaque serveur Unbound**. L'agent a de nouveau changé dans la 2026.12.11, pour corriger une faille : si vous venez d'une version plus ancienne que celle-ci, relancez la commande, même si vous l'aviez déjà fait pour la 2026.12.9.
+
+L'agent change de nouveau avec le réveil à distance. Sans la nouvelle version de l'agent, tout le reste continue de marcher.
 
 Depuis la 2026.12.13, vous n'avez plus à vous en souvenir : `install.sh` et l'interface indiquent les serveurs dont l'agent n'est pas à jour, avec la commande à lancer. Le serveur DHCP est vérifié aussi.
 

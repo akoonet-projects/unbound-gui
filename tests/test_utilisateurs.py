@@ -87,6 +87,7 @@ UNE_PAGE = {
     'noms': {('POST', 'nom'), ('POST', 'nom_supprimer')},
     'inverse': {('POST', 'ptr')},
     'dhcp': {('GET', 'dhcp'), ('POST', 'dhcp_reservation')},
+    'plan': {('GET', 'plan'), ('POST', 'plan_fiche'), ('POST', 'plan_reseau'), ('POST', 'plan_connus'), ('POST', 'reveiller')},
     'blacklist': {('GET', 'catalogue'), ('POST', 'pause'), ('POST', 'blocage'), ('POST', 'source'), ('POST', 'sources_actualiser')},
     'zones': {('POST', 'zone'), ('POST', 'zone_supprimer')},
     'reseaux': {('POST', 'reseau'), ('POST', 'reseau_supprimer')},

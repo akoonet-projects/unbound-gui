@@ -48,6 +48,12 @@ x = lire()
 assert [a['ip'] for a in x['appareils'] if a['nom'] == 'salon'] == ['192.168.1.60'], x
 assert '// Le serveur de fichiers' in CONF['4'].read_text()
 
+# Plan reseau : memes reservations, et reveil par ce serveur
+p = c.get('/api/plan').json
+assert not p['erreur'] and p['droits']['4'] and {'192.168.1.20', '192.168.1.60', '2001:db8:1::20'} <= {i['ip'] for i in p['adresses'] if i['reserve']} and any(r['reseau'] == '192.168.1.0/24' and r['dhcp'] for r in p['reseaux']), p
+A.SERVEURS = {}
+assert post('plan/reveiller', mac=tele['mac'], reseau='203.0.113.0/24')['direct'] is False
+
 # Refus : rien ne change
 fige = {v: f.read_text() for v, f in CONF.items()}
 for faux in ({**tele, 'ip': '192.168.1.20'}, {**tele, 'ip': '10.0.0.1'}, {**tele, 'mac': 'zz'}, {**tele, 'nom': 'a"b'}, {**tele, 'ip': '192.168.1.61'}, {'nom': 'x'}):

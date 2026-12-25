@@ -8,13 +8,36 @@
 #   etat, preparer, exporter, relier, copier, delier : Kea seulement, serveur de secours
 #   relire   -> Kea seulement : relit sa configuration sans s'arreter, si elle est valide
 #   redemarrer -> redemarre le DHCP, ou le relance s'il est arrete, si sa configuration est valide
+#   reveiller <mac> <reseau> [route] -> envoie le signal de reveil a un appareil
 #   version  -> empreintes de ce script et de unbound-gui-kea, pour savoir s'ils sont a jour
 set -uo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 erreur() { echo "$1" >&2; exit 1; }
 KEA=/usr/local/sbin/unbound-gui-kea
+# Reveille un appareil (Wake-on-LAN). Le signal ne passe que sur le reseau de l'appareil : « direct » si ce serveur y a
+# une carte, « absent » sinon. Avec « route », il part quand meme, vers l'adresse de diffusion : un routeur peut le refuser.
+reveiller() {
+  [[ "$1" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ && "$2" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ && "$3" =~ ^(|route)$ ]] || erreur "Commande refusee"
+  ip -4 -o addr show scope global | perl -MSocket -e '
+    my ($mac, $reseau, $route) = @ARGV; my ($n, $l) = split m{/}, $reseau;
+    exit 1 if $l > 30 || !defined inet_aton($n);
+    my $m = $l ? (0xffffffff << (32 - $l)) & 0xffffffff : 0; my $base = unpack("N", inet_aton($n)) & $m; my $fait = "absent";
+    my $signal = ("\xff" x 6) . (pack("H12", $mac =~ s/://gr) x 16);
+    sub envoyer { my ($de, $vers) = @_;
+      socket(my $s, PF_INET, SOCK_DGRAM, getprotobyname("udp") || 17) or return 0; setsockopt($s, SOL_SOCKET, SO_BROADCAST, 1);
+      bind($s, sockaddr_in(0, $de ? inet_aton($de) : INADDR_ANY)) or return 0;
+      my $ok = 0; for (1 .. 3) { $ok = 1 if defined send($s, $signal, 0, sockaddr_in(9, $vers)) } return $ok }
+    while (<STDIN>) { next unless m{^\d+: (\S+) +inet ([\d.]+)/(\d+) (?:metric \d+ )?(?:brd ([\d.]+))?};
+      next if $3 > 30 || !$4; my ($carte, $ip, $brd) = ($1, $2, $4); my $k = $3 < $l ? $3 : $l;
+      my $commun = $k ? (0xffffffff << (32 - $k)) & 0xffffffff : 0;
+      next if (unpack("N", inet_aton($ip)) & $commun) != ($base & $commun);
+      $fait = "direct $carte" if envoyer($ip, inet_aton($brd)) }
+    if ($fait eq "absent" && $route) { $fait = "route" if envoyer("", pack("N", $base | (~$m & 0xffffffff))) }
+    print "$fait\n"' "$1" "$2" "$3"
+}
 case "${1:-}" in
   version) for f in "${BASH_SOURCE[0]}" "$KEA"; do [ ! -f "$f" ] || sha256sum < "$f" | cut -d' ' -f1; done; exit 0 ;;
+  "reveiller "*) read -r _ mac reseau route <<<"$1"; reveiller "${mac:-}" "${reseau:-}" "${route:-}"; exit ;;
   modifier | reseaux | etat | preparer | exporter | relier | copier | delier) [ -x "$KEA" ] || erreur "Seul Kea peut etre modifie"; exec python3 -I "$KEA" "$1" ;;
   lire) if [ -x "$KEA" ] && python3 -I "$KEA" present; then exec python3 -I "$KEA" lire; fi ;;
   relire) [ -x "$KEA" ] && ! pgrep -x dhcpd >/dev/null || python3 -I "$KEA" present 2>/dev/null || erreur "dhcpd ne sait pas relire sa configuration : redemarrez-le"; exec python3 -I "$KEA" relire ;;

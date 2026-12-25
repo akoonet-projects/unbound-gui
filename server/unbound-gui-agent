@@ -1,6 +1,6 @@
 #!/bin/bash
 # Agent installe sur chaque serveur Unbound, lance en root via sudo par la
-# cle SSH de l'interface. Il n'accepte que dix commandes :
+# cle SSH de l'interface. Il n'accepte que onze commandes :
 #   lire                 -> tar des fichiers geres
 #   etat                 -> version, statistiques, reseaux et redirections en vigueur
 #   stats                -> statistiques seules
@@ -11,6 +11,7 @@
 #   ecoute               -> adresses d'ecoute d'Unbound
 #   racine               <- nouvelle liste des serveurs racine (root.hints)
 #   redemarrer           -> redemarre Unbound, si sa configuration est valide
+#   reveiller <mac> <reseau> [route] -> envoie le signal de reveil a un appareil
 #   version              -> empreinte de ce script, pour savoir s'il est a jour
 #   appliquer <sha256>   <- tar sur l'entree standard ; <sha256> = empreinte
 #                           des fichiers lus, pour ne pas ecraser une
@@ -281,9 +282,31 @@ appliquer() {
   empreinte
 }
 
+# Reveille un appareil (Wake-on-LAN). Le signal ne passe que sur le reseau de l'appareil : « direct » si ce serveur y a
+# une carte, « absent » sinon. Avec « route », il part quand meme, vers l'adresse de diffusion : un routeur peut le refuser.
+reveiller() {
+  [[ "$1" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ && "$2" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ && "$3" =~ ^(|route)$ ]] || erreur "Commande refusee"
+  ip -4 -o addr show scope global | perl -MSocket -e '
+    my ($mac, $reseau, $route) = @ARGV; my ($n, $l) = split m{/}, $reseau;
+    exit 1 if $l > 30 || !defined inet_aton($n);
+    my $m = $l ? (0xffffffff << (32 - $l)) & 0xffffffff : 0; my $base = unpack("N", inet_aton($n)) & $m; my $fait = "absent";
+    my $signal = ("\xff" x 6) . (pack("H12", $mac =~ s/://gr) x 16);
+    sub envoyer { my ($de, $vers) = @_;
+      socket(my $s, PF_INET, SOCK_DGRAM, getprotobyname("udp") || 17) or return 0; setsockopt($s, SOL_SOCKET, SO_BROADCAST, 1);
+      bind($s, sockaddr_in(0, $de ? inet_aton($de) : INADDR_ANY)) or return 0;
+      my $ok = 0; for (1 .. 3) { $ok = 1 if defined send($s, $signal, 0, sockaddr_in(9, $vers)) } return $ok }
+    while (<STDIN>) { next unless m{^\d+: (\S+) +inet ([\d.]+)/(\d+) (?:metric \d+ )?(?:brd ([\d.]+))?};
+      next if $3 > 30 || !$4; my ($carte, $ip, $brd) = ($1, $2, $4); my $k = $3 < $l ? $3 : $l;
+      my $commun = $k ? (0xffffffff << (32 - $k)) & 0xffffffff : 0;
+      next if (unpack("N", inet_aton($ip)) & $commun) != ($base & $commun);
+      $fait = "direct $carte" if envoyer($ip, inet_aton($brd)) }
+    if ($fait eq "absent" && $route) { $fait = "route" if envoyer("", pack("N", $base | (~$m & 0xffffffff))) }
+    print "$fait\n"' "$1" "$2" "$3"
+}
+
 read -r cmd arg arg2 reste <<<"${1:-}"
-[ -z "${reste:-}" ] || erreur "Commande refusee"
-[ -z "${arg2:-}" ] || [ "$cmd" = journal ] || erreur "Commande refusee"
+[ -z "${reste:-}" ] || [ "$cmd" = reveiller ] || erreur "Commande refusee"
+[ -z "${arg2:-}" ] || [ "$cmd" = journal ] || [ "$cmd" = reveiller ] || erreur "Commande refusee"
 case "${cmd:-}" in
   lire) lire ;;
   etat) etat ;;
@@ -294,6 +317,7 @@ case "${cmd:-}" in
   redemarrer) [ -z "${arg:-}" ] || erreur "Commande refusee"; redemarrer ;;
   ecoute) unbound-checkconf -o interface 2>/dev/null ;;
   journal) journal "${arg:-}" "${arg2:-}" ;;
+  reveiller) reveiller "${arg:-}" "${arg2:-}" "${reste:-}" ;;
   appliquer) appliquer "${arg:-}" ;;
   *) erreur "Commande refusee" ;;
 esac

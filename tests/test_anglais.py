@@ -129,8 +129,8 @@ def messages(fichier):
                 vus = n.args[:1]
             vus += [k.value for k in n.keywords if k.arg in ('erreur', 'avertissement', 'message')]
         elif isinstance(n, ast.Dict):
-            vus = [v for k, v in zip(n.keys, n.values) if isinstance(k, ast.Constant) and k.value in ('erreur', 'message', 'texte', 'avertissement', 'alerte')]
-        elif isinstance(n, ast.Assign) and any(re.search(r"\['(erreur|texte|alerte|message)'\]$|^action$", ast.unparse(c)) for c in n.targets):
+            vus = [v for k, v in zip(n.keys, n.values) if isinstance(k, ast.Constant) and k.value in ('erreur', 'message', 'texte', 'avertissement', 'alerte', 'raison')]
+        elif isinstance(n, ast.Assign) and any(re.search(r"\['(erreur|texte|alerte|message|conflit)'\]$|^(action|raison)$", ast.unparse(c)) for c in n.targets):
             vus = [n.value]
         for v in vus:
             for t in variantes(v):
@@ -140,7 +140,7 @@ def messages(fichier):
 
 def test_messages_du_serveur_traduits():
     n, manque = 0, []
-    for f in ('app/app.py', 'app/acces.py', 'app/dhcp.py', 'app/pays.py', 'app/racine.py', 'app/regles.py', 'app/sauvegarde.py', 'server/unbound-gui-kea'):
+    for f in ('app/app.py', 'app/acces.py', 'app/dhcp.py', 'app/pays.py', 'app/racine.py', 'app/regles.py', 'app/sauvegarde.py', 'app/plan.py', 'server/unbound-gui-kea'):
         for ligne, t in messages(f):
             n += 1
             if not traduit(t):
