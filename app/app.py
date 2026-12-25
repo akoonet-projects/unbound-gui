@@ -45,7 +45,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.14'
+VERSION = '2026.12.15'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -2519,6 +2519,20 @@ def limiter(serveur, maximum=100):
     return serveur
 
 
+def servir():
+    """HTTP et HTTPS dans la meme boucle, avec les memes fils et les memes limites."""
+    global SERVEUR_HTTPS
+    from waitress import create_server
+    # Sans max_request_body_size, waitress garde jusqu'a 1 Go par demande, meme sans connexion
+    carte, limites = {}, {'host': '0.0.0.0', 'threads': 16, 'ident': None, 'max_request_body_size': 2_000_000,
+                          'connection_limit': 800, 'channel_timeout': 30, 'cleanup_interval': 10, 'asyncore_use_poll': True}
+    clair = limiter(create_server(app, map=carte, port=int(os.environ.get('PORT', 8080)), **limites))
+    SERVEUR_HTTPS = W.chiffrer(limiter(create_server(app, map=carte, _dispatcher=clair.task_dispatcher, port=int(os.environ.get('PORT_TLS', 8443)), url_scheme='https', **limites)))
+    charger_certificat()
+    threading.Thread(target=gardien_https, daemon=True).start()
+    clair.run()
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     if sys.argv[1:] == ['motdepasse']:
@@ -2535,17 +2549,9 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ['https']:
         commande_https(sys.argv[2:])
         sys.exit()
-    from waitress import create_server
     preparer()
     threading.Thread(target=planificateur, daemon=True).start()
     if MESURE:
         threading.Thread(target=releveur, daemon=True).start()
     print('À lancer en root sur chaque serveur Unbound :\n' + commande(), flush=True)
-    # Sans max_request_body_size, waitress garde jusqu'a 1 Go par demande, meme sans connexion
-    carte, reglages = {}, {'host': '0.0.0.0', 'threads': 16, 'ident': None, 'max_request_body_size': 2_000_000,
-                           'connection_limit': 800, 'channel_timeout': 30, 'cleanup_interval': 10, 'asyncore_use_poll': True}
-    http_ = limiter(create_server(app, map=carte, port=int(os.environ.get('PORT', 8080)), **reglages))
-    SERVEUR_HTTPS = W.chiffrer(limiter(create_server(app, map=carte, _dispatcher=http_.task_dispatcher, port=int(os.environ.get('PORT_TLS', 8443)), url_scheme='https', **reglages)))
-    charger_certificat()
-    threading.Thread(target=gardien_https, daemon=True).start()
-    http_.run()
+    servir()

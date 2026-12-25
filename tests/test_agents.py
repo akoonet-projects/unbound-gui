@@ -1,5 +1,7 @@
 """Agents plus anciens que la version installee : ils doivent etre signales."""
+import ast
 import hashlib
+from pathlib import Path
 
 import pytest
 from test_securite import A, ouvrir
@@ -47,3 +49,11 @@ def test_texte_de_install(reponses, capsys, monkeypatch):
     A.commande_agents()
     t = capsys.readouterr().out
     assert 'rien à faire sur vos serveurs Unbound' in t and 'setup.sh "' not in t.replace('setup-dhcp.sh', '') and 'setup-dhcp.sh "ssh-ed25519' in t
+
+
+def test_demarrage_n_ecrase_rien():
+    """Une variable du bloc de demarrage qui porte le nom d'une fonction la remplacerait dans toute l'application."""
+    arbre = ast.parse(Path(A.__file__).read_text())
+    connus = {n.name for n in arbre.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))} | {a.asname or a.name for n in arbre.body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    affectes = [x.id for n in arbre.body if not isinstance(n, (ast.FunctionDef, ast.ClassDef)) for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)]
+    assert not connus & set(affectes)

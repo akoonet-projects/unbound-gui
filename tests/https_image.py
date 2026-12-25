@@ -45,6 +45,13 @@ def attendre(p):
 
 
 p = Page()
+# Chaque lecture, sur l'application demarree pour de vrai : aucune ne doit finir en erreur interne
+for chemin in subprocess.run(['docker', 'exec', 'essai-gui', 'python', '-c', "import app; print('\\n'.join(sorted(r.rule for r in app.app.url_map.iter_rules() if r.rule.startswith('/api/') and 'GET' in r.methods and '<' not in r.rule)))"],
+                             capture_output=True, text=True, check=True).stdout.split():
+    for suite in ('', '?periode=24h&appareil=&grouper=1', '?nom=example.net'):
+        c = http.client.HTTPConnection('127.0.0.1', 18080, timeout=60)
+        c.request('GET', chemin + suite, headers={'Cookie': '; '.join(f'{k}={v}' for k, v in p.cookies.items())})
+        assert c.getresponse().status < 500, chemin + suite
 p('acces/nom', nom='dns.example.net')
 q = {'email': 'admin@example.net', 'fournisseur': 'autre', 'accord': True}
 p('acces/acme', **q, valeurs={'code': 'httpreq', 'variables': 'HTTPREQ_ENDPOINT=http://essai-dnsessai:1'})
