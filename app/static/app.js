@@ -416,6 +416,15 @@ function grouper(l) {
 const DUREES = [[600, '10 minutes'], [3600, tr('1 heure')], [28800, tr('8 heures')], [43200, tr('12 heures')], [86400, tr('1 jour')], [259200, tr('3 jours')], [604800, tr('7 jours')], [2592000, tr('30 jours')]];
 const duree = s => (DUREES.find(d => d[0] === s) || [0, s % 3600 ? s % 60 ? nb(s) + tr(' secondes') : nb(s / 60) + tr(' minutes') : nb(s / 3600) + tr(' heures')])[1];
 const plageTexte = p => p[0] === p[1] ? p[0] : tr`${p[0]} à ${p[1]}`;
+function carteOccupation(x) {
+  if (!x.occupation.length) return '';
+  const nomDe = p => { const r = x.reseaux.find(r => r.plages.some(q => q[0] === p.debut && q[1] === p.fin)); return r && (r.nom || r.reseau); };
+  return h('section', { class: 'carte' }, h('h2', {}, tr('Occupation des plages')), h('p', { class: 'aide' }, tr('Baux en cours, et adresses réservées dans la plage.')), h('div', { class: 'plages' }, x.occupation.map(p => {
+    const i = h('i'); i.style.width = (p.total ? Math.min(100, 100 * p.pris / p.total) : 0) + '%';
+    return h('div', {}, h('div', {}, h('b', {}, nomDe(p)), h('div', { class: 'mono aide' }, tr`${p.debut} à ${p.fin}`)), p.total ? h('div', { class: 'jauge' + (p.texte ? ' pleine' : '') }, i) : h('div'),
+      h('div', {}, p.total ? tr`${nb(p.pris)} sur ${nb(p.total)} (${(100 * p.pris / p.total).toLocaleString(LOCALE, { maximumFractionDigits: 0 })} %)` : pl(p.pris, tr('adresse prise'), tr('adresses prises')), p.texte && h('div', {}, h('span', { class: 'note bloque' }, p.pris >= p.total ? tr('Pleine') : tr('Presque pleine')))));
+  })));
+}
 function carteReseaux(x) {
   const groupes = grouper(x.reseaux), partout = (g, f) => ['4', '6'].filter(v => g[v]).map(v => f(g[v], v));
   const titre = g => { const s = g[4] || g[6]; return s.nom || (s.vlan ? 'VLAN ' + s.vlan : s.reseau); };
@@ -604,7 +613,35 @@ function pageInterface() {
       h('p', {}, tr`Version installée : ${x.version}. `, x.nouvelle ? h('b', {}, tr`La version ${x.nouvelle} est disponible.`) : x.verifie && tr('C\'est la dernière.')),
       x.nouvelle && [h('p', { class: 'aide' }, tr('Pour mettre à jour, lancez cette commande sur le serveur Docker, dans le dossier de l\'installation.')), miseAJour(x.nouvelle)],
       h('label', { class: 'case' }, h('input', { type: 'checkbox', checked: x.auto, onchange: e => regler(e, { auto: e.target.checked }, e.target.checked ? tr('Vérification quotidienne activée') : tr('Vérification quotidienne désactivée')) }),
-        h('span', {}, tr('Vérifier chaque jour'), h('span', { class: 'aide' }, h('br'), tr('L\'interface demande à GitHub le numéro de la dernière version. Elle n\'installe rien toute seule.'))))));
+        h('span', {}, tr('Vérifier chaque jour'), h('span', { class: 'aide' }, h('br'), tr('L\'interface demande à GitHub le numéro de la dernière version. Elle n\'installe rien toute seule.'))))),
+    h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Sauvegarde')), h('span', { class: 'aide' }, x.sauvegarde ? tr`Dernière sauvegarde : ${quand(x.sauvegarde)}.` : tr('Aucune sauvegarde pour l\'instant.'))),
+      h('span', { class: 'fin' }, h('button', { onclick: restaurer }, tr('Restaurer')), ' ', h('button', { class: 'principal', onclick: sauvegarder }, tr('Télécharger une sauvegarde')))),
+      h('p', { class: 'aide' }, tr('Comptes, réglages, historique, clés SSH et certificat. Avec ce fichier, une nouvelle machine reprend la main sur vos serveurs. Les statistiques n\'y sont pas.'))));
+  const memes = () => [h('label', { for: 's-act' }, tr('Votre mot de passe actuel')), h('input', { type: 'password', id: 's-act', autocomplete: 'current-password', required: true })];
+  const sauvegarder = () => boite(tr('Télécharger une sauvegarde'), [h('p', { class: 'aide' }, tr('Le fichier contient les clés de l\'interface : il est chiffré avec le mot de passe que vous choisissez ici. Sans lui, la sauvegarde est inutilisable.')), ...memes(),
+    h('label', { for: 's-code' }, tr('Mot de passe de la sauvegarde')), h('input', { type: 'password', id: 's-code', autocomplete: 'new-password', minlength: 12, required: true }), h('div', { class: 'aide' }, tr('12 caractères au minimum. Notez-le ailleurs que sur ce serveur.')),
+    h('label', { for: 's-code2' }, tr('Encore une fois')), h('input', { type: 'password', id: 's-code2', autocomplete: 'new-password', required: true })], tr('Télécharger'), async b => {
+      if ($('#s-code').value !== $('#s-code2').value) throw new Error(tr('Les deux saisies diffèrent'));
+      b.disabled = true;
+      try {
+        const x = await api('sauvegarde', { actuel: $('#s-act').value, code: $('#s-code').value }), u = URL.createObjectURL(new Blob([Uint8Array.from(atob(x.fichier), c => c.charCodeAt(0))]));
+        h('a', { href: u, download: x.nom }).click(); setTimeout(() => URL.revokeObjectURL(u), 60000); avis(tr('Sauvegarde téléchargée')); dessiner();
+      } finally { b.disabled = false; }
+    });
+  const restaurer = () => boite(tr('Restaurer une sauvegarde'), [h('p', {}, tr('Les comptes, les réglages, l\'historique et les clés seront remplacés par ceux de la sauvegarde. Tout le monde sera déconnecté. Vos serveurs DNS et DHCP ne sont pas modifiés.')), ...memes(),
+    h('label', { for: 's-fic' }, tr('Fichier de sauvegarde')), h('input', { type: 'file', id: 's-fic', accept: '.sauvegarde', required: true }), h('label', { for: 's-code' }, tr('Mot de passe de la sauvegarde')), h('input', { type: 'password', id: 's-code', autocomplete: 'off', required: true })], tr('Restaurer'), async b => {
+      const f = $('#s-fic').files[0];
+      if (f.size > 1.45e6) throw new Error(tr('Ce fichier est trop gros pour être une sauvegarde de l\'interface'));
+      b.disabled = true;
+      try {
+        const o = new Uint8Array(await f.arrayBuffer()); let t = '';
+        for (let i = 0; i < o.length; i += 8192) t += String.fromCharCode(...o.subarray(i, i + 8192));
+        const x = await api('restauration', { actuel: $('#s-act').value, code: $('#s-code').value, fichier: btoa(t) });
+        avis(tr`Sauvegarde du ${quand(x.date)} restaurée. L'interface redémarre…`);
+        const attendre = async () => { try { if ((await fetch('api/tout')).status === 401) return location.reload(); } catch { /* elle redemarre */ } setTimeout(attendre, 1000); };
+        setTimeout(attendre, 2000);
+      } catch (x) { b.disabled = false; throw x; }
+    }, true);
   api('interface').then(montrer).catch(e => z.replaceChildren(h('section', { class: 'carte' }, h('p', { class: 'erreur' }, e.message))));
   return z;
 }
@@ -613,13 +650,15 @@ async function verifierAgents() {
   if (!admin()) return $('#agents').replaceChildren();
   let x;
   try { x = await api('agents'); } catch { return; }
+  let plages = [];
+  if (x.dhcp && x.dhcp !== 'injoignable') try { const y = baux || await lireBaux(); plages = y.occupation.map(p => p.texte).filter(Boolean); } catch { /* l'onglet DHCP dira pourquoi */ }
   const l = Object.keys(x.serveurs).filter(n => x.serveurs[n] === 'ancien'), dhcp = [x.dhcp === 'ancien' && tr('serveur DHCP'), x.dhcp_secours === 'ancien' && tr('serveur DHCP de secours')].filter(Boolean), liste = new Intl.ListFormat(LOCALE).format(l);
   const bandeau = (titre, ou, commande) => h('div', { class: 'bandeau carte' }, h('h2', {}, titre), h('p', {}, tr`Il peut contenir des erreurs ou des failles déjà corrigées. Lancez cette commande en root ${ou}, puis cliquez sur «\u00a0Relire les serveurs\u00a0».`),
     h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, commande)), h('button', { onclick: copier }, tr('Copier la commande')));
   const v = x.version && x.version !== versionVue() && h('div', { class: 'bandeau carte' }, h('h2', {}, tr`La version ${x.version} est disponible`), h('p', {}, tr`Vous utilisez la ${D.version}. Pour mettre à jour, lancez cette commande sur le serveur Docker, dans le dossier de l'installation.`), miseAJour(x.version),
     ' ', h('button', { onclick: e => { try { localStorage.setItem('version_vue', x.version); } catch { /* sans stockage : le bandeau reviendra */ } e.target.closest('.bandeau').remove(); } }, tr('Masquer')));
   $('#agents').replaceChildren(...(v ? [v] : []), ...(x.https ? [h('div', { class: 'bandeau carte' }, h('h2', {}, tr('Certificat HTTPS')), h('p', {}, x.https), h('button', { onclick: () => aller('acces') }, tr('Voir le certificat')))] : []), ...(l.length ? [bandeau(tr`L'agent de ${liste} n'est pas à jour`, l.length > 1 ? tr('sur chacun de ces serveurs') : tr('sur ce serveur'), D.commande)] : []),
-    ...(dhcp.length ? [bandeau(tr`L'agent du ${dhcp.join(tr(' et du '))} n'est pas à jour`, dhcp.length > 1 ? tr('sur chacun de ces serveurs') : tr('sur ce serveur'), x.commande_dhcp)] : []));
+    ...plages.map(t => h('div', { class: 'bandeau carte' }, h('h2', {}, tr('Plage DHCP')), h('p', {}, t), h('button', { onclick: () => aller('dhcp') }, tr('Voir l\'occupation des plages')))), ...(dhcp.length ? [bandeau(tr`L'agent du ${dhcp.join(tr(' et du '))} n'est pas à jour`, dhcp.length > 1 ? tr('sur chacun de ces serveurs') : tr('sur ce serveur'), x.commande_dhcp)] : []));
 }
 /* Commande a lancer sur un serveur pas encore relie, avec ou sans les reglages d'un autre */
 function relier(s) {
@@ -790,6 +829,7 @@ const VUES = {
       };
       maj();
       z.replaceChildren(...(x.alertes.length ? [h('section', { class: 'bandeau carte' }, h('h2', {}, pl(x.alertes.length, tr('point à vérifier'), tr('points à vérifier'))), h('ul', {}, x.alertes.map(a => a.code === undefined ? h('li', {}, a) : h('li', {}, a.texte, h('pre', { tabindex: 0 }, (a.code || tr('(aucune : toutes les adresses de la plage sont réservées)')).split('\n').map(l => h('span', {}, l)))))))] : []),
+        carteOccupation(x),
         h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche(tr('Chercher un appareil ou une adresse'), maj), h('span', { class: 'aide' }, pl(x.appareils.length, tr('appareil'), tr('appareils'))), ecrire && h('button', { class: 'principal fin', onclick: () => editerReservation() }, tr('Ajouter une réservation'))),
           x.notes.map(n => h('p', { class: 'aide' }, n)),
           h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Appareil'), tr('Adresse IP'), tr('Adresse MAC'), tr('Adresse'), tr('Noms locaux'), ''].map((t, i) => h('th', {}, i === 3 ? tr('Attribution') : t)))), corps))));
@@ -805,21 +845,32 @@ const VUES = {
         peut('blacklist') && h('form', { class: 'barre', onsubmit: e => { e.preventDefault(); direct(e.submitter, 'blocage', { liste: genre, ajouter: mots(z.value) }, tr('Enregistré')); } }, z, h('button', { class: 'principal' }, bouton)),
         l.length ? h('table', {}, h('tbody', {}, l.map(d => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, d)), h('td', { class: 'actions' }, peut('blacklist') && h('button', { class: 'lien danger', 'aria-label': tr('Retirer ') + d, onclick: e => direct(e.target, 'blocage', { liste: genre, retirer: [d] }, d + tr(' retiré')) }, tr('Retirer'))))))) : h('p', { class: 'aide' }, vide));
     };
-    const rouge = 'https://dl.red.flag.domains/pihole/red.flag.domains.txt';
-    const ajouter = () => {
-      const propose = D.sources.some(s => s.url === rouge) ? '' : rouge;
-      boite(tr('S\'abonner à une liste'), [champ('s-url', tr('Adresse de la liste'), propose, tr('Formats acceptés : hosts (Pi-hole), un domaine par ligne, AdBlock, dnsmasq, Unbound, RPZ.'), true), champ('s-nom', tr('Nom affiché'), propose && 'red.flag.domains')],
-        tr('S\'abonner'), b => agir(b, 'sources', { url: $('#s-url').value.trim(), nom: $('#s-nom').value.trim() }, tr('Liste ajoutée')));
+    const ajouter = async e => {
+      const b = e.target; b.disabled = true;
+      let l;
+      try { l = await api('catalogue'); } catch (x) { return avis(x.message, true); } finally { b.disabled = false; }
+      const somme = h('p', { class: 'aide espace', 'aria-live': 'polite' }), choisies = () => l.filter(x => !x.deja && $('#c-' + x.id).checked);
+      const compter = () => { const n = choisies().reduce((a, x) => a + x.nombre, 0); somme.textContent = n ? tr`Environ ${nb(n)} domaines, doublons compris. Prévoyez ${nb(Math.ceil(n / 25000) * 10)} Mo de mémoire sur chaque serveur Unbound.` : ''; };
+      const groupe = (g, titre, aide) => h('fieldset', { class: 'catalogue', onchange: compter }, h('legend', {}, titre), aide && h('div', { class: 'aide' }, aide), l.filter(x => x.groupe === g).map(x =>
+        h('label', { class: 'case' }, h('input', { type: 'checkbox', id: 'c-' + x.id, checked: x.deja, disabled: x.deja }), h('span', {}, x.nom, h('span', { class: 'aide' }, ` (${x.deja ? tr('déjà ajoutée') : nb(x.nombre)})`), h('span', { class: 'aide' }, h('br'), x.texte)))));
+      boite(tr('S\'abonner à des listes'), [groupe('general', tr('Publicité et pistage'), tr('Une seule suffit : elles se recoupent beaucoup.')), groupe('securite', tr('Sécurité')), groupe('contenu', tr('Contenus à interdire')), somme,
+        h('details', { class: 'espace' }, h('summary', {}, tr('Une autre liste')), champ('s-url', tr('Adresse de la liste'), '', tr('Formats acceptés : hosts (Pi-hole), un domaine par ligne, AdBlock, dnsmasq, Unbound, RPZ.'), true), champ('s-nom', tr('Nom affiché')))],
+        tr('S\'abonner'), async b => {
+          const ids = choisies().map(x => x.id), url = $('#s-url').value.trim(), nom = $('#s-nom').value.trim();
+          if (!ids.length && !url) throw new Error(tr('Choisissez au moins une liste'));
+          if (ids.length) await agir(b, 'sources', { ajouter: ids }, ids.length > 1 ? tr('Listes ajoutées') : tr('Liste ajoutée'));
+          if (url) await agir(b, 'sources', { url, nom }, tr('Liste ajoutée'));
+        });
     };
-    return [h('div', { class: 'deux' },
+    return [peut('blacklist') && !D.pause && h('div', { class: 'barre' }, h('span', { class: 'aide' }, tr('Un site ne marche plus ? Suspendez le blocage quelques minutes pour vérifier.')), h('button', { class: 'fin', onclick: mettreEnPause }, tr('Mettre en pause'))), h('div', { class: 'deux' },
       liste('bloques', tr('Domaines bloqués à la main'), tr('Le domaine et tous ses sous-domaines ne répondent plus.'), tr('Bloquer'), tr('Aucun domaine bloqué à la main.')),
       liste('exceptions', tr('Exceptions'), tr('Jamais bloqués, même s\'ils figurent dans une liste.'), tr('Autoriser'), tr('Aucune exception.'))),
     h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Listes automatiques')), h('span', { class: 'aide' }, tr`${pl(D.nb_listes, tr('domaine bloqué'), tr('domaines bloqués'))} sans les doublons. Mise à jour chaque jour à ${D.heure} h 07.`)),
-      peut('blacklist') && h('button', { class: 'fin', disabled: !D.sources.length, onclick: e => direct(e.target, 'sources/actualiser', {}, tr('Listes mises à jour')) }, tr('Mettre à jour maintenant')), peut('blacklist') && h('button', { class: 'principal', onclick: ajouter }, tr('S\'abonner à une liste'))),
+      peut('blacklist') && h('button', { class: 'fin', disabled: !D.sources.length, onclick: e => direct(e.target, 'sources/actualiser', {}, tr('Listes mises à jour')) }, tr('Mettre à jour maintenant')), peut('blacklist') && h('button', { class: 'principal', onclick: ajouter }, tr('S\'abonner à des listes'))),
       D.sources.length ? h('div', { class: 'table' }, h('table', {}, h('thead', {}, h('tr', {}, [tr('Active'), tr('Liste'), tr('Domaines'), tr('Dernière mise à jour'), ''].map(t => h('th', {}, t)))), h('tbody', {}, D.sources.map(s => h('tr', {},
         h('td', {}, h('input', { type: 'checkbox', checked: s.active, disabled: !peut('blacklist'), 'aria-label': tr('Activer ') + s.nom, onchange: async e => { const c = e.target; c.disabled = true; try { await agir(null, 'sources', { id: s.id, active: c.checked }, tr('Liste ') + (c.checked ? tr('activée') : tr('désactivée'))); } catch (x) { avis(x.message, true); c.checked = !c.checked; c.disabled = false; } } })),
         h('td', {}, s.nom, h('span', { class: 'mono aide' }, s.url)), h('td', {}, nb(s.nombre)), h('td', {}, quand(s.date), s.erreur && h('div', {}, h('span', { class: 'note bloque' }, s.erreur))),
-        h('td', { class: 'actions' }, peut('blacklist') && h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + s.nom, onclick: () => confirmer(tr`Supprimer la liste ${s.nom} ?`, tr('Ses domaines ne seront plus bloqués, sauf s\'ils sont dans une autre liste.'), tr('Supprimer'), 'sources', { id: s.id, supprimer: true }, tr('Liste supprimée')) }, tr('Supprimer')))))))) : h('p', { class: 'vide' }, tr('Aucun abonnement. Par exemple red.flag.domains, qui recense des domaines français suspects.')))];
+        h('td', { class: 'actions' }, peut('blacklist') && h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + s.nom, onclick: () => confirmer(tr`Supprimer la liste ${s.nom} ?`, tr('Ses domaines ne seront plus bloqués, sauf s\'ils sont dans une autre liste.'), tr('Supprimer'), 'sources', { id: s.id, supprimer: true }, tr('Liste supprimée')) }, tr('Supprimer')))))))) : h('p', { class: 'vide' }, tr('Aucun abonnement. Choisissez vos listes avec le bouton « S\'abonner à des listes ».')))];
   },
   zones() {
     const ailleurs = h('div');
@@ -979,12 +1030,27 @@ function editerUtilisateur(u) {
 }
 
 const contenu = c => tr`${pl(c[0], tr('nom'), tr('noms'))}, ${pl(c[1], tr('blocage'), tr('blocages'))}, ${pl(c[2], tr('redirection'), tr('redirections'))} et ${pl(c[3], tr('réseau'), tr('réseaux'))}`;
+/* Bandeau de la pause, mis a jour sans redessiner la page : une saisie en cours ne doit pas disparaitre. */
+let minuterie = 0;
+function bandeauPause() {
+  clearTimeout(minuterie);
+  const suivre = s => { minuterie = setTimeout(async () => { try { const x = await api('tout'); D.pause = x.pause; D.en_pause = x.en_pause; } catch { /* nouvel essai plus tard */ } bandeauPause(); }, s * 1000); };
+  const reprendre = h('button', { class: 'fin', onclick: e => direct(e.target, 'pause', { minutes: 0 }, tr('Blocage repris')) }, tr('Bloquer à nouveau'));
+  if (D.pause) suivre(D.pause + 15); else if (D.en_pause.length) suivre(30);
+  $('#pause').replaceChildren(...(D.pause ? [h('div', { class: 'bandeau carte barre' }, h('div', {}, h('h2', {}, tr`Blocage en pause jusqu'à ${new Date(Date.now() + D.pause * 1000).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' })}`), h('span', {}, tr('Publicités et sites malveillants ne sont plus filtrés. Le blocage reprendra tout seul.'))), peut('blacklist') && reprendre)]
+    : D.en_pause.length ? [h('div', { class: 'bandeau carte barre' }, h('div', {}, h('h2', {}, tr`Le blocage n'a pas encore repris sur ${D.en_pause.join(', ')}`), h('span', {}, tr('L\'interface réessaie toute seule.'))), peut('blacklist') && reprendre)] : []));
+}
+const mettreEnPause = () => boite(tr('Mettre le blocage en pause'), [h('p', {}, tr('Plus rien ne sera bloqué, pour tous les appareils : ni les listes, ni les domaines bloqués à la main.')),
+  h('label', { for: 'p-duree' }, tr('Durée')), h('select', { id: 'p-duree', class: 'court' }, [5, 15, 30, 60].map(m => h('option', { value: m, selected: m === 15 }, m === 60 ? tr('1 heure') : tr`${m} minutes`))),
+  h('p', { class: 'aide espace' }, tr('Pour un seul site, ajoutez plutôt une exception. Rechargez ensuite la page qui ne marchait pas.'))], tr('Mettre en pause'), b => agir(b, 'pause', { minutes: Number($('#p-duree').value) }, tr('Blocage en pause')), true);
+
 function aller(k) { onglet = k; filtre = ''; history.replaceState(null, '', '#' + k); dessiner(); }
 function dessiner() {
   if (!ouverte(onglet)) onglet = (ONGLETS.find(([k]) => ouverte(k)) || ['noms'])[0];
   $('#compte').textContent = D.moi.nom;
   document.body.dataset.onglet = onglet;      // donne sa couleur a la rubrique
   $('#etat-serveurs').replaceChildren(...D.serveurs.map(s => h('span', { class: 'serveur' + (!s.ok ? ' ko' : D.ecart ? ' ecart' : ''), title: s.erreur }, h('b', {}, s.nom), s.ok ? (D.ecart ? tr('différent') : tr('à jour')) : tr('injoignable'))));
+  bandeauPause();
   // Barre construite une seule fois, pour ne pas perdre le focus du clavier
   if (!$('#onglets').childElementCount) $('#onglets').append(...ONGLETS.map(([k, t]) => h('button', { 'data-onglet': k, onclick: () => aller(k) }, t)));
   for (const b of $('#onglets').children) b.hidden = !ouverte(b.dataset.onglet);

@@ -16,7 +16,9 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - [Ajouter un serveur](#ajouter-un-serveur)
 - [Relier un serveur DHCP](#relier-un-serveur-dhcp)
 - [Nom et certificat HTTPS](#nom-et-certificat-https)
+- [Blocage](#blocage)
 - [Mise à jour](#mise-à-jour)
+- [Sauvegarde et restauration](#sauvegarde-et-restauration)
 - [Réglages](#réglages)
 - [Sites demandés et vie privée](#sites-demandés-et-vie-privée)
 - [Serveurs racine](#serveurs-racine)
@@ -35,7 +37,8 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`, regroupées par domaine. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
 - **Résolution inverse** : retrouver un nom à partir d'une adresse IP.
 - **DHCP** (facultatif) : relier votre serveur DHCP, Kea ou ISC dhcpd, pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses. Avec Kea, vous gérez aussi les réservations, les plages IPv4 et IPv6, les VLAN et un serveur de secours.
-- **Blacklist** : bloquer un domaine à la main, s'abonner à des listes mises à jour chaque nuit, ajouter des exceptions.
+- **Pause du blocage** : le suspendre de 5 minutes à 1 heure pour vérifier un site. Il reprend tout seul.
+- **Blacklist** : bloquer un domaine à la main, choisir parmi des listes connues (HaGeZi, OISD, StevenBlack, red.flag.domains) ou donner l'adresse d'une autre, ajouter des exceptions. Les listes sont mises à jour chaque nuit.
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
 - **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
 - **Statistiques** : requêtes, cache, échecs, DNSSEC et types de demandes sur 24 heures, 7 ou 30 jours, activité par heure et par jour de la semaine, avec un accès pour Prometheus ou Zabbix.
@@ -46,6 +49,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Historique** : savoir qui a modifié quoi, comparer et restaurer une version précédente.
 - **HTTPS** : donner un nom à l'interface, avec un certificat de Let's Encrypt renouvelé tout seul, ou le vôtre.
 - **Langues** : français et anglais. L'interface suit la langue du navigateur, ou celle choisie par un administrateur.
+- **Sauvegarde** : télécharger un fichier chiffré de l'interface, pour repartir sur une autre machine.
 - **Nouvelles versions** : l'interface annonce chaque nouvelle version, avec la commande à lancer.
 - **Utilisateurs** : plusieurs comptes, en lecture seule ou en lecture et écriture, avec le choix des pages de chacun.
 
@@ -135,6 +139,10 @@ Vous obtenez :
 La liste des appareils est lue à chaque affichage et n'est pas enregistrée par l'interface. Les secrets de la configuration DHCP sont masqués avant l'envoi. Les adresses IPv6 d'un appareil sont rattachées à son adresse IPv4 grâce à son adresse MAC, quand son identifiant DHCPv6 la contient. Les appareils qui choisissent seuls leur adresse IPv6 (SLAAC) n'y figurent pas.
 
 ![DHCP](docs/screenshots/dhcp.png)
+
+### Surveiller l'occupation des plages
+
+L'onglet DHCP montre, pour chaque plage, les adresses prises sur le total : baux en cours et réservations qui s'y trouvent. À partir de 85 %, un avertissement s'affiche, aussi à l'ouverture de l'interface pour les administrateurs. Les très grandes plages IPv6 ne montrent que le nombre d'adresses prises.
 
 ### Gérer les réservations de Kea
 
@@ -248,6 +256,26 @@ L'interface peut s'ouvrir avec un nom complet et en HTTPS, par exemple `https://
 docker compose exec unbound-gui python app.py https --libre
 ```
 
+## Blocage
+
+### Choisir des listes
+
+Dans l'onglet Blacklist, « S'abonner à des listes » en propose une quinzaine : publicité et pistage, sécurité, contenus à interdire. Pour la publicité, une seule suffit. « Une autre liste » accepte toute adresse au format hosts, AdBlock, dnsmasq, Unbound, RPZ, ou avec un domaine par ligne.
+
+![Listes proposées](docs/screenshots/catalogue.png)
+
+- Comptez environ 40 Mo de mémoire par 100 000 domaines sur chaque serveur Unbound. La fenêtre donne l'estimation pour les listes cochées.
+- Ces listes appartiennent à leurs auteurs. L'interface les télécharge chez eux et ne les modifie pas.
+
+### Mettre le blocage en pause
+
+Un site ne marche plus ? « Mettre en pause », dans l'onglet Blacklist, suspend tout le blocage pour 5, 15, 30 ou 60 minutes, sur tous les serveurs. Si le site marche alors, ajoutez une exception pour lui.
+
+![Blocage en pause](docs/screenshots/pause.png)
+
+- Le blocage reprend tout seul, même si l'interface a redémarré entre-temps. Si un serveur ne répond pas à ce moment-là, l'interface réessaie jusqu'à ce qu'il soit revenu.
+- Les changements faits pendant la pause sont gardés et s'appliquent à la reprise.
+
 ## Mise à jour
 
 ```bash
@@ -266,6 +294,32 @@ Vos réglages (`.env`) et vos données sont conservés.
 > **À partir de la version 2026.12.9, l'agent a changé.** Relancez ensuite la commande de l'onglet Administration sur **chaque serveur Unbound**. L'agent a de nouveau changé dans la 2026.12.11, pour corriger une faille : si vous venez d'une version plus ancienne que celle-ci, relancez la commande, même si vous l'aviez déjà fait pour la 2026.12.9.
 
 Depuis la 2026.12.13, vous n'avez plus à vous en souvenir : `install.sh` et l'interface indiquent les serveurs dont l'agent n'est pas à jour, avec la commande à lancer. Le serveur DHCP est vérifié aussi.
+
+## Sauvegarde et restauration
+
+Dans l'onglet Administration, section Interface, « Télécharger une sauvegarde » donne un fichier chiffré avec un mot de passe que vous choisissez. Gardez le fichier et ce mot de passe ailleurs que sur le serveur Docker.
+
+![Sauvegarde](docs/screenshots/sauvegarde.png)
+
+| Dans la sauvegarde | Pas dans la sauvegarde |
+|---|---|
+| comptes, serveurs, réglages, abonnements aux listes | statistiques et sites demandés |
+| historique (les versions les plus anciennes sont laissées si le fichier devient trop gros) | contenu des listes, téléchargé à nouveau |
+| clés SSH, certificat HTTPS et identifiants Let's Encrypt | fichier `.env` |
+
+**Pour repartir sur une autre machine** :
+
+1. Installez l'interface avec `./install.sh`. Les réponses données seront remplacées.
+2. Dans Administration, section Interface, cliquez sur « Restaurer ». L'interface redémarre, avec les comptes et les mots de passe de la sauvegarde.
+3. Si l'adresse IP de la machine a changé, relancez sur chaque serveur Unbound et DHCP la commande de l'onglet Administration : ils n'acceptent que l'ancienne adresse.
+
+La restauration ne modifie pas vos serveurs DNS et DHCP. Si l'un d'eux a perdu son contenu, reprenez une version dans l'onglet Historique.
+
+**Pour une sauvegarde régulière**, écrivez le mot de passe dans un fichier lisible par root seul, puis ajoutez cette commande à une tâche planifiée du serveur Docker, dans le dossier de l'installation :
+
+```bash
+docker compose exec -T unbound-gui python app.py sauvegarde < /root/mot-de-passe-sauvegarde > /chemin/unbound-gui-$(date +%F).sauvegarde
+```
 
 ## Réglages
 

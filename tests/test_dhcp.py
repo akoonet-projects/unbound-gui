@@ -86,3 +86,15 @@ def test_reseaux_et_plages():
     c = {'plages': [['192.168.1.100', '192.168.1.199'], ['2001:db8:1::10', '2001:db8:1::20'], ['10.0.0.5', '10.0.0.5']],
          'dns': [{'reseau': '192.168.1.0/24', 'serveurs': ['192.168.1.2']}, {'reseau': '2001:db8:1::/64', 'serveurs': []}, {'reseau': '192.168.20.0/24', 'serveurs': []}]}
     assert [(r['reseau'], r['plages']) for r in H.reseaux(c)] == [('192.168.1.0/24', [['192.168.1.100', '192.168.1.199']]), ('2001:db8:1::/64', [['2001:db8:1::10', '2001:db8:1::20']]), ('192.168.20.0/24', [])]
+
+
+def test_occupation_des_plages():
+    baux = [{'ip': f'192.168.1.{i}'} for i in range(100, 109)] + [{'ip': '192.168.1.200'}, {'ip': '2001:db8::1005'}]
+    c = {'plages': [['192.168.1.100', '192.168.1.109'], ['192.168.2.1', '192.168.2.100'], ['2001:db8::1000', '2001:db8::1fff'], ['2001:db8:1::', '2001:db8:1::ffff:ffff:ffff'], ['192.168.1.109', '192.168.1.100']],
+         'reservations': [{'ip': '192.168.1.100'}, {'ip': '192.168.2.7'}, {'ip': '192.168.3.1'}]}
+    p = H.occupation(c, baux)
+    assert [(x['pris'], x['total'], bool(x['texte'])) for x in p] == [(9, 10, True), (1, 100, False), (1, 4096, False), (0, None, False)]
+    assert 'presque pleine : 9 adresses prises sur 10' in p[0]['texte']
+    c['reservations'].append({'ip': '192.168.1.109'})
+    assert 'est pleine' in H.occupation(c, baux)[0]['texte']
+    assert [x['debut'] for x in H.occupation(c, baux, ['4'])] == ['2001:db8::1000', '2001:db8:1::']

@@ -4,11 +4,13 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 RACINE = Path(__file__).parent.parent
+sys.path.insert(0, str(RACINE / 'app'))
 JS = (RACINE / 'app/static/app.js').read_text()
 HTML = (RACINE / 'app/static/index.html').read_text()
 EN, MESSAGES = (json.loads(x) for x in re.findall(r'^const \w+ = (\{\n.*?\n\});', (RACINE / 'app/static/en.js').read_text(), re.S | re.M))
@@ -77,7 +79,7 @@ def test_textes_de_la_page_traduits():
 def test_aucun_texte_oublie():
     """Un texte avec un accent, une ponctuation francaise ou trois mots doit passer par tr()."""
     francais = re.compile(r'[À-ÿœ«»]|\w[  ][:;?!%]|[a-z]\'[a-z]|^\w+ [a-z]+ [a-z]+')
-    permis = {'Français', "Let's Encrypt"}
+    permis = {'Français', 'bandeau carte barre', "Let's Encrypt"}
     oublies = [(JS.count('\n', 0, i) + 1, t) for i, t, ok in TEXTES if not ok and francais.search(t) and t not in permis]
     assert not oublies
 
@@ -138,7 +140,7 @@ def messages(fichier):
 
 def test_messages_du_serveur_traduits():
     n, manque = 0, []
-    for f in ('app/app.py', 'app/acces.py', 'app/dhcp.py', 'app/pays.py', 'app/racine.py', 'app/regles.py', 'server/unbound-gui-kea'):
+    for f in ('app/app.py', 'app/acces.py', 'app/dhcp.py', 'app/pays.py', 'app/racine.py', 'app/regles.py', 'app/sauvegarde.py', 'server/unbound-gui-kea'):
         for ligne, t in messages(f):
             n += 1
             if not traduit(t):
@@ -157,9 +159,12 @@ def test_messages_des_agents_traduits():
     assert n > 25
 
 
+def test_catalogue_traduit():
+    import listes
+    assert {texte for *_, texte in listes.CATALOGUE.values()} <= set(MESSAGES)
+
+
 def test_fournisseurs_traduits():
-    import sys
-    sys.path.insert(0, str(RACINE / 'app'))
     import acces
     for nom, champs, aide in acces.FOURNISSEURS.values():
         for t in (nom, aide, *(c[1] for c in champs)):

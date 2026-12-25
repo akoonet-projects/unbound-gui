@@ -314,6 +314,28 @@ def appareils(config, baux):
     return lignes
 
 
+PLEINE = 0.85                             # au-dela, on previent
+
+
+def occupation(config, baux, ignorees=()):
+    """Pour chaque plage : adresses prises (baux en cours, et reservations qui s'y trouvent) sur le total.
+    total est None pour une plage IPv6 immense, qui ne peut pas se remplir. ignorees : versions dont on ne connait pas les baux."""
+    pris = {x['ip'] for x in [*baux, *config['reservations']]}
+    r = []
+    for a, b in config['plages']:
+        x, y = ipaddress.ip_address(a), ipaddress.ip_address(b)
+        if str(x.version) in ignorees or y < x:
+            continue
+        total, n = int(y) - int(x) + 1, sum(1 for i in pris if (z := ipaddress.ip_address(i)).version == x.version and x <= z <= y)
+        total, texte = total if total <= 1_000_000 else None, ''
+        if total and n >= total:
+            texte = f"La plage {a} à {b} est pleine : les nouveaux appareils n'auront pas d'adresse. Agrandissez-la, ou raccourcissez la durée des baux."
+        elif total and n / total >= PLEINE:
+            texte = f"La plage {a} à {b} est presque pleine : {n} adresses prises sur {total}. Agrandissez-la, ou raccourcissez la durée des baux."
+        r.append({'debut': a, 'fin': b, 'pris': n, 'total': total, 'texte': texte})
+    return r
+
+
 def sans_reservations(debut, fin, reservees):
     """Lignes range equivalentes, sans les adresses reservees."""
     d, f = int(ipaddress.IPv4Address(debut)), int(ipaddress.IPv4Address(fin))

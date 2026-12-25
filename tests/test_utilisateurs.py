@@ -87,7 +87,7 @@ UNE_PAGE = {
     'noms': {('POST', 'nom'), ('POST', 'nom_supprimer')},
     'inverse': {('POST', 'ptr')},
     'dhcp': {('GET', 'dhcp'), ('POST', 'dhcp_reservation')},
-    'blacklist': {('POST', 'blocage'), ('POST', 'source'), ('POST', 'sources_actualiser')},
+    'blacklist': {('GET', 'catalogue'), ('POST', 'pause'), ('POST', 'blocage'), ('POST', 'source'), ('POST', 'sources_actualiser')},
     'zones': {('POST', 'zone'), ('POST', 'zone_supprimer')},
     'reseaux': {('POST', 'reseau'), ('POST', 'reseau_supprimer')},
     'tester': {('GET', 'tester')},
@@ -110,13 +110,13 @@ def test_ecriture_partout_sans_administrer(muettes):
     A.ecrire_json('utilisateurs.json', {'lea': {'mdp': A.empreinte_de(AUTRE), 'role': 'ecriture', 'pages': list(A.PAGES)}})
     c, j, _ = entrer('lea')
     assert {(m, ep) for m, _, ep in routes() if ep != 'connexion'} - permises(c, j) == {
-        ('GET', 'agents'), ('GET', 'acces'), ('GET', 'acces_dns'), ('GET', 'interface'), ('POST', 'interface_agir'), ('GET', 'utilisateurs'), ('POST', 'utilisateur'), ('POST', 'utilisateur_supprimer'), ('POST', 'serveur'), ('POST', 'serveur_supprimer'),
+        ('GET', 'agents'), ('GET', 'acces'), ('GET', 'acces_dns'), ('GET', 'interface'), ('POST', 'interface_agir'), ('POST', 'sauvegarder'), ('POST', 'restaurer'), ('GET', 'utilisateurs'), ('POST', 'utilisateur'), ('POST', 'utilisateur_supprimer'), ('POST', 'serveur'), ('POST', 'serveur_supprimer'),
         ('POST', 'modele'), ('POST', 'journal'), ('POST', 'dhcp_regler'), ('POST', 'dhcp_reseau'), ('POST', 'dhcp_secours'), ('POST', 'dhcp_secours_agir'), ('POST', 'acces_agir')}
 
 
 def faux_serveurs():
     def f(n):
-        return {'sha': str(n), 'a': f'server:\n  local-zone: "secretnom{n}.fr" redirect\n  local-data: "secretnom{n}.fr A 10.9.8.{n}"\n  local-data-ptr: "10.7.7.{n} secretptr{n}"\n',
+        return {'sha': str(n), 'contenu': str(n), 'pause': False, 'a': f'server:\n  local-zone: "secretnom{n}.fr" redirect\n  local-data: "secretnom{n}.fr A 10.9.8.{n}"\n  local-data-ptr: "10.7.7.{n} secretptr{n}"\n',
                 'manuel': f'server:\nlocal-zone: "secretbloque{n}.fr" always_nxdomain\n', 'listes': 'server:\n',
                 'zones': f'forward-zone:\n  name: "secretzone{n}.lan"\n  forward-addr: 10.6.6.{n}\n', 'reseaux': f'server:\n  access-control: 10.5.{n}.0/24 allow  # secretreseau{n}\n'}
     return {f'dns{n}': {'ok': True, 'f': f(n), 'erreur': ''} for n in (1, 2)}

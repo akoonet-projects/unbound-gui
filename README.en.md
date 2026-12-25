@@ -16,7 +16,9 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - [Adding a server](#adding-a-server)
 - [Connecting a DHCP server](#connecting-a-dhcp-server)
 - [Name and HTTPS certificate](#name-and-https-certificate)
+- [Blocking](#blocking)
 - [Updating](#updating)
+- [Backup and restore](#backup-and-restore)
 - [Settings](#settings)
 - [Requested sites and privacy](#requested-sites-and-privacy)
 - [Root servers](#root-servers)
@@ -35,7 +37,8 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Local names**: search, add, edit and delete entries in `a-records.conf`, grouped by domain. Your comments are kept and likely typos are flagged.
 - **Reverse lookups**: find a name from an IP address.
 - **DHCP** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations, IPv4 and IPv6 ranges, VLANs and a backup server.
-- **Blocklist**: block a domain by hand, subscribe to lists updated every night, add exceptions.
+- **Blocking pause**: suspend blocking for 5 minutes to 1 hour to check a site. It resumes by itself.
+- **Blocklist**: block a domain by hand, pick from well-known lists (HaGeZi, OISD, StevenBlack, red.flag.domains) or give the address of another one, add exceptions. Lists are updated every night.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
 - **Statistics**: queries, cache, failures, DNSSEC and query types over 24 hours, 7 or 30 days, activity by hour and day of the week, with an endpoint for Prometheus or Zabbix.
@@ -46,6 +49,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **History**: see who changed what, compare and restore an earlier version.
 - **HTTPS**: give the interface a name, with a Let's Encrypt certificate renewed automatically, or your own.
 - **Languages**: English and French. The interface follows your browser, or the language chosen by an administrator.
+- **Backup**: download an encrypted file of the interface, to start again on another machine.
 - **New versions**: the interface announces each new version, with the command to run.
 - **Users**: several accounts, read-only or read and write, with a choice of pages for each.
 
@@ -135,6 +139,10 @@ You get:
 The device list is read each time it is shown and is not stored by the interface. Secrets in the DHCP configuration are masked before being sent. A device's IPv6 addresses are attached to its IPv4 address through its MAC address, when its DHCPv6 identifier contains it. Devices that pick their own IPv6 address (SLAAC) are not listed.
 
 ![DHCP](docs/screenshots/en/dhcp.png)
+
+### Watching range usage
+
+The DHCP tab shows, for each range, the addresses in use out of the total: current leases and the reservations inside it. From 85%, a warning is displayed, also when administrators open the interface. Very large IPv6 ranges only show the number of addresses in use.
 
 ### Managing Kea reservations
 
@@ -248,6 +256,26 @@ Good to know:
 docker compose exec unbound-gui python app.py https --libre
 ```
 
+## Blocking
+
+### Choosing lists
+
+In the Blocklist tab, “Subscribe to lists” offers about fifteen of them: ads and tracking, security, content to forbid. For ads, one is enough. “Another list” accepts any address in hosts, AdBlock, dnsmasq, Unbound or RPZ format, or with one domain per line.
+
+![Lists offered](docs/screenshots/en/catalogue.png)
+
+- Allow about 40 MB of memory per 100,000 domains on each Unbound server. The dialog gives the estimate for the ticked lists.
+- These lists belong to their authors. The interface downloads them from there and does not change them.
+
+### Pausing blocking
+
+A site no longer works? “Pause”, in the Blocklist tab, suspends all blocking for 5, 15, 30 or 60 minutes, on every server. If the site then works, add an exception for it.
+
+![Blocking paused](docs/screenshots/en/pause.png)
+
+- Blocking resumes by itself, even if the interface restarted in the meantime. If a server does not answer at that moment, the interface keeps trying until it is back.
+- Changes made during the pause are kept and apply when blocking resumes.
+
 ## Updating
 
 ```bash
@@ -266,6 +294,32 @@ Your settings (`.env`) and data are kept.
 > **The agent has changed since version 2026.12.9.** Then run the command from the Administration tab again on **each Unbound server**. The agent changed again in 2026.12.11, to fix a security flaw: if you are coming from a version older than that one, run the command again, even if you already did so for 2026.12.9.
 
 Since 2026.12.13, you no longer have to remember this: `install.sh` and the interface name the servers whose agent is out of date, with the command to run. The DHCP server is checked too.
+
+## Backup and restore
+
+In the Administration tab, Interface section, “Download a backup” gives you a file encrypted with a password of your choice. Keep the file and this password somewhere other than on the Docker server.
+
+![Backup](docs/screenshots/en/sauvegarde.png)
+
+| In the backup | Not in the backup |
+|---|---|
+| accounts, servers, settings, list subscriptions | statistics and requested sites |
+| history (the oldest versions are left out if the file gets too large) | content of the lists, downloaded again |
+| SSH keys, HTTPS certificate and Let's Encrypt credentials | the `.env` file |
+
+**To start again on another machine**:
+
+1. Install the interface with `./install.sh`. The answers you give will be replaced.
+2. In Administration, Interface section, click “Restore”. The interface restarts, with the accounts and passwords of the backup.
+3. If the machine's IP address has changed, run the command from the Administration tab again on each Unbound and DHCP server: they only accept the old address.
+
+Restoring does not change your DNS and DHCP servers. If one of them has lost its content, take back a version in the History tab.
+
+**For regular backups**, write the password in a file readable by root only, then add this command to a scheduled task on the Docker server, in the installation folder:
+
+```bash
+docker compose exec -T unbound-gui python app.py sauvegarde < /root/backup-password > /path/unbound-gui-$(date +%F).sauvegarde
+```
 
 ## Settings
 

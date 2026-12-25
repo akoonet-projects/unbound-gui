@@ -1,4 +1,5 @@
 """unbound-gui : gestion de plusieurs serveurs Unbound depuis une seule page."""
+import base64
 import collections
 import contextlib
 import datetime
@@ -15,6 +16,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -40,9 +42,11 @@ from werkzeug.exceptions import HTTPException
 
 import acces as W
 import dhcp as H
+import listes as L
 import pays as P
 import racine as Z
 import regles as R
+import sauvegarde as S
 from regles import Refus
 
 VERSION = '2026.12.16'
@@ -209,7 +213,7 @@ ACCES = {
     'etat': (LIRE, ()),
     'nom': (ECRIRE, ('noms',)), 'nom_supprimer': (ECRIRE, ('noms',)), 'ptr': (ECRIRE, ('inverse',)), 'fichier': (ECRIRE, ('noms', 'inverse')),
     'zone': (ECRIRE, ('zones',)), 'zone_supprimer': (ECRIRE, ('zones',)), 'reseau': (ECRIRE, ('reseaux',)), 'reseau_supprimer': (ECRIRE, ('reseaux',)),
-    'blocage': (ECRIRE, ('blacklist',)), 'source': (ECRIRE, ('blacklist',)), 'sources_actualiser': (ECRIRE, ('blacklist',)),
+    'blocage': (ECRIRE, ('blacklist',)), 'source': (ECRIRE, ('blacklist',)), 'sources_actualiser': (ECRIRE, ('blacklist',)), 'catalogue': (LIRE, ('blacklist',)), 'pause': (ECRIRE, ('blacklist',)),
     'synchroniser': (ECRIRE, CONTENU), 'tester': (LIRE, ('tester',)),
     'historique': (LIRE, ('historique',)), 'historique_diff': (LIRE, ('historique', *CONTENU)), 'historique_restaurer': (ECRIRE, ('historique', *CONTENU)),
     'racine': (LIRE, ('serveurs',)), 'racine_agir': (ECRIRE, ('serveurs',)), 'redemarrer': (ECRIRE, ('serveurs',)), 'dhcp_service': (ECRIRE, ('serveurs',)),
@@ -217,7 +221,7 @@ ACCES = {
     'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
     'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
     'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)), 'dhcp_reseau': (ADMIN, ()), 'dhcp_secours': (ADMIN, ()), 'dhcp_secours_agir': (ADMIN, ()),
-    'agents': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()), 'acces_dns': (ADMIN, ()), 'interface': (ADMIN, ()), 'interface_agir': (ADMIN, ()),
+    'agents': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()), 'acces_dns': (ADMIN, ()), 'interface': (ADMIN, ()), 'interface_agir': (ADMIN, ()), 'sauvegarder': (ADMIN, ()), 'restaurer': (ADMIN, ()),
     'utilisateurs': (ADMIN, ()), 'utilisateur': (ADMIN, ()), 'utilisateur_supprimer': (ADMIN, ()),
 }
 
@@ -325,8 +329,22 @@ def lire(nom):
         if any(not (m := t.getmember(f)).isreg() or m.size > TAILLE_MAX for f in FICHIERS.values()):
             raise Injoignable('Réponse anormale de ce serveur')
         brut = {k: t.extractfile(f).read() for k, f in FICHIERS.items()}
-    return {**{k: v.decode('utf-8', 'surrogateescape') for k, v in brut.items()},
-            'sha': hashlib.sha256(b''.join(brut.values())).hexdigest()}
+    f = {k: v.decode('utf-8', 'surrogateescape') for k, v in brut.items()}
+    f['sha'] = f['contenu'] = hashlib.sha256(b''.join(brut.values())).hexdigest()      # 'sha' : fichiers du serveur ; 'contenu' : les memes, hors pause
+    f['pause'] = any(f'\n{R.PAUSE}' in f[k] for k in ('manuel', 'listes'))
+    if f['pause']:
+        f.update({k: R.retablir(f[k]) for k in ('manuel', 'listes')})
+        f['contenu'] = empreinte_fichiers(f)
+    return f
+
+
+def empreinte_fichiers(f):
+    return hashlib.sha256(b''.join(f[k].encode('utf-8', 'surrogateescape') for k in FICHIERS)).hexdigest()
+
+
+def pour_serveur(f):
+    """Le contenu a ecrire sur les serveurs : sans les blocages pendant une pause."""
+    return {**f, **{k: R.suspendre(f[k]) for k in ('manuel', 'listes')}} if pause_reste() else f
 
 
 def paquet(f):
@@ -360,7 +378,7 @@ def reference(tous):
 def bases():
     tous = lire_tous()
     ok = reference(tous)
-    if len({f['sha'] for f in ok.values()}) > 1:
+    if len({f['contenu'] for f in ok.values()}) > 1:
         raise Refus('Les serveurs sont différents : synchronisez-les d\'abord')
     return tous, next(iter(ok.values()))
 
@@ -396,8 +414,8 @@ def pousser(tous, neuf, action, cibles=None, avant=None):
             historiser('Modifié hors de l\'interface' if dernier else 'État initial', avant, [], True)
     if not autorise(neuf) and any(x['ok'] and autorise(x['f']) for x in tous.values()):
         raise Refus('Cette version n\'autorise aucun réseau : l\'appliquer couperait le DNS à vos appareils')
-    donnees, res, refus = paquet(neuf), [], False
-    sha = hashlib.sha256(b''.join(neuf[k].encode('utf-8', 'surrogateescape') for k in FICHIERS)).hexdigest()
+    reel, res, refus = pour_serveur(neuf), [], False
+    donnees, sha = paquet(reel), empreinte_fichiers(reel)
     for nom in cibles or tous:
         x = tous[nom]
         if refus:
@@ -431,6 +449,10 @@ def cache(s):
     return set(f.read_text().split()) if f.exists() else set()
 
 
+def sans_cache(s):
+    return not (DATA / 'listes' / (s['id'] + '.txt')).exists()
+
+
 def effacer_cache(s):
     (DATA / 'listes' / (s['id'] + '.txt')).unlink(missing_ok=True)
 
@@ -440,7 +462,10 @@ def generer_listes(f, regenerer=False):
     bloques, exceptions = R.lire_blocs(f['manuel'])
     src = sources()
     if src or regenerer:
-        d = set().union(*[cache(s) for s in src if s['active']])
+        actives = [s for s in src if s['active']]
+        d = set().union(*map(cache, actives))
+        if any(sans_cache(s) for s in actives):      # apres une restauration : garder ce que les serveurs bloquent deja
+            d |= set(R.lire_blocs(f['listes'])[0])
     else:
         d = set(R.lire_blocs(f['listes'])[0])
     noms = [n['nom'] for n in R.analyser(f['a'])['noms']] + [z['nom'] for z in R.lire_zones(f['zones'])]
@@ -561,6 +586,65 @@ def appliquer_listes(action):
     return pousser(tous, neuf, action, avant=f)
 
 
+# ---------- pause du blocage ----------
+DUREES = (5, 15, 30, 60)                  # minutes
+REVEIL_PAUSE = threading.Event()
+
+
+def pause_reste():
+    """Secondes avant la fin de la pause, ou 0."""
+    return max(0, lire_json('pause.json', {'fin': 0})['fin'] - time.time())
+
+
+def regler_pause():
+    """Met chaque serveur joignable en pause, ou l'en sort, a partir de son propre contenu : ils peuvent etre differents."""
+    res, change = [], None
+    for nom, x in lire_tous().items():
+        if not x['ok']:
+            res.append({'serveur': nom, 'ok': False, 'message': 'Injoignable : ' + x['erreur']})
+            continue
+        reel = pour_serveur(x['f'])
+        try:
+            if empreinte_fichiers(reel) != x['f']['sha']:
+                ssh(nom, 'appliquer ' + x['f']['sha'], paquet(reel))
+                change = change or x['f']
+            res.append({'serveur': nom, 'ok': True, 'message': 'Appliqué'})
+        except (Rejet, Injoignable) as e:
+            res.append({'serveur': nom, 'ok': False, 'message': str(e)})
+    return res, change
+
+
+def terminer_pause():
+    """-> resultats. Tant qu'un serveur ne l'a pas confirme, pause.json reste et le gardien recommence."""
+    res, change = regler_pause()
+    if change:
+        historiser('Fin de la pause du blocage', change, res)
+    if all(x['ok'] for x in res):
+        (DATA / 'pause.json').unlink(missing_ok=True)
+    return res
+
+
+def gardien_pause():
+    """Remet le blocage a l'heure dite, y compris apres un redemarrage de l'interface ou d'un serveur."""
+    attente = 30
+    while True:
+        REVEIL_PAUSE.clear()
+        reste = pause_reste()
+        if reste or not (DATA / 'pause.json').exists():
+            attente = 30
+            REVEIL_PAUSE.wait(reste or None)
+            continue
+        try:
+            with VERROU:
+                if not pause_reste():
+                    terminer_pause()
+        except Exception as e:
+            print('Fin de la pause :', e, flush=True)
+        if (DATA / 'pause.json').exists():
+            REVEIL_PAUSE.wait(attente)
+            attente = min(attente * 2, 900)
+
+
 # ---------- serveurs racine ----------
 
 def reglage_racine():
@@ -639,7 +723,18 @@ def entretien():
         maj_pays()
 
 
+def mise_a_jour_listes():
+    try:
+        actualiser()
+        with VERROU:
+            appliquer_listes('Mise à jour quotidienne des listes')
+    except Exception as e:
+        print('Mise à jour des listes :', e, flush=True)
+
+
 def planificateur():
+    if any(s['active'] and sans_cache(s) for s in sources()):      # interface restauree
+        mise_a_jour_listes()
     verifier_version()
     while True:
         m = datetime.datetime.now()
@@ -647,13 +742,8 @@ def planificateur():
         if p <= m:
             p += datetime.timedelta(days=1)
         time.sleep(max(1, (p - m).total_seconds()))
-        try:
-            if any(s['active'] for s in sources()):
-                actualiser()
-                with VERROU:
-                    appliquer_listes('Mise à jour quotidienne des listes')
-        except Exception as e:
-            print('Mise à jour des listes :', e, flush=True)
+        if any(s['active'] for s in sources()):
+            mise_a_jour_listes()
         try:
             entretien()
         except Exception as e:
@@ -969,7 +1059,7 @@ def filtrer(r, moi):
     if not {'noms', 'inverse'} <= voit:
         r.update(fichier='', fichier_sha='')
     if 'blacklist' not in voit:
-        r.update(bloques=[], exceptions=[], nb_listes=0, sources=[])
+        r.update(bloques=[], exceptions=[], nb_listes=0, sources=[], pause=0, en_pause=[])
     if 'zones' not in voit:
         r['zones'] = []
     if 'reseaux' not in voit:
@@ -986,7 +1076,11 @@ def tout():
     ok = {n: x['f'] for n, x in tous.items() if x['ok']}
     r = {'jeton': session['jeton'], 'sources': sources(), 'heure': HEURE, 'version': VERSION, 'mdp_env': bool(os.environ.get('MOT_DE_PASSE')), 'commande': commande(),
          'serveurs': [{'nom': n, 'adresse': s['hote'], 'port': s['port'], 'ok': x['ok'], 'erreur': x.get('erreur', '')} for n, x in tous.items() if (s := SERVEURS.get(n))],
-         'ecart': None, 'zones': [], 'reseaux': [], 'docker': '', 'noms': [], 'ptr': [], 'fichier': '', 'bloques': [], 'exceptions': [], 'nb_listes': 0}
+         'ecart': None, 'zones': [], 'reseaux': [], 'docker': '', 'noms': [], 'ptr': [], 'fichier': '', 'bloques': [], 'exceptions': [], 'nb_listes': 0,
+         'pause': round(pause_reste()), 'en_pause': [n for n, f in ok.items() if f.get('pause')]}
+    if r['en_pause'] and not r['pause'] and not (DATA / 'pause.json').exists():      # serveur copie ou revenu avec d'anciens fichiers
+        ecrire_json('pause.json', {'fin': 0})
+        REVEIL_PAUSE.set()
     if not ok:
         return filtrer(r, g.moi)
     n0, f = next(iter(ok.items()))
@@ -998,7 +1092,7 @@ def tout():
     r['zones'], r['reseaux'] = R.lire_zones(f['zones']), R.lire_reseaux(f['reseaux'])
     if r['reseaux'] and R.est_ip(IP_DOCKER) and not R.acces_de(r['reseaux'], IP_DOCKER).startswith('allow'):
         r['docker'] = IP_DOCKER
-    autres = [(n, v) for n, v in ok.items() if v['sha'] != f['sha']]
+    autres = [(n, v) for n, v in ok.items() if v['contenu'] != f['contenu']]
     if autres:
         n1, v = autres[0]
         lignes = []
@@ -1161,35 +1255,82 @@ def blocage():
     return modifier(debut + ', '.join(noms[:3]) + (f' et {len(noms) - 3} autres' if len(noms) > 3 else ''), f)
 
 
+@app.get('/api/catalogue')
+def catalogue():
+    deja = {s['url'] for s in sources()}
+    return jsonify([{'id': k, 'groupe': g_, 'nom': nom, 'url': url, 'nombre': n, 'texte': texte, 'deja': url in deja} for k, (g_, nom, url, n, texte) in L.CATALOGUE.items()])
+
+
+@app.post('/api/pause')
+def pause():
+    """minutes : duree de la pause, ou 0 pour bloquer a nouveau tout de suite."""
+    m = corps().get('minutes')
+    if isinstance(m, bool) or m not in (0, *DUREES):
+        raise Refus('Demande invalide')
+    with VERROU:
+        ecrire_json('pause.json', {'fin': time.time() + 60 * m if m else 0})
+        if not m:
+            res = terminer_pause()
+        else:
+            res, change = regler_pause()
+            ok = any(x['ok'] for x in res)
+            ecrire_json('pause.json', {'fin': time.time() + 60 * m if ok else 0})
+            if change:
+                historiser(f'Blocage en pause pour {m} minutes', change, res)
+        REVEIL_PAUSE.set()
+        if not any(x['ok'] for x in res):
+            raise Refus(' ; '.join(f"{x['serveur']} : {x['message']}" for x in res))
+        return jsonify(resultats=res)
+
+
+def nouvelle_source(url, nom):
+    if any(s['url'] == url for s in sources()):
+        raise Refus('Cette liste est déjà présente')
+    s = {'id': secrets.token_hex(6), 'nom': nom, 'url': url, 'active': True, 'nombre': 0, 'date': '', 'erreur': '', 'public': g.moi['role'] != 'admin'}
+    return s
+
+
+def telecharger_neuve(s):
+    """-> '' ou la cause de l'echec."""
+    try:
+        s['nombre'] = telecharger(s)
+        s['date'] = datetime.datetime.now().isoformat(timespec='seconds')
+        return ''
+    except Refus as e:
+        return str(e)
+    except Exception as e:
+        return 'Téléchargement impossible' + ('' if s['public'] else f' : {e}')
+
+
 @app.post('/api/sources')
 def source():
+    """url et nom : s'abonner ; ajouter : listes du catalogue ; id, avec active ou supprimer : changer un abonnement."""
     c = corps()
     bases()                               # inutile de telecharger si rien ne peut etre applique
-    neuve = None
+    neuves = []
     if c.get('url'):
         url = str(c['url']).strip()
         if not re.fullmatch(r'https?://[^\s"\']{3,500}', url):
             raise Refus('Adresse invalide : elle doit commencer par https://')
-        neuve = {'id': secrets.token_hex(6), 'nom': str(c.get('nom') or '').strip()[:60] or url.split('/')[2], 'url': url,
-                 'active': True, 'nombre': 0, 'date': '', 'erreur': '', 'public': g.moi['role'] != 'admin'}
-        if any(s['url'] == url for s in sources()):
-            raise Refus('Cette liste est déjà présente')
-        try:
-            neuve['nombre'] = telecharger(neuve)
-        except Refus:
-            raise
-        except Exception as e:
-            raise Refus('Téléchargement impossible' + ('' if neuve['public'] else f' : {e}')) from e
-        neuve['date'] = datetime.datetime.now().isoformat(timespec='seconds')
+        neuves = [nouvelle_source(url, str(c.get('nom') or '').strip()[:60] or url.split('/')[2])]
+    elif c.get('ajouter'):
+        if not set(c['ajouter']) <= set(L.CATALOGUE):
+            raise Refus('Liste introuvable')
+        neuves = [nouvelle_source(L.CATALOGUE[k][2], L.CATALOGUE[k][1]) for k in dict.fromkeys(c['ajouter'])]
+    rates = [(s, e) for s, e in zip(neuves, POOL_LENT.map(telecharger_neuve, neuves)) if e]
+    if rates:                             # tout ou rien
+        for s in neuves:
+            effacer_cache(s)
+        raise Refus(rates[0][1] if len(neuves) == 1 else ' ; '.join(f"{s['nom']} : {e}" for s, e in rates))
     with VERROU:
         avant = sources()
         src = [dict(s) for s in avant]
-        s = neuve or next((s for s in src if s['id'] == c.get('id')), None)
-        if not s:
+        s = None if neuves else next((s for s in src if s['id'] == c.get('id')), None)
+        if not neuves and not s:
             raise Refus('Liste introuvable')
-        if neuve:
-            src.append(s)
-            action = f"Ajout de la liste {s['nom']}"
+        if neuves:
+            src += neuves
+            action = f"Ajout de la liste {neuves[0]['nom']}" if len(neuves) == 1 else f"Ajout des listes {', '.join(x['nom'] for x in neuves)}"
         elif c.get('supprimer'):
             src.remove(s)
             action = f"Suppression de la liste {s['nom']}"
@@ -1201,10 +1342,10 @@ def source():
             res = appliquer_listes(action)
         except Refus:
             ecrire_json('sources.json', avant)
-            if neuve:
-                effacer_cache(s)
+            for x in neuves:
+                effacer_cache(x)
             raise
-        if c.get('supprimer') and not neuve:
+        if c.get('supprimer') and not neuves:
             effacer_cache(s)
         return jsonify(resultats=res)
 
@@ -1227,7 +1368,7 @@ def synchroniser():
         if n not in tous or not tous[n]['ok']:
             raise Refus('Serveur source injoignable')
         for m, x in tous.items():
-            if m != n and x['ok'] and x['f']['sha'] != tous[n]['f']['sha']:
+            if m != n and x['ok'] and x['f']['contenu'] != tous[n]['f']['contenu']:
                 historiser(f'Version de {m} avant synchronisation', x['f'], [])
         return jsonify(resultats=pousser(tous, tous[n]['f'], f'Synchronisation depuis {n}', [m for m in tous if m != n]))
 
@@ -1265,6 +1406,7 @@ def tester():
         locaux = {R.cle(n['nom']): n for n in R.analyser(f['a'])['noms']}
         b, e = map(set, R.lire_blocs(f['manuel']))
         l = set(R.lire_blocs(f['listes'])[0])
+        pause = f.get('pause')
         for p in R.parents(q):          # la zone la plus precise l'emporte
             if p in locaux and (p == R.cle(q) or locaux[p]['type'] == 'redirect'):
                 origine = {'genre': 'local', 'texte': f'Nom local ({p})'}
@@ -1280,6 +1422,8 @@ def tester():
             else:
                 continue
             break
+        if pause and origine['genre'] == 'bloque':
+            origine = {'genre': 'public', 'texte': 'Blocage en pause : ce nom sera de nouveau bloqué ensuite'}
     elif ip:
         z = next((zones[p] for p in R.parents(demandes[0][0].to_text()) if p in zones), None)
         origine = {'genre': 'inverse', 'texte': 'Résolution inverse' + (f", demandée à {', '.join(z['adresses'])}" if z else '')}
@@ -1610,7 +1754,7 @@ def relever_pays():
 @app.get('/api/interface')
 def interface():
     x = reglage_interface()
-    return jsonify(langue=x['langue'], auto=x['auto'], verifie=x['verifie'], version=VERSION, nouvelle=nouvelle_version())
+    return jsonify(langue=x['langue'], auto=x['auto'], verifie=x['verifie'], version=VERSION, nouvelle=nouvelle_version(), sauvegarde=lire_json('derniere-sauvegarde.json', ''))
 
 
 @app.post('/api/interface')
@@ -1625,6 +1769,78 @@ def interface_agir():
         x = reglage_interface()
         ecrire_json('interface.json', {**x, 'langue': c.get('langue', x['langue']), 'auto': bool(c.get('auto', x['auto']))})
     return interface()
+
+
+# ---------- sauvegarde et restauration ----------
+
+def sauvegarder_vers(mdp):
+    d = datetime.datetime.now().isoformat(timespec='seconds')
+    with VERROU, VERROU_COMPTES:
+        x = S.creer(DATA, mdp, VERSION, d, SERVEURS)
+    ecrire_json('derniere-sauvegarde.json', d)
+    return x
+
+
+@app.post('/api/sauvegarde')
+def sauvegarder():
+    """actuel : mot de passe du compte ; code : celui qui protegera le fichier."""
+    c = corps()
+    if non := essai_mdp(g.moi['nom'], str(c.get('actuel', ''))):
+        return non
+    x = sauvegarder_vers(str(c.get('code', '')))
+    noter(f"{g.moi['nom']} a téléchargé une sauvegarde depuis {request.remote_addr}")
+    return jsonify(nom=f'unbound-gui-{datetime.date.today()}.sauvegarde', fichier=base64.b64encode(x).decode())
+
+
+@app.post('/api/restauration')
+def restaurer():
+    """Remplace comptes, reglages, historique et cles par ceux de la sauvegarde, puis relance l'interface."""
+    c = corps()
+    if non := essai_mdp(g.moi['nom'], str(c.get('actuel', ''))):
+        return non
+    try:
+        brut = base64.b64decode(str(c.get('fichier', '')), validate=True)
+    except ValueError:
+        raise Refus('Ce fichier n\'est pas une sauvegarde de l\'interface') from None
+    m, fichiers = S.ouvrir(brut, str(c.get('code', '')), VERSION)
+    try:
+        serveurs = dict(serveur_valide(n, s['hote'], s['port']) for n, s in json.loads(fichiers['serveurs.json']).items())
+        if not serveurs or not fichiers['motdepasse'].startswith(b'scrypt:'):
+            raise ValueError
+    except (Refus, ValueError, KeyError, TypeError, AttributeError):
+        raise Refus('Sauvegarde incomplète ou illisible') from None
+    if 'https.json' in fichiers and not request.is_secure:      # autre machine : ne pas envoyer tout le monde vers une adresse qui n'y repond peut-etre pas
+        fichiers['https.json'] = json.dumps({**json.loads(fichiers['https.json']), 'redirige': False}, ensure_ascii=False).encode()
+    noter(f"{g.moi['nom']} a restauré la sauvegarde du {m['date']} depuis {request.remote_addr}")
+    threading.Timer(1, remplacer_donnees, (fichiers,)).start()      # laisse partir la reponse
+    return jsonify(date=m['date'], comptes=[PRINCIPAL, *sorted(json.loads(fichiers.get('utilisateurs.json', b'{}')))])
+
+
+def remplacer_donnees(fichiers):
+    with VERROU, VERROU_COMPTES:
+        prets = DATA / '.restauration'
+        shutil.rmtree(prets, ignore_errors=True)
+        for nom, c in fichiers.items():
+            f = prets / nom
+            f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with open(os.open(f, os.O_WRONLY | os.O_CREAT, 0o600), 'wb') as s:
+                s.write(c)
+                s.flush()
+                os.fsync(s.fileno())
+        for f in [DATA / n for n in S.SIMPLES] + list((DATA / 'historique').glob('*.json')) + list((DATA / 'listes').glob('*.txt')):
+            if str(f.relative_to(DATA)) not in fichiers:
+                f.unlink(missing_ok=True)
+        for nom in fichiers:
+            (DATA / nom).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.replace(prets / nom, DATA / nom)
+        shutil.rmtree(prets, ignore_errors=True)
+        ecrire('secret', secrets.token_hex(32))      # ferme toutes les sessions
+        relancer()
+
+
+def relancer():
+    print('Sauvegarde restaurée : redémarrage', flush=True)
+    os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
 @app.get('/api/racine')
@@ -2001,7 +2217,7 @@ def lire_les_deux(s, s2, r):
 def dhcp():
     """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
     s, s2 = lire_json('dhcp.json', None), lire_json('dhcp_secours.json', None)
-    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': [], 'interfaces': [], 'reglable': False, 'dns_geres': [], 'relais': [], 'secours': None}
+    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': [], 'interfaces': [], 'reglable': False, 'dns_geres': [], 'relais': [], 'secours': None, 'occupation': []}
     if not s:
         return jsonify(r)
     try:
@@ -2022,6 +2238,7 @@ def dhcp():
             c = {k: c4[k] + c6[k] for k in c4}
             baux = H.lire_baux(x['baux4']) + H.lire_baux6(x['baux6'])
         r['appareils'] = H.appareils(c, baux)
+        r['occupation'] = H.occupation(c, baux, [v for v, d in brut['versions'].items() if d.get('note')] if r['type'] == 'kea' else ())
         if r['type'] == 'kea':
             r['reseaux'], r['interfaces'] = H.reseaux_kea(brut), brut.get('interfaces', [])
             r['relais'] = H.adresses_relais(brut)
@@ -2035,7 +2252,7 @@ def dhcp():
         ok = [x['f'] for x in lire_tous().values() if x['ok']]
         noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok and 'noms' in g.moi['pages'] else {}
         geres = adresses_dns()
-        r['alertes'], r['dns_geres'] = H.alertes(c, noms, geres, baux, r['type'] == 'kea'), list(geres)
+        r['alertes'], r['dns_geres'] = [p['texte'] for p in r['occupation'] if p['texte']] + H.alertes(c, noms, geres, baux, r['type'] == 'kea'), list(geres)
         x = r['secours']
         if x and x['lie']:
             r['alertes'][:0] = [x['texte']] * (x['niveau'] in ('alerte', 'erreur')) + ['Le serveur DHCP de secours n\'a pas les derniers changements.' + (' Ouvrez Administration, puis « Recopier maintenant ».' if g.moi['role'] == 'admin' else ' Prévenez un administrateur.')] * (x['a_jour'] is False)
@@ -2617,11 +2834,19 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['commande']:
         print(commande())
         sys.exit()
+    if sys.argv[1:] == ['sauvegarde']:
+        SERVEURS = lire_json('serveurs.json', None) or serveurs_env()
+        try:
+            sys.stdout.buffer.write(sauvegarder_vers(sys.stdin.readline().rstrip('\n')))
+        except Refus as e:
+            sys.exit(str(e))
+        sys.exit()
     if sys.argv[1:2] == ['https']:
         commande_https(sys.argv[2:])
         sys.exit()
     preparer()
     threading.Thread(target=planificateur, daemon=True).start()
+    threading.Thread(target=gardien_pause, daemon=True).start()
     if MESURE:
         threading.Thread(target=releveur, daemon=True).start()
     print('À lancer en root sur chaque serveur Unbound :\n' + commande(), flush=True)

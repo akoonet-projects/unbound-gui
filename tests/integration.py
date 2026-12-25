@@ -360,6 +360,18 @@ assert lea.get('/api/tester?nom=hugo.exemple.fr').status_code == 200 and hugo.ge
 assert c.get('/api/historique').json[0]['par'] == 'hugo'
 print('Utilisateurs : OK')
 
+# Pause du blocage : le vrai Unbound repond de nouveau, puis bloque encore, sans rien perdre
+post('blocage', liste='bloques', ajouter=['example.com'])
+fichiers = [Path('/etc/unbound') / A.FICHIERS[k] for k in ('manuel', 'listes')]
+avant = [x.read_bytes() for x in fichiers]
+assert reponse('www.example.com')[0] == 'NXDOMAIN'
+post('pause', minutes=5)
+assert reponse('www.example.com')[0] != 'NXDOMAIN' and c.get('/api/tout').json['en_pause'] == ['dns1']
+post('pause', minutes=0)
+assert reponse('www.example.com')[0] == 'NXDOMAIN' and [x.read_bytes() for x in fichiers] == avant and c.get('/api/tout').json['en_pause'] == []
+post('blocage', liste='bloques', retirer=['example.com'])
+print('Pause : OK')
+
 # Redemarrage : nouveau processus ; refuse sans rien arreter si la configuration est invalide
 pid = lambda: subprocess.run(['pidof', 'unbound'], capture_output=True, text=True).stdout.split()  # noqa: E731
 avant = pid()

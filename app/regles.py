@@ -267,6 +267,20 @@ def ecrire_blocs(bloques, exceptions=()):
     return '\n'.join(l) + '\n'
 
 
+# Pendant une pause, chaque blocage est mis en commentaire dans les fichiers des serveurs : rien n'est perdu,
+# meme si l'interface disparait. L'agent accepte les commentaires.
+PAUSE = '#pause# '
+A_SUSPENDRE = re.compile(r'^(?=local-zone: "[^"\n]+" always_nxdomain$)', re.M)
+
+
+def suspendre(texte):
+    return A_SUSPENDRE.sub(PAUSE, texte)
+
+
+def retablir(texte):
+    return re.sub('^' + re.escape(PAUSE), '', texte, flags=re.M)
+
+
 def compacter(domaines, exclus=(), deja=()):
     """Retire les exclus et les sous-domaines deja couverts par un parent."""
     exclus, deja = set(exclus), set(deja)
