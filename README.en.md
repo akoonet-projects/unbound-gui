@@ -6,11 +6,12 @@
 
 A web interface to manage several Unbound DNS servers at once: local names, domain blocking, zone forwarding, allowed networks and statistics. The interface is available in English and French.
 
-![Local names](docs/screenshots/en/noms-locaux.png)
+![Home](docs/screenshots/en/accueil.png)
 
 ## Contents
 
 - [Features](#features)
+- [The six pages](#the-six-pages)
 - [Disclaimer](#disclaimer)
 - [Installation](#installation)
 - [Adding a server](#adding-a-server)
@@ -39,17 +40,18 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Reverse lookups**: find a name from an IP address.
 - **DHCP** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations, IPv4 and IPv6 ranges, VLANs and a backup server.
 - **Blocking pause**: suspend blocking for 5 minutes to 1 hour to check a site. It resumes by itself.
-- **Blocklist**: block a domain by hand, pick from well-known lists (HaGeZi, OISD, StevenBlack, red.flag.domains) or give the address of another one, add exceptions. Lists are updated every night.
+- **Blocking**: block a domain by hand, pick from well-known lists (HaGeZi, OISD, StevenBlack, red.flag.domains) or give the address of another one, add exceptions. Lists are updated every night.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
 - **Statistics**: queries, cache, failures, DNSSEC and query types over 24 hours, 7 or 30 days, activity by hour and day of the week, with an endpoint for Prometheus or Zabbix.
 - **Requested sites** (off by default): the most requested and most blocked sites, with or without per-device detail, and a world map of the servers.
 - **Test a name**: see what each server answers and which rule blocks a name.
+- **Search**: a single field, at the top, finds a name, an address, a device or a blocked domain.
 - **Synchronisation**: if the servers differ, the interface shows the difference and asks which version to keep.
 - **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked. Reload or restart the DHCP server.
 - **History**: see who changed what, compare and restore an earlier version.
 - **HTTPS**: give the interface a name, with a Let's Encrypt certificate renewed automatically, or your own.
-- **Network plan**: every address of your networks, device records, newcomers and wake-up.
+- **Devices and addresses**: every address of your networks, device records, newcomers and wake-up.
 - **Automatic names**: each DHCP reservation creates its local name, in a separate list.
 - **Languages**: English and French. The interface follows your browser, or the language chosen by an administrator.
 - **Backup**: download an encrypted file of the interface, to start again on another machine.
@@ -59,6 +61,21 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 Every change goes through `unbound-checkconf`. If Unbound rejects it or fails to reload, the previous version is put back.
 
 ![Statistics](docs/screenshots/en/statistiques.png)
+
+## The six pages
+
+| Page | What you do there |
+|---|---|
+| **Home** | See whether everything works and what needs your attention, pause blocking, test a name |
+| **Network** | Devices, addresses, networks and DHCP ranges |
+| **Names** | Local and automatic names, reverse lookups, forwarding |
+| **Blocking** | Lists, your blocked domains and your exceptions |
+| **Activity** | Statistics, requested sites, history of changes |
+| **Settings** | Servers, users and allowed networks, then the interface: HTTPS, language, version, backup |
+
+Each user only sees the pages they have access to.
+
+![Search](docs/screenshots/en/recherche.png)
 
 ## Disclaimer
 
@@ -79,7 +96,7 @@ cd unbound-gui
 ./install.sh
 ```
 
-The script asks for the addresses of your Unbound servers and a password for the `admin` account, starts the interface, then prints the command for step 2. Its messages, like those of the other scripts, are in French; the Administration tab shows the same command in English.
+The script asks for the addresses of your Unbound servers and a password for the `admin` account, starts the interface, then prints the command for step 2. Its messages, like those of the other scripts, are in French; Settings > Servers shows the same command in English.
 
 **2. On each Unbound server, as root**
 
@@ -89,7 +106,7 @@ Back up the configuration first:
 cp -a /etc/unbound /root/unbound.backup
 ```
 
-Then paste the command printed by `install.sh`, also shown in the Administration tab. It looks like this:
+Then paste the command printed by `install.sh`, also shown in Settings > Servers. It looks like this:
 
 ```bash
 d=$(mktemp -d) && curl -fsSo $d/l.tar http://192.168.1.10:8053/liaison.tar && echo "CHECKSUM  $d/l.tar" | sha256sum -c --quiet && tar -xf $d/l.tar -C $d && bash $d/setup.sh "ssh-ed25519 AAAA... unbound-gui" 192.168.1.10
@@ -106,7 +123,7 @@ If that server cannot reach the interface on port 8053, copy the `server/` folde
 ## Adding a server
 
 1. Install Unbound and SSH on the new server: `apt install unbound openssh-server curl`.
-2. In the Administration tab, click “Add a server”.
+2. In Settings > Servers, click “Add a server”.
 3. Choose its settings, then run the command shown as root:
 
 | Choice | Result |
@@ -130,7 +147,7 @@ Optional, for IPv4 and IPv6:
 
 If both are installed, the agent picks Kea as soon as it is running. To connect your server:
 
-1. In the Administration tab, Servers section, click “Connect a DHCP server” and enter its address.
+1. In Settings > Servers, click “Connect a DHCP server” and enter its address.
 2. Run the command shown, as root, on the DHCP server.
 
 You get:
@@ -145,11 +162,11 @@ The device list is read each time it is shown and is not stored by the interface
 
 ### Watching range usage
 
-The DHCP tab shows, for each range, the addresses in use out of the total: current leases and the reservations inside it. From 85%, a warning is displayed, also when administrators open the interface. Very large IPv6 ranges only show the number of addresses in use.
+The Network > Networks and ranges page shows, for each range, the addresses in use out of the total: current leases and the reservations inside it. From 85%, a warning is displayed, also on the Home page. Very large IPv6 ranges only show the number of addresses in use.
 
 ### Managing Kea reservations
 
-In the DHCP tab, “Reserve” fixes the address of a device that is already connected. “Add a reservation”, “Edit” and “Delete” do the rest. The address may be inside a dynamic range: Kea will not give it to any other device.
+In Network > Devices, click a device, then “Reserve” to fix its address. Its record then lets you edit or delete the reservation. “Add a reservation” is in the “More” menu. The address may be inside a dynamic range: Kea will not give it to any other device.
 
 ![Reservation](docs/screenshots/en/reservation.png)
 
@@ -161,7 +178,7 @@ In the DHCP tab, “Reserve” fixes the address of a device that is already con
 
 ### Managing Kea networks, ranges and VLANs
 
-In the Administration tab, Servers section, “Networks and ranges” lists the networks served by Kea. An administrator can add, edit or delete them, in IPv4, IPv6 or both: ranges, gateway, DNS servers, domain and lease time.
+The Network > Networks and ranges page lists the networks served by Kea. An administrator can add, edit or delete them, in IPv4, IPv6 or both: ranges, gateway, DNS servers, domain and lease time.
 
 ![A VLAN's network](docs/screenshots/en/vlan.png)
 
@@ -180,7 +197,7 @@ Good to know:
 
 ### Reloading or restarting DHCP
 
-Changes made in the interface take effect by themselves. If you edit the DHCP server's files by hand, two buttons apply them, in the Administration tab, under Servers:
+Changes made in the interface take effect by themselves. If you edit the DHCP server's files by hand, two actions apply them, in Settings > Servers, “More” menu of the DHCP server:
 
 - **Reload** (Kea only): Kea reads its configuration again without stopping.
 - **Restart** (Kea and ISC dhcpd): the service stops and starts again, within a few seconds. If it was stopped, it is started.
@@ -202,7 +219,7 @@ You need a second machine with Kea 2.0 or later:
 
 Then:
 
-1. In Administration, under Servers, click “Add a backup server”.
+1. In Settings > Servers, click “Add a backup server”.
 2. Run the displayed command on that machine, as root.
 3. Click “Activate the backup”. If the link cannot be established, everything is put back as it was.
 4. If a firewall or a switch relays DHCP, enter both servers there.
@@ -229,14 +246,14 @@ rm -rf /var/lib/unbound-gui-dhcp
 
 ## Network plan
 
-The Network plan tab gathers what the interface knows about each address: DHCP, local names and what you record yourself.
+The Network page gathers what the interface knows about each address: DHCP, local names and what you record yourself.
 
 ![Address plan](docs/screenshots/en/plan.png)
 
 - **Addresses**: one cell per address. Your DHCP networks are already there; add the others by hand, with their site and VLAN (IPv4, /16 at most). In IPv6, only known addresses are listed.
 - **First free address** opens the record of an available address, preferably outside the DHCP ranges. You can record it, reserve it in Kea and name it in one go.
 - **Devices**: name, vendor, location, notes, first and last seen. The vendor comes from the public IEEE registry, included in the application. Many phones use a random MAC address, which hides it.
-- **New devices**: MAC addresses that your DHCP had never seen. Their number is shown in the tab. On the first reading, every device present is considered known.
+- **New devices**: MAC addresses that your DHCP had never seen. Their number is shown in the menu and on the Home page. On the first reading, every device present is considered known.
 
 ![New devices](docs/screenshots/en/plan-nouveaux.png)
 
@@ -248,7 +265,7 @@ The interface reads DHCP every 5 minutes. It does not see a device with a static
 
 ### Automatic names
 
-In the Local names tab, below your own names, “Automatic names” creates a name and a reverse lookup for each DHCP reservation. Choose one domain per network: with `home.lan`, the reservation “nas” gives `nas.home.lan`.
+In Names > Local names, below your own names, “Automatic names” creates a name and a reverse lookup for each DHCP reservation. Choose one domain per network: with `home.lan`, the reservation “nas” gives `nas.home.lan`.
 
 ![Automatic names](docs/screenshots/en/noms-automatiques.png)
 
@@ -259,7 +276,7 @@ In the Local names tab, below your own names, “Automatic names” creates a na
 
 ## Name and HTTPS certificate
 
-The interface can be opened with a full name and over HTTPS, for example `https://dns.example.com`. Everything is set in the Administration tab, under “HTTPS access”, with an administrator account.
+The interface can be opened with a full name and over HTTPS, for example `https://dns.example.com`. Everything is set in Settings > Interface, “Name and HTTPS certificate”, with an administrator account.
 
 ![HTTPS access](docs/screenshots/en/acces.png)
 
@@ -293,7 +310,7 @@ docker compose exec unbound-gui python app.py https --libre
 
 ### Choosing lists
 
-In the Blocklist tab, “Subscribe to lists” offers about fifteen of them: ads and tracking, security, content to forbid. For ads, one is enough. “Another list” accepts any address in hosts, AdBlock, dnsmasq, Unbound or RPZ format, or with one domain per line.
+In Blocking > Lists, “Subscribe to lists” offers about fifteen of them: ads and tracking, security, content to forbid. For ads, one is enough. “Another list” accepts any address in hosts, AdBlock, dnsmasq, Unbound or RPZ format, or with one domain per line.
 
 ![Lists offered](docs/screenshots/en/catalogue.png)
 
@@ -302,7 +319,7 @@ In the Blocklist tab, “Subscribe to lists” offers about fifteen of them: ads
 
 ### Pausing blocking
 
-A site no longer works? “Pause”, in the Blocklist tab, suspends all blocking for 5, 15, 30 or 60 minutes, on every server. If the site then works, add an exception for it.
+A site no longer works? “Pause”, on the Home or Blocking page, suspends all blocking for 5, 15, 30 or 60 minutes, on every server. If the site then works, add an exception for it.
 
 ![Blocking paused](docs/screenshots/en/pause.png)
 
@@ -317,14 +334,14 @@ git pull
 ./install.sh
 ```
 
-Administrators see a banner when a new version is published. The Administration tab, Interface section, shows the installed version, lets you check at once and turn off the daily check. The interface only asks GitHub for the latest version number: it sends nothing from your installation and never installs anything by itself.
+Administrators see a banner when a new version is published. The Settings > Interface page shows the installed version, lets you check at once and turn off the daily check. The interface only asks GitHub for the latest version number: it sends nothing from your installation and never installs anything by itself.
 
 ![New version announced](docs/screenshots/en/nouvelle-version.png)
 
 Your settings (`.env`) and data are kept.
 
 > [!WARNING]
-> **The agent has changed since version 2026.12.9.** Then run the command from the Administration tab again on **each Unbound server**. The agent changed again in 2026.12.11, to fix a security flaw: if you are coming from a version older than that one, run the command again, even if you already did so for 2026.12.9.
+> **The agent has changed since version 2026.12.9.** Then run the command from Settings > Servers again on **each Unbound server**. The agent changed again in 2026.12.11, to fix a security flaw: if you are coming from a version older than that one, run the command again, even if you already did so for 2026.12.9.
 
 The agent changes again with device wake-up. Without the new agent, everything else keeps working.
 
@@ -332,7 +349,7 @@ Since 2026.12.13, you no longer have to remember this: `install.sh` and the inte
 
 ## Backup and restore
 
-In the Administration tab, Interface section, “Download a backup” gives you a file encrypted with a password of your choice. Keep the file and this password somewhere other than on the Docker server.
+In Settings > Interface, “Download a backup” gives you a file encrypted with a password of your choice. Keep the file and this password somewhere other than on the Docker server.
 
 ![Backup](docs/screenshots/en/sauvegarde.png)
 
@@ -345,10 +362,10 @@ In the Administration tab, Interface section, “Download a backup” gives you 
 **To start again on another machine**:
 
 1. Install the interface with `./install.sh`. The answers you give will be replaced.
-2. In Administration, Interface section, click “Restore”. The interface restarts, with the accounts and passwords of the backup.
-3. If the machine's IP address has changed, run the command from the Administration tab again on each Unbound and DHCP server: they only accept the old address.
+2. In Settings > Interface, click “Restore”. The interface restarts, with the accounts and passwords of the backup.
+3. If the machine's IP address has changed, run the command from Settings > Servers again on each Unbound and DHCP server: they only accept the old address.
 
-Restoring does not change your DNS and DHCP servers. If one of them has lost its content, take back a version in the History tab.
+Restoring does not change your DNS and DHCP servers. If one of them has lost its content, take back a version in Activity > History.
 
 **For regular backups**, write the password in a file readable by root only, then add this command to a scheduled task on the Docker server, in the installation folder:
 
@@ -362,7 +379,7 @@ In `.env`, then `docker compose up -d` to apply them:
 
 | Setting | Purpose |
 |---|---|
-| `SERVEURS` | servers at first start; afterwards they are managed in the Administration tab. `name=address`, separated by commas (`name=address@port` if SSH is not on port 22) |
+| `SERVEURS` | servers at first start; afterwards they are managed in Settings > Servers. `name=address`, separated by commas (`name=address@port` if SSH is not on port 22) |
 | `PORT_WEB` | port of the interface, 8053 by default |
 | `PORT_HTTPS` | HTTPS port, used once a certificate is installed, 8443 by default |
 | `IP_DOCKER` | address of the Docker server, the only one allowed to use the SSH key |
@@ -374,7 +391,7 @@ In `.env`, then `docker compose up -d` to apply them:
 
 ## Requested sites and privacy
 
-This feature is set at the bottom of the Statistics tab:
+This feature is set in Activity > Requested sites, “Configure” button:
 
 | Mode | What is recorded |
 |---|---|
@@ -384,7 +401,7 @@ This feature is set at the bottom of the Statistics tab:
 
 In “Sites and devices” mode, click a site to see which devices requested it and how many times, or click a device to see its sites.
 
-The tab also shows:
+The page also shows:
 
 - **By domain or by site**: all subdomains grouped together, or listed separately.
 - **Failed**: names that do not exist and names ending in an error, with the devices requesting them. Useful to find a misconfigured device.
@@ -410,7 +427,7 @@ That log exists on each server independently of the interface: turning the featu
 
 ## Root servers
 
-The Administration tab shows the date of each server's root server list (`root.hints`) and can update it, on demand or every month. It comes from [InterNIC](https://www.internic.net/domain/named.root), is checked, then loaded by Unbound; if rejected, the previous one is put back. If `root-hints` is not set, Unbound uses its built-in list and there is nothing to do.
+The Settings > Servers page shows the date of each server's root server list (`root.hints`) and can update it, on demand or every month. It comes from [InterNIC](https://www.internic.net/domain/named.root), is checked, then loaded by Unbound; if rejected, the previous one is put back. If `root-hints` is not set, Unbound uses its built-in list and there is nothing to do.
 
 ## Prometheus, Grafana and Zabbix
 
@@ -430,7 +447,7 @@ In Zabbix, use an HTTP agent item on `/metrics` with the header `Authorization: 
 
 ## Users and passwords
 
-The password chosen at installation belongs to the main account, `admin`. It is always an administrator and cannot be deleted. The Administration tab, Users section, visible to administrators, creates other accounts:
+The password chosen at installation belongs to the main account, `admin`. It is always an administrator and cannot be deleted. The Settings > Access page, visible to administrators, creates other accounts:
 
 | Permissions | What the account can do |
 |---|---|
@@ -456,12 +473,14 @@ Only hashes (scrypt) are kept, in the `donnees` volume: no password is in `.env`
 
 ## Screenshots
 
-| Blocklist | Test a name |
+| Local names | My domains |
 |---|---|
-| ![Blocklist](docs/screenshots/en/blacklist.png) | ![Test a name](docs/screenshots/en/tester.png) |
+| ![Local names](docs/screenshots/en/noms-locaux.png) | ![My domains](docs/screenshots/en/domaines.png) |
+| **Blocking lists** | **Test a name** |
+| ![Blocking lists](docs/screenshots/en/blacklist.png) | ![Test a name](docs/screenshots/en/tester.png) |
 | **Forwarding** | **Allowed networks** |
 | ![Forwarding](docs/screenshots/en/redirections.png) | ![Allowed networks](docs/screenshots/en/reseaux.png) |
-| **Servers that differ** | **Connecting a server** |
+| **Servers that differ** | **Servers** |
 | ![Difference](docs/screenshots/en/ecart.png) | ![Servers](docs/screenshots/en/serveurs.png) |
 | **Users** | **Local names, read-only** |
 | ![Users](docs/screenshots/en/utilisateurs.png) | ![Read-only](docs/screenshots/en/lecture-seule.png) |
@@ -537,7 +556,7 @@ A banned address loses access to every container on that server. To release it: 
 | SSH key rejected | Run the step 2 command again. Check `AllowUsers` in `sshd_config` and the `IP_DOCKER` value. |
 | Connection failure | Allow SSH from the Docker server to the Unbound server, firewalls included. |
 | `unbound-control` does not answer | Add the `remote-control` block printed by the script, then restart Unbound. |
-| “NO ANSWER” or REFUSED in Test a name | Allow the Docker server's address in the Allowed networks tab. |
+| “NO ANSWER” or REFUSED in Test a name | Allow the Docker server's address in Settings > Access. |
 | No statistics by type | Add `extended-statistics: yes` to `unbound.conf`. |
 | Too many SSH connections in your logs | Raise `MESURE_MINUTES`: each reading opens one connection. |
 

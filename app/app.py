@@ -317,7 +317,7 @@ def ssh_vers(s, compte, commande, entree=b''):
     err = re.sub(r'^ssh: (connect to host \S+ port \d+|Could not resolve hostname \S+): ', 'Connexion SSH impossible : ', err.decode(errors='replace').strip(), flags=re.M)
     if code == 255:
         if 'Permission denied' in err:
-            err = 'Clé SSH refusée : lancez sur ce serveur la commande de l\'onglet Administration'
+            err = 'Clé SSH refusée : lancez sur ce serveur la commande de la page Réglages'
         elif 'HOST KEY' in err or 'Host key verification' in err:
             err = 'La clé SSH du serveur a changé. Si c\'est normal (réinstallation), retirez ce serveur puis ajoutez-le à nouveau'
         raise Injoignable(err.splitlines()[-1] if err else 'Connexion SSH impossible')
@@ -329,7 +329,7 @@ def ssh_vers(s, compte, commande, entree=b''):
 def lire(nom):
     with tarfile.open(fileobj=io.BytesIO(ssh(nom, 'lire'))) as t:
         if len(set(t.getnames()) & set(FICHIERS.values())) < len(FICHIERS):
-            raise Injoignable('Agent à mettre à jour : relancez sur ce serveur la commande de l\'onglet Administration')
+            raise Injoignable('Agent à mettre à jour : relancez sur ce serveur la commande de la page Réglages')
         if any(not (m := t.getmember(f)).isreg() or m.size > TAILLE_MAX for f in FICHIERS.values()):
             raise Injoignable('Réponse anormale de ce serveur')
         brut = {k: t.extractfile(f).read() for k, f in FICHIERS.items()}
@@ -672,7 +672,7 @@ def maj_racine():
             r = ssh(nom, 'racine', z['texte'].encode()).decode(errors='replace').strip()
             return {'serveur': nom, 'ok': True, 'message': MESSAGES_RACINE.get(r, r)}
         except (Injoignable, Rejet) as e:
-            return {'serveur': nom, 'ok': False, 'message': 'agent à mettre à jour avec la commande de l\'onglet Administration' if 'Commande refusee' in str(e) else str(e)}
+            return {'serveur': nom, 'ok': False, 'message': 'agent à mettre à jour avec la commande de la page Réglages' if 'Commande refusee' in str(e) else str(e)}
     with VERROU:
         res = list(POOL.map(un, list(SERVEURS)))
         ecrire_json('racine.json', {**reglage_racine(), 'verifie': datetime.datetime.now().isoformat(timespec='seconds'), 'date': z['date'], 'empreinte': z['empreinte']})
@@ -1485,7 +1485,7 @@ def modele():
     try:
         contenu = ssh(source, 'modele')
     except Rejet as e:
-        raise Refus(f'Mettez d\'abord à jour l\'agent de {source} : relancez-y la commande de l\'onglet Administration' if 'Commande refusee' in str(e) else f'{source} : {e}') from e
+        raise Refus(f'Mettez d\'abord à jour l\'agent de {source} : relancez-y la commande de la page Réglages' if 'Commande refusee' in str(e) else f'{source} : {e}') from e
     except Injoignable as e:
         raise Refus(f'{source} est injoignable : {e}') from e
     if not 0 < len(contenu) < 20_000_000:
@@ -1750,7 +1750,7 @@ def relever_pays():
         return '', False
     ERREUR_PAYS['texte'] = ''
     if not any(demander(s)[0] for s in sites[:3]):
-        ERREUR_PAYS['texte'] = 'Vos serveurs DNS ne répondent pas à l\'interface : autorisez l\'adresse du serveur Docker dans l\'onglet Réseaux autorisés.'
+        ERREUR_PAYS['texte'] = 'Vos serveurs DNS ne répondent pas à l\'interface : autorisez l\'adresse du serveur Docker dans Réglages, page Accès.'
         return
     # Sans reponse ou sans adresse : nouvel essai le lendemain
     lignes = [(s, c or 'ZZ', t if ok else t - 29 * 86400) for s, (c, ok) in zip(sites, POOL_LENT.map(demander, sites))]
@@ -2265,7 +2265,7 @@ def dhcp():
         r['alertes'], r['dns_geres'] = [p['texte'] for p in r['occupation'] if p['texte']] + H.alertes(c, noms, geres, baux, r['type'] == 'kea'), list(geres)
         x = r['secours']
         if x and x['lie']:
-            r['alertes'][:0] = [x['texte']] * (x['niveau'] in ('alerte', 'erreur')) + ['Le serveur DHCP de secours n\'a pas les derniers changements.' + (' Ouvrez Administration, puis « Recopier maintenant ».' if g.moi['role'] == 'admin' else ' Prévenez un administrateur.')] * (x['a_jour'] is False)
+            r['alertes'][:0] = [x['texte']] * (x['niveau'] in ('alerte', 'erreur')) + ['Le serveur DHCP de secours n\'a pas les derniers changements.' + (' Ouvrez Réglages, puis « Recopier maintenant ».' if g.moi['role'] == 'admin' else ' Prévenez un administrateur.')] * (x['a_jour'] is False)
     except (Injoignable, Rejet) as e:
         r['erreur'] = str(e)
     except (ValueError, RecursionError, IndexError, KeyError, TypeError, AttributeError) as e:
@@ -2417,7 +2417,7 @@ def agent_dhcp(s, commande_agent, donnees=None, qui=''):
     try:
         return ssh_vers(s, 'unboundgui-dhcp', commande_agent, b'' if donnees is None else json.dumps(donnees).encode())
     except (Injoignable, Rejet) as e:
-        texte = 'Agent du serveur DHCP à mettre à jour avec la commande de l\'onglet Administration' if 'Commande refusee' in str(e) else str(e)
+        texte = 'Agent du serveur DHCP à mettre à jour avec la commande de la page Réglages' if 'Commande refusee' in str(e) else str(e)
         raise Refus(f'{qui} : {texte}' if qui else texte) from None
 
 
@@ -2593,7 +2593,7 @@ def reveiller():
     if par:
         return jsonify(par=par, direct=True)
     if any(x == ['ancien'] for _, x in res):
-        raise Refus('Agent à mettre à jour : relancez sur ce serveur la commande de l\'onglet Administration')
+        raise Refus('Agent à mettre à jour : relancez sur ce serveur la commande de la page Réglages')
     absent = next((t for t, (_, x) in zip(tous.items(), res) if x == ['absent']), None)
     if not absent:
         raise Refus('Aucun serveur n\'a pu envoyer le signal')

@@ -21,15 +21,21 @@
   <header>
     <h1><img src="icone.svg" alt="" width="28" height="28">Unbound-GUI</h1>
     <div id="etat-serveurs"></div>
+    <form id="recherche" role="search"><input id="chercher" type="search" autocomplete="off" spellcheck="false"><div id="trouve"></div></form>
     <button id="recharger" data-tr>Relire les serveurs</button>
     <button id="compte"></button>
     <button id="sortir" data-tr>Se déconnecter</button>
   </header>
-  <nav id="onglets"></nav>
-  <div id="pause"></div>
-  <div id="agents"></div>
-  <div id="ecart"></div>
-  <main id="vue"></main>
+  <div id="corps">
+    <nav id="onglets"></nav>
+    <div id="contenu">
+      <div id="titre"></div>
+      <div id="pause"></div>
+      <div id="agents"></div>
+      <div id="ecart"></div>
+      <main id="vue"></main>
+    </div>
+  </div>
 </div>
 <div id="avis" role="status" aria-live="polite"></div>
 <dialog id="boite"></dialog>

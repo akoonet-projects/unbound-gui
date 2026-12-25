@@ -6,11 +6,12 @@
 
 Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms locaux, blocage de domaines, redirections de zones, réseaux autorisés et statistiques.
 
-![Noms locaux](docs/screenshots/noms-locaux.png)
+![Accueil](docs/screenshots/accueil.png)
 
 ## Sommaire
 
 - [Fonctions](#fonctions)
+- [Les six pages](#les-six-pages)
 - [Avertissement](#avertissement)
 - [Installation](#installation)
 - [Ajouter un serveur](#ajouter-un-serveur)
@@ -39,17 +40,18 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Résolution inverse** : retrouver un nom à partir d'une adresse IP.
 - **DHCP** (facultatif) : relier votre serveur DHCP, Kea ou ISC dhcpd, pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses. Avec Kea, vous gérez aussi les réservations, les plages IPv4 et IPv6, les VLAN et un serveur de secours.
 - **Pause du blocage** : le suspendre de 5 minutes à 1 heure pour vérifier un site. Il reprend tout seul.
-- **Blacklist** : bloquer un domaine à la main, choisir parmi des listes connues (HaGeZi, OISD, StevenBlack, red.flag.domains) ou donner l'adresse d'une autre, ajouter des exceptions. Les listes sont mises à jour chaque nuit.
+- **Blocage** : bloquer un domaine à la main, choisir parmi des listes connues (HaGeZi, OISD, StevenBlack, red.flag.domains) ou donner l'adresse d'une autre, ajouter des exceptions. Les listes sont mises à jour chaque nuit.
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
 - **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
 - **Statistiques** : requêtes, cache, échecs, DNSSEC et types de demandes sur 24 heures, 7 ou 30 jours, activité par heure et par jour de la semaine, avec un accès pour Prometheus ou Zabbix.
 - **Sites demandés** (désactivé par défaut) : les sites les plus demandés et les plus bloqués, avec ou sans le détail par appareil, et une carte du monde des serveurs.
 - **Tester un nom** : voir ce que répond chaque serveur et quelle règle bloque un nom.
+- **Recherche** : un seul champ, en haut, trouve un nom, une adresse, un appareil ou un domaine bloqué.
 - **Synchronisation** : si les serveurs diffèrent, l'interface montre l'écart et demande quelle version garder.
 - **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration. Recharger ou redémarrer le serveur DHCP.
 - **Historique** : savoir qui a modifié quoi, comparer et restaurer une version précédente.
 - **HTTPS** : donner un nom à l'interface, avec un certificat de Let's Encrypt renouvelé tout seul, ou le vôtre.
-- **Plan réseau** : toutes les adresses de vos réseaux, les fiches des appareils, les nouveaux venus et le réveil à distance.
+- **Appareils et adresses** : toutes les adresses de vos réseaux, les fiches des appareils, les nouveaux venus et le réveil à distance.
 - **Noms automatiques** : chaque réservation DHCP crée son nom local, dans une liste à part.
 - **Langues** : français et anglais. L'interface suit la langue du navigateur, ou celle choisie par un administrateur.
 - **Sauvegarde** : télécharger un fichier chiffré de l'interface, pour repartir sur une autre machine.
@@ -59,6 +61,21 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se recharge pas, l'ancienne version est remise.
 
 ![Statistiques](docs/screenshots/statistiques.png)
+
+## Les six pages
+
+| Page | Ce qu'on y fait |
+|---|---|
+| **Accueil** | Voir si tout fonctionne et ce qui demande votre attention, mettre le blocage en pause, tester un nom |
+| **Réseau** | Les appareils, les adresses, les réseaux et les plages DHCP |
+| **Noms** | Les noms locaux et automatiques, la résolution inverse, les redirections |
+| **Blocage** | Les listes, vos domaines bloqués et vos exceptions |
+| **Activité** | Les statistiques, les sites demandés, l'historique des modifications |
+| **Réglages** | Les serveurs, les utilisateurs et réseaux autorisés, puis l'interface : HTTPS, langue, version, sauvegarde |
+
+Chaque utilisateur ne voit que les pages auxquelles il a droit.
+
+![Recherche](docs/screenshots/recherche.png)
 
 ## Avertissement
 
@@ -89,7 +106,7 @@ Sauvegardez d'abord la configuration :
 cp -a /etc/unbound /root/unbound.sauvegarde
 ```
 
-Collez ensuite la commande affichée par `install.sh`, disponible aussi dans l'onglet Administration. Elle ressemble à ceci :
+Collez ensuite la commande affichée par `install.sh`, disponible aussi dans Réglages > Serveurs. Elle ressemble à ceci :
 
 ```bash
 d=$(mktemp -d) && curl -fsSo $d/l.tar http://192.168.1.10:8053/liaison.tar && echo "EMPREINTE  $d/l.tar" | sha256sum -c --quiet && tar -xf $d/l.tar -C $d && bash $d/setup.sh "ssh-ed25519 AAAA... unbound-gui" 192.168.1.10
@@ -106,7 +123,7 @@ Si ce serveur ne peut pas joindre l'interface sur le port 8053, copiez-y le doss
 ## Ajouter un serveur
 
 1. Installez Unbound et SSH sur le nouveau serveur : `apt install unbound openssh-server curl`.
-2. Dans l'onglet Administration, cliquez sur « Ajouter un serveur ».
+2. Dans Réglages > Serveurs, cliquez sur « Ajouter un serveur ».
 3. Choisissez ses réglages, puis lancez en root la commande affichée :
 
 | Choix | Résultat |
@@ -130,7 +147,7 @@ Facultatif, en IPv4 et IPv6 :
 
 Si les deux sont installés, l'agent choisit Kea dès qu'il est en marche. Pour relier votre serveur :
 
-1. Dans l'onglet Administration, partie Serveurs, cliquez sur « Relier un serveur DHCP » et indiquez son adresse.
+1. Dans Réglages > Serveurs, cliquez sur « Relier un serveur DHCP » et indiquez son adresse.
 2. Lancez en root, sur le serveur DHCP, la commande affichée.
 
 Vous obtenez :
@@ -145,11 +162,11 @@ La liste des appareils est lue à chaque affichage et n'est pas enregistrée par
 
 ### Surveiller l'occupation des plages
 
-L'onglet DHCP montre, pour chaque plage, les adresses prises sur le total : baux en cours et réservations qui s'y trouvent. À partir de 85 %, un avertissement s'affiche, aussi à l'ouverture de l'interface pour les administrateurs. Les très grandes plages IPv6 ne montrent que le nombre d'adresses prises.
+La page Réseau > Réseaux et plages montre, pour chaque plage, les adresses prises sur le total : baux en cours et réservations qui s'y trouvent. À partir de 85 %, un avertissement s'affiche, aussi sur la page Accueil. Les très grandes plages IPv6 ne montrent que le nombre d'adresses prises.
 
 ### Gérer les réservations de Kea
 
-Dans l'onglet DHCP, « Réserver » fixe l'adresse d'un appareil déjà connecté. « Ajouter une réservation », « Modifier » et « Supprimer » font le reste. L'adresse peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.
+Dans Réseau > Appareils, cliquez sur un appareil, puis sur « Réserver » pour fixer son adresse. Sa fiche permet ensuite de modifier ou de supprimer la réservation. « Ajouter une réservation » est dans le menu « Plus ». L'adresse peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.
 
 ![Réservation](docs/screenshots/reservation.png)
 
@@ -161,7 +178,7 @@ Dans l'onglet DHCP, « Réserver » fixe l'adresse d'un appareil déjà connect�
 
 ### Gérer les réseaux, les plages et les VLAN de Kea
 
-Dans l'onglet Administration, partie Serveurs, « Réseaux et plages » réunit les réseaux servis par Kea. Un administrateur peut en ajouter, les modifier ou les supprimer, en IPv4, en IPv6 ou les deux : plages, passerelle, serveurs DNS, domaine et durée des baux.
+La page Réseau > Réseaux et plages réunit les réseaux servis par Kea. Un administrateur peut en ajouter, les modifier ou les supprimer, en IPv4, en IPv6 ou les deux : plages, passerelle, serveurs DNS, domaine et durée des baux.
 
 ![Réseau d'un VLAN](docs/screenshots/vlan.png)
 
@@ -180,7 +197,7 @@ Pour chaque réseau, indiquez comment les demandes des appareils arrivent au ser
 
 ### Recharger ou redémarrer le DHCP
 
-Les changements faits dans l'interface sont pris en compte tout seuls. Si vous modifiez les fichiers du serveur DHCP à la main, deux boutons les appliquent, dans l'onglet Administration, partie Serveurs :
+Les changements faits dans l'interface sont pris en compte tout seuls. Si vous modifiez les fichiers du serveur DHCP à la main, deux actions les appliquent, dans Réglages > Serveurs, menu « Plus » du serveur DHCP :
 
 - **Recharger** (Kea seulement) : Kea relit sa configuration sans s'arrêter.
 - **Redémarrer** (Kea et ISC dhcpd) : le service s'arrête et repart, en quelques secondes. S'il était arrêté, il est relancé.
@@ -202,7 +219,7 @@ Il vous faut une seconde machine avec Kea 2.0 ou plus récent :
 
 Ensuite :
 
-1. Dans Administration, partie Serveurs, cliquez sur « Ajouter un serveur de secours ».
+1. Dans Réglages > Serveurs, cliquez sur « Ajouter un serveur de secours ».
 2. Lancez sur cette machine, en root, la commande affichée.
 3. Cliquez sur « Activer le secours ». Si la liaison ne s'établit pas, tout est remis comme avant.
 4. Si un pare-feu ou un switch relaie le DHCP, indiquez-y les deux serveurs.
@@ -229,14 +246,14 @@ rm -rf /var/lib/unbound-gui-dhcp
 
 ## Plan réseau
 
-L'onglet Plan réseau réunit ce que l'interface sait de chaque adresse : DHCP, noms locaux et ce que vous notez vous-même.
+La page Réseau réunit ce que l'interface sait de chaque adresse : DHCP, noms locaux et ce que vous notez vous-même.
 
 ![Plan d'adressage](docs/screenshots/plan.png)
 
 - **Adresses** : une case par adresse. Les réseaux de votre DHCP y sont déjà ; ajoutez les autres à la main, avec leur site et leur VLAN (IPv4, /16 au plus). En IPv6, seules les adresses connues sont listées.
 - **Première adresse libre** ouvre la fiche d'une adresse disponible, de préférence hors des plages DHCP. Vous pouvez la noter, la réserver dans Kea et la nommer en une fois.
 - **Appareils** : nom, fabricant, emplacement, notes, première et dernière apparition. Le fabricant vient du registre public de l'IEEE, inclus dans l'application. Beaucoup de téléphones utilisent une adresse MAC aléatoire, qui ne permet pas de le connaître.
-- **Nouveaux appareils** : les adresses MAC que votre DHCP n'avait jamais vues. Leur nombre s'affiche dans l'onglet. À la première lecture, tous les appareils présents sont considérés comme connus.
+- **Nouveaux appareils** : les adresses MAC que votre DHCP n'avait jamais vues. Leur nombre s'affiche dans le menu et sur la page Accueil. À la première lecture, tous les appareils présents sont considérés comme connus.
 
 ![Nouveaux appareils](docs/screenshots/plan-nouveaux.png)
 
@@ -248,7 +265,7 @@ L'interface lit le DHCP toutes les 5 minutes. Elle ne voit pas un appareil à ad
 
 ### Noms automatiques
 
-Dans l'onglet Noms locaux, sous vos propres noms, « Noms automatiques » crée un nom et une résolution inverse pour chaque réservation DHCP. Choisissez un domaine par réseau : avec `maison.lan`, la réservation « nas » donne `nas.maison.lan`.
+Dans Noms > Noms locaux, sous vos propres noms, « Noms automatiques » crée un nom et une résolution inverse pour chaque réservation DHCP. Choisissez un domaine par réseau : avec `maison.lan`, la réservation « nas » donne `nas.maison.lan`.
 
 ![Noms automatiques](docs/screenshots/noms-automatiques.png)
 
@@ -259,7 +276,7 @@ Dans l'onglet Noms locaux, sous vos propres noms, « Noms automatiques » crée 
 
 ## Nom et certificat HTTPS
 
-L'interface peut s'ouvrir avec un nom complet et en HTTPS, par exemple `https://dns.example.com`. Tout se règle dans l'onglet Administration, partie Accès HTTPS, avec un compte administrateur.
+L'interface peut s'ouvrir avec un nom complet et en HTTPS, par exemple `https://dns.example.com`. Tout se règle dans Réglages > Interface, « Nom et certificat HTTPS », avec un compte administrateur.
 
 ![Accès HTTPS](docs/screenshots/acces.png)
 
@@ -293,7 +310,7 @@ docker compose exec unbound-gui python app.py https --libre
 
 ### Choisir des listes
 
-Dans l'onglet Blacklist, « S'abonner à des listes » en propose une quinzaine : publicité et pistage, sécurité, contenus à interdire. Pour la publicité, une seule suffit. « Une autre liste » accepte toute adresse au format hosts, AdBlock, dnsmasq, Unbound, RPZ, ou avec un domaine par ligne.
+Dans Blocage > Listes, « S'abonner à des listes » en propose une quinzaine : publicité et pistage, sécurité, contenus à interdire. Pour la publicité, une seule suffit. « Une autre liste » accepte toute adresse au format hosts, AdBlock, dnsmasq, Unbound, RPZ, ou avec un domaine par ligne.
 
 ![Listes proposées](docs/screenshots/catalogue.png)
 
@@ -302,7 +319,7 @@ Dans l'onglet Blacklist, « S'abonner à des listes » en propose une quinzaine 
 
 ### Mettre le blocage en pause
 
-Un site ne marche plus ? « Mettre en pause », dans l'onglet Blacklist, suspend tout le blocage pour 5, 15, 30 ou 60 minutes, sur tous les serveurs. Si le site marche alors, ajoutez une exception pour lui.
+Un site ne marche plus ? « Mettre en pause », sur la page Accueil ou Blocage, suspend tout le blocage pour 5, 15, 30 ou 60 minutes, sur tous les serveurs. Si le site marche alors, ajoutez une exception pour lui.
 
 ![Blocage en pause](docs/screenshots/pause.png)
 
@@ -317,14 +334,14 @@ git pull
 ./install.sh
 ```
 
-Un administrateur voit un bandeau quand une nouvelle version est publiée. L'onglet Administration, section Interface, donne la version installée, permet de vérifier tout de suite et d'arrêter la vérification quotidienne. L'interface demande seulement à GitHub le numéro de la dernière version : elle n'envoie rien de votre installation et n'installe rien toute seule.
+Un administrateur voit un bandeau quand une nouvelle version est publiée. La page Réglages > Interface donne la version installée, permet de vérifier tout de suite et d'arrêter la vérification quotidienne. L'interface demande seulement à GitHub le numéro de la dernière version : elle n'envoie rien de votre installation et n'installe rien toute seule.
 
 ![Nouvelle version annoncée](docs/screenshots/nouvelle-version.png)
 
 Vos réglages (`.env`) et vos données sont conservés.
 
 > [!WARNING]
-> **À partir de la version 2026.12.9, l'agent a changé.** Relancez ensuite la commande de l'onglet Administration sur **chaque serveur Unbound**. L'agent a de nouveau changé dans la 2026.12.11, pour corriger une faille : si vous venez d'une version plus ancienne que celle-ci, relancez la commande, même si vous l'aviez déjà fait pour la 2026.12.9.
+> **À partir de la version 2026.12.9, l'agent a changé.** Relancez ensuite la commande de Réglages > Serveurs sur **chaque serveur Unbound**. L'agent a de nouveau changé dans la 2026.12.11, pour corriger une faille : si vous venez d'une version plus ancienne que celle-ci, relancez la commande, même si vous l'aviez déjà fait pour la 2026.12.9.
 
 L'agent change de nouveau avec le réveil à distance. Sans la nouvelle version de l'agent, tout le reste continue de marcher.
 
@@ -332,7 +349,7 @@ Depuis la 2026.12.13, vous n'avez plus à vous en souvenir : `install.sh` et l'i
 
 ## Sauvegarde et restauration
 
-Dans l'onglet Administration, section Interface, « Télécharger une sauvegarde » donne un fichier chiffré avec un mot de passe que vous choisissez. Gardez le fichier et ce mot de passe ailleurs que sur le serveur Docker.
+Dans Réglages > Interface, « Télécharger une sauvegarde » donne un fichier chiffré avec un mot de passe que vous choisissez. Gardez le fichier et ce mot de passe ailleurs que sur le serveur Docker.
 
 ![Sauvegarde](docs/screenshots/sauvegarde.png)
 
@@ -345,10 +362,10 @@ Dans l'onglet Administration, section Interface, « Télécharger une sauvegarde
 **Pour repartir sur une autre machine** :
 
 1. Installez l'interface avec `./install.sh`. Les réponses données seront remplacées.
-2. Dans Administration, section Interface, cliquez sur « Restaurer ». L'interface redémarre, avec les comptes et les mots de passe de la sauvegarde.
-3. Si l'adresse IP de la machine a changé, relancez sur chaque serveur Unbound et DHCP la commande de l'onglet Administration : ils n'acceptent que l'ancienne adresse.
+2. Dans Réglages > Interface, cliquez sur « Restaurer ». L'interface redémarre, avec les comptes et les mots de passe de la sauvegarde.
+3. Si l'adresse IP de la machine a changé, relancez sur chaque serveur Unbound et DHCP la commande de Réglages > Serveurs : ils n'acceptent que l'ancienne adresse.
 
-La restauration ne modifie pas vos serveurs DNS et DHCP. Si l'un d'eux a perdu son contenu, reprenez une version dans l'onglet Historique.
+La restauration ne modifie pas vos serveurs DNS et DHCP. Si l'un d'eux a perdu son contenu, reprenez une version dans Activité > Historique.
 
 **Pour une sauvegarde régulière**, écrivez le mot de passe dans un fichier lisible par root seul, puis ajoutez cette commande à une tâche planifiée du serveur Docker, dans le dossier de l'installation :
 
@@ -362,7 +379,7 @@ Dans `.env`, puis `docker compose up -d` pour les appliquer :
 
 | Réglage | Rôle |
 |---|---|
-| `SERVEURS` | serveurs au premier démarrage ; ensuite, ils se gèrent dans l'onglet Administration. `nom=adresse`, séparés par des virgules (`nom=adresse@port` si SSH n'est pas sur le port 22) |
+| `SERVEURS` | serveurs au premier démarrage ; ensuite, ils se gèrent dans Réglages > Serveurs. `nom=adresse`, séparés par des virgules (`nom=adresse@port` si SSH n'est pas sur le port 22) |
 | `PORT_WEB` | port de l'interface, 8053 par défaut |
 | `PORT_HTTPS` | port HTTPS, utilisé une fois un certificat installé, 8443 par défaut |
 | `IP_DOCKER` | adresse du serveur Docker, la seule autorisée à utiliser la clé SSH |
@@ -374,7 +391,7 @@ Dans `.env`, puis `docker compose up -d` pour les appliquer :
 
 ## Sites demandés et vie privée
 
-Cette fonction se règle en bas de l'onglet Statistiques :
+Cette fonction se règle dans Activité > Sites demandés, bouton « Régler » :
 
 | Mode | Ce qui est enregistré |
 |---|---|
@@ -384,7 +401,7 @@ Cette fonction se règle en bas de l'onglet Statistiques :
 
 En mode « Sites et appareils », cliquez sur un site pour voir quels appareils l'ont demandé et combien de fois, ou sur un appareil pour voir ses sites.
 
-L'onglet montre aussi :
+La page montre aussi :
 
 - **Par domaine ou par site** : tous les sous-domaines d'un site regroupés, ou séparés.
 - **En échec** : les noms qui n'existent pas et ceux qui finissent en erreur, avec les appareils qui les demandent. Utile pour trouver un appareil mal réglé.
@@ -410,7 +427,7 @@ Ce journal existe sur chaque serveur indépendamment de l'interface : la désact
 
 ## Serveurs racine
 
-L'onglet Administration montre la date de la liste des serveurs racine (`root.hints`) de chaque serveur et permet de la mettre à jour, à la demande ou chaque mois. Elle vient d'[InterNIC](https://www.internic.net/domain/named.root), est contrôlée, puis chargée par Unbound ; en cas de refus, l'ancienne est remise. Si `root-hints` n'est pas défini, Unbound utilise sa liste intégrée et il n'y a rien à faire.
+La page Réglages > Serveurs montre la date de la liste des serveurs racine (`root.hints`) de chaque serveur et permet de la mettre à jour, à la demande ou chaque mois. Elle vient d'[InterNIC](https://www.internic.net/domain/named.root), est contrôlée, puis chargée par Unbound ; en cas de refus, l'ancienne est remise. Si `root-hints` n'est pas défini, Unbound utilise sa liste intégrée et il n'y a rien à faire.
 
 ## Prometheus, Grafana et Zabbix
 
@@ -430,7 +447,7 @@ Dans Zabbix, utilisez un agent HTTP sur `/metrics` avec l'en-tête `Authorizatio
 
 ## Utilisateurs et mots de passe
 
-Le mot de passe choisi à l'installation est celui du compte principal, `admin`. Il est toujours administrateur et ne peut pas être supprimé. L'onglet Administration, partie Utilisateurs, visible des administrateurs, sert à créer d'autres comptes :
+Le mot de passe choisi à l'installation est celui du compte principal, `admin`. Il est toujours administrateur et ne peut pas être supprimé. La page Réglages > Accès, visible des administrateurs, sert à créer d'autres comptes :
 
 | Droits | Ce que le compte peut faire |
 |---|---|
@@ -456,12 +473,14 @@ Seules des empreintes (scrypt) sont gardées, dans le volume `donnees` : aucun m
 
 ## Captures
 
-| Blacklist | Tester un nom |
+| Noms locaux | Mes domaines |
 |---|---|
-| ![Blacklist](docs/screenshots/blacklist.png) | ![Tester un nom](docs/screenshots/tester.png) |
+| ![Noms locaux](docs/screenshots/noms-locaux.png) | ![Mes domaines](docs/screenshots/domaines.png) |
+| **Listes de blocage** | **Tester un nom** |
+| ![Listes de blocage](docs/screenshots/blacklist.png) | ![Tester un nom](docs/screenshots/tester.png) |
 | **Redirections** | **Réseaux autorisés** |
 | ![Redirections](docs/screenshots/redirections.png) | ![Réseaux autorisés](docs/screenshots/reseaux.png) |
-| **Serveurs différents** | **Relier un serveur** |
+| **Serveurs différents** | **Serveurs** |
 | ![Écart](docs/screenshots/ecart.png) | ![Serveurs](docs/screenshots/serveurs.png) |
 | **Utilisateurs** | **Noms locaux, en lecture seule** |
 | ![Utilisateurs](docs/screenshots/utilisateurs.png) | ![Lecture seule](docs/screenshots/lecture-seule.png) |
@@ -537,7 +556,7 @@ L'adresse bannie perd l'accès à tous les conteneurs de ce serveur. Pour la lib
 | Clé SSH refusée | Relancez la commande de l'étape 2. Vérifiez `AllowUsers` dans `sshd_config` et la valeur de `IP_DOCKER`. |
 | Connexion impossible | Ouvrez SSH du serveur Docker vers le serveur Unbound, pare-feu compris. |
 | `unbound-control` ne répond pas | Ajoutez le bloc `remote-control` indiqué par le script, puis redémarrez Unbound. |
-| « PAS DE RÉPONSE » ou « REFUSED » dans Tester un nom | Autorisez l'adresse du serveur Docker dans l'onglet Réseaux autorisés. |
+| « PAS DE RÉPONSE » ou « REFUSED » dans Tester un nom | Autorisez l'adresse du serveur Docker dans Réglages > Accès. |
 | Statistiques par type absentes | Ajoutez `extended-statistics: yes` dans `unbound.conf`. |
 | Trop de connexions SSH dans vos journaux | Augmentez `MESURE_MINUTES` : chaque relevé ouvre une connexion. |
 

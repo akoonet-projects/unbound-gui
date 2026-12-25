@@ -191,7 +191,7 @@ def definir_reseau(inv, ancien, c, du_dhcp):
     if ancien != reseau and (reseau in l or reseau in du_dhcp):
         raise Refus(f'{reseau} est déjà dans la liste : modifiez-le plutôt')
     if ancien and ancien in du_dhcp and ancien != reseau:
-        raise Refus('Ce réseau vient du DHCP : son adresse se change dans Administration')
+        raise Refus('Ce réseau vient du DHCP : son adresse se change dans « Réseaux et plages »')
     recouvre = next((x for x in {*l, *du_dhcp} - {ancien} if ipaddress.ip_network(x).overlaps(n)), None)
     if recouvre and ancien != reseau:
         raise Refus(f'{reseau} recouvre le réseau {recouvre}, déjà dans la liste')
