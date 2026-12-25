@@ -2,13 +2,13 @@
 const $ = s => document.querySelector(s);
 let D = null, jeton = '', onglet = 'noms', filtre = '', brouillon = null, essai = '', periode = '24h', appareil = '';
 const ONGLETS = [['noms', 'Noms locaux'], ['inverse', 'Résolution inverse'], ['dhcp', 'DHCP'], ['blacklist', 'Blacklist'], ['zones', 'Redirections'], ['reseaux', 'Réseaux autorisés'], ['tester', 'Tester un nom'], ['stats', 'Statistiques'], ['historique', 'Historique'], ['serveurs', 'Administration']];
-const parent = k => ({ fichier: 'noms', utilisateurs: 'serveurs' })[k] || k;      // onglet a allumer pour une page qui n'a pas le sien
+const parent = k => ({ fichier: 'noms', utilisateurs: 'serveurs', acces: 'serveurs' })[k] || k;      // onglet a allumer pour une page qui n'a pas le sien
 /* Droits du compte connecte. Le serveur les verifie a chaque demande ; ici, on masque seulement ce qui serait refuse. */
 const admin = () => D.moi.role === 'admin';
 const voit = p => D.moi.pages.includes(p);
 const peut = (...p) => admin() || (D.moi.role === 'ecriture' && p.every(voit));
 const CONTENU = ['noms', 'inverse', 'blacklist', 'zones', 'reseaux'];
-const ouverte = k => k === 'utilisateurs' ? admin() : k === 'fichier' ? peut('noms', 'inverse') : k === 'stats' ? voit('stats') || voit('sites') : voit(k);
+const ouverte = k => k === 'utilisateurs' || k === 'acces' ? admin() : k === 'fichier' ? peut('noms', 'inverse') : k === 'stats' ? voit('stats') || voit('sites') : voit(k);
 
 function h(tag, attrs = {}, ...enfants) {
   const e = document.createElement(tag);
@@ -438,7 +438,7 @@ function editerReseauDhcp(x, g) {
   $('#boite').classList.add('large');
 }
 /* Pages de l'onglet Administration */
-const pagesAdmin = () => admin() && h('div', { class: 'choix', role: 'group', 'aria-label': 'Administration' }, [['serveurs', 'Serveurs'], ['utilisateurs', 'Utilisateurs']].map(([k, t]) => h('button', { 'aria-pressed': String(onglet === k), onclick: () => aller(k) }, t)));
+const pagesAdmin = () => admin() && h('div', { class: 'choix', role: 'group', 'aria-label': 'Administration' }, [['serveurs', 'Serveurs'], ['utilisateurs', 'Utilisateurs'], ['acces', 'Accès HTTPS']].map(([k, t]) => h('button', { 'aria-pressed': String(onglet === k), onclick: () => aller(k) }, t)));
 /* a : appareil de la liste ; sans lui, nouvelle reservation */
 function editerReservation(a) {
   const d = baux.droits, r6 = a ? a.ip6.filter(x => x.reserve) : [], v6 = r6[0] || (a && a.ip6[0]) || {}, r4 = a && a.ip && a.reserve ? a.ip : '', modif = r4 || r6.length;
@@ -471,6 +471,74 @@ function domaineCourant() {
   return ([...n].sort((a, b) => b[1] - a[1])[0] || [''])[0];
 }
 
+/* ---------- acces en HTTPS ---------- */
+const jour = s => new Date(s * 1000).toLocaleDateString('fr-FR', { dateStyle: 'long' });
+const acces = async (action, corps, ok) => { await api('acces/' + action, corps); if (ok) avis(ok); dessiner(); };
+const lireFichier = (f, base64) => new Promise((oui, non) => { const l = new FileReader(); l.onload = () => oui(base64 ? l.result.split(',')[1] : l.result); l.onerror = () => non(new Error('Fichier illisible')); base64 ? l.readAsDataURL(f) : l.readAsText(f); });
+const secret = (id, texte, aide) => [h('label', { for: id }, texte), h('input', { type: 'password', id, class: 'mono', autocomplete: 'new-password' }), aide && h('div', { class: 'aide' }, aide)];
+const fichier = (id, texte, types, aide) => [h('label', { for: id }, texte), h('input', { type: 'file', id, accept: types }), aide && h('div', { class: 'aide' }, aide)];
+const nommerAcces = x => boite('Nom de l\'interface', [champ('w-nom', 'Nom complet', x.nom, 'Exemple : dns.example.com. Laissez vide pour ne plus en utiliser.', true),
+  h('p', { class: 'aide espace' }, 'Pour Let\'s Encrypt, prenez un nom dans un domaine qui vous appartient. Il peut ne marcher que chez vous.')], 'Enregistrer', () => acces('nom', { nom: $('#w-nom').value }, 'Nom enregistré'));
+function importerCertificat(x) {
+  const pem = h('div', {}, fichier('w-cert', 'Certificat (PEM, CRT)', '.pem,.crt,.cer,.txt', 'Avec les certificats intermédiaires, s\'ils sont dans un autre fichier : choisissez les deux.'), fichier('w-cle', 'Clé privée (PEM, KEY)', '.pem,.key,.txt', 'Inutile si elle est déjà dans le fichier du certificat.'));
+  const pfx = h('div', { hidden: true }, fichier('w-pfx', 'Fichier PFX ou P12', '.pfx,.p12'));
+  pem.querySelector('#w-cert').multiple = true;
+  const choix = h('select', { id: 'w-forme', onchange: e => { pem.hidden = e.target.value === 'pfx'; pfx.hidden = !pem.hidden; } }, h('option', { value: 'pem' }, 'Fichiers PEM : certificat et clé'), h('option', { value: 'pfx' }, 'Fichier PFX ou P12 (Windows)'));
+  boite('Importer un certificat', [h('p', {}, `Il doit être valable pour ${x.nom}.`), h('label', { for: 'w-forme' }, 'Format'), choix, pem, pfx, secret('w-mdp', 'Mot de passe', 'Seulement si le fichier PFX ou la clé en a un. Il n\'est pas gardé.')], 'Importer', async b => {
+    const f = id => [...$(id).files], corps = { mot_de_passe: $('#w-mdp').value };
+    if (choix.value === 'pfx') { if (!f('#w-pfx').length) throw new Error('Choisissez un fichier'); corps.pfx = await lireFichier(f('#w-pfx')[0], true); }
+    else { if (!f('#w-cert').length) throw new Error('Choisissez le fichier du certificat'); corps.certificat = (await Promise.all(f('#w-cert').map(y => lireFichier(y)))).join('\n'); corps.cle = (await Promise.all(f('#w-cle').map(y => lireFichier(y)))).join('\n'); }
+    b.disabled = true; try { await acces('importer', corps, 'Certificat installé'); } finally { b.disabled = false; }
+  });
+}
+function demanderAcme(x) {
+  const zone = h('div', {}), a = x.acme;
+  const choix = h('select', { id: 'w-four', onchange: () => montrer() }, x.fournisseurs.map(f => h('option', { value: f.code, selected: f.code === (a.fournisseur || 'ovh') }, f.nom)));
+  const montrer = () => {
+    const f = x.fournisseurs.find(y => y.code === choix.value), deja = a.fournisseur === f.code;
+    zone.replaceChildren(...[f.aide && h('p', { class: 'aide' }, f.aide), f.code === 'autre' ? [champ('w-code', 'Code du fournisseur', deja ? a.code : '', 'Plus de 150 sont listés, avec leurs variables, sur https://go-acme.github.io/lego/dns/', true),
+      h('label', { for: 'w-var' }, 'Variables'), h('textarea', { id: 'w-var', rows: 4, spellcheck: 'false', placeholder: 'NOM=valeur' }), h('div', { class: 'aide' }, deja ? 'Une par ligne. Laissez vide pour garder celles déjà enregistrées.' : 'Une par ligne.')]
+      : f.champs.map(c => c.secret ? secret('w-' + c.id, c.texte, deja && 'Laissez vide pour garder celui déjà enregistré.') : champ('w-' + c.id, c.texte, deja ? a.valeurs[c.id] : '', null, true))].flat(3).filter(Boolean));
+  };
+  montrer();
+  boite('Certificat de Let\'s Encrypt', [h('p', {}, `Gratuit et renouvelé tout seul. Pour prouver que ${x.nom} est à vous, l'interface crée un enregistrement temporaire dans votre DNS public. Rien n'est ouvert vers Internet.`),
+    x.local && h('p', { class: 'erreur' }, 'Ce nom se termine comme un domaine interne : Let\'s Encrypt le refusera. Importez plutôt un certificat.'),
+    champ('w-email', 'Adresse e-mail', a.email, 'Pour le compte Let\'s Encrypt.'), h('label', { for: 'w-four' }, 'Où est géré le DNS de votre domaine ?'), choix, zone,
+    caseC('w-ok', 'J\'accepte les conditions de Let\'s Encrypt', false, 'Le nom de l\'interface apparaîtra dans les registres publics de certificats.')], 'Demander le certificat', async b => {
+    const f = choix.value, valeurs = f === 'autre' ? { code: $('#w-code').value, variables: $('#w-var').value } : Object.fromEntries(x.fournisseurs.find(y => y.code === f).champs.map(c => [c.id, $('#w-' + c.id).value]));
+    b.disabled = true; try { await acces('acme', { email: $('#w-email').value, fournisseur: f, valeurs, accord: $('#w-ok').checked }); } finally { b.disabled = false; }
+  });
+}
+function pageAcces(z) {
+  const montrer = x => {
+    const c = x.certificat, noms = Object.entries(x.dns), sans = noms.filter(([, l]) => l && !l.length).map(([n]) => n), autre = noms.filter(([, l]) => l && l.length && x.ip && !l.includes(x.ip)), reste = c ? Math.floor((c.fin * 1000 - Date.now()) / 864e5) : 0;
+    z.replaceChildren(x.proxy ? h('div', { class: 'bandeau carte' }, 'HTTPS=oui est réglé dans .env : l\'interface est déjà derrière un proxy HTTPS. Vous n\'avez alors pas besoin de cette page.') : '',
+      h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, '1. Nom de l\'interface'), h('button', { class: 'fin', onclick: () => nommerAcces(x) }, x.nom ? 'Modifier' : 'Donner un nom')),
+        !x.nom ? h('p', { class: 'aide' }, 'Un nom complet, comme dns.example.com, à la place de l\'adresse IP.') : [h('p', { class: 'mono' }, x.nom),
+          sans.length ? h('p', {}, `Ce nom n'existe pas encore sur ${new Intl.ListFormat('fr').format(sans)}. `, x.ip && h('button', { onclick: e => { e.target.disabled = true; api('nom', { nom: x.nom, a: [x.ip], aaaa: [], sous_domaines: false, inverse: false }).then(async () => { await charger(); avis('Nom créé sur vos serveurs DNS'); }).catch(y => { e.target.disabled = false; avis(y.message, true); }); } }, `Le créer vers ${x.ip}`))
+            : autre.length ? h('p', { class: 'aide' }, `Vos serveurs DNS donnent ${autre[0][1].join(', ')} pour ce nom. L'adresse réglée dans .env est ${x.ip}.`)
+              : noms.some(([, l]) => l) && h('p', { class: 'aide' }, 'Vos serveurs DNS connaissent ce nom.')]),
+      h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, '2. Certificat'), x.nom && !x.en_cours && h('span', { class: 'fin' }, h('button', { class: c ? '' : 'principal', onclick: () => demanderAcme(x) }, 'Let\'s Encrypt'), ' ', h('button', { onclick: () => importerCertificat(x) }, 'Importer'))),
+        x.en_cours ? h('p', {}, h('span', { class: 'note' }, 'En cours'), ' Demande à Let\'s Encrypt. Elle dure souvent une à deux minutes, parfois plus selon le fournisseur DNS.') : [
+          x.erreur && h('p', { class: 'erreur' }, x.erreur),
+          !x.nom ? h('p', { class: 'aide' }, 'Donnez d\'abord un nom à l\'interface.') : !c && !x.erreur && h('p', { class: 'aide' }, 'Let\'s Encrypt est gratuit et se renouvelle tout seul. Vous pouvez aussi importer votre propre certificat.')],
+        c && [h('dl', {}, h('dt', {}, 'Origine'), h('dd', {}, x.source === 'acme' ? 'Let\'s Encrypt, renouvelé automatiquement' : 'Importé'), h('dt', {}, 'Délivré par'), h('dd', {}, c.emetteur || 'inconnu'), h('dt', {}, 'Valable pour'), h('dd', { class: 'mono' }, c.noms.join(', ')),
+          h('dt', {}, 'Expire le'), h('dd', {}, `${jour(c.fin)} `, h('span', { class: 'note ' + (reste < 0 ? 'bloque' : reste < 15 ? '' : 'local') }, reste < 0 ? 'expiré' : `dans ${reste} jours`))),
+        !c.public && h('p', { class: 'aide' }, 'Ce certificat vient d\'une autorité interne, ou il lui manque un certificat intermédiaire. Les navigateurs afficheront un avertissement s\'ils ne connaissent pas cette autorité.'),
+        !x.en_cours && h('p', { class: 'espace' }, x.source === 'acme' && h('button', { onclick: e => { e.target.disabled = true; acces('renouveler', {}).catch(y => avis(y.message, true)); } }, 'Renouveler maintenant'), ' ',
+          h('button', { class: 'danger', onclick: () => boite('Retirer le certificat ?', h('p', {}, 'L\'interface ne sera plus accessible qu\'en HTTP. Le certificat, sa clé et les identifiants du fournisseur DNS sont effacés.'), 'Retirer', () => acces('retirer', {}, 'Certificat retiré'), true) }, 'Retirer'))]),
+      h('section', { class: 'carte' }, h('h2', {}, '3. Ouvrir en HTTPS'), !x.actif ? h('p', { class: 'aide' }, 'Disponible une fois le certificat installé.') : [
+        x.securise ? h('p', {}, h('span', { class: 'note local' }, 'Sécurisé'), ' Vous utilisez l\'interface en HTTPS.') : h('p', {}, 'L\'adresse est prête : ', h('a', { href: x.adresse }, x.adresse), '. Il faudra vous y reconnecter.'),
+        h('label', { class: 'case' }, h('input', { type: 'checkbox', checked: x.redirige, disabled: !x.securise && !x.redirige, onchange: e => acces('redirection', { oui: e.target.checked }, e.target.checked ? 'L\'interface s\'ouvre maintenant toujours en HTTPS' : 'L\'interface s\'ouvre de nouveau aussi en HTTP').catch(y => { e.target.checked = !e.target.checked; avis(y.message, true); }) }),
+          h('span', {}, 'Toujours passer en HTTPS', h('span', { class: 'aide' }, h('br'), x.securise || x.redirige ? 'Qui ouvre l\'adresse en HTTP est envoyé vers l\'adresse sécurisée.' : 'À activer depuis l\'adresse en HTTPS, pour être sûr qu\'elle marche chez vous.')))]));
+    if (x.en_cours) setTimeout(() => { if (z.isConnected) lire(); }, 3000);
+  };
+  const lire = () => api('acces').then(montrer).catch(e => z.replaceChildren(h('section', { class: 'carte' }, h('p', { class: 'erreur' }, e.message))));
+  z.append(h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture…')));
+  lire();
+  return z;
+}
+
 async function serveurChange(chemin, corps, ok) { await api(chemin, corps); await charger(); verifierAgents(); avis(ok); }
 /* Bandeau pour l'administrateur : agents plus anciens que cette version. Verifie a part, pour ne pas retarder l'affichage. */
 async function verifierAgents() {
@@ -480,7 +548,7 @@ async function verifierAgents() {
   const l = Object.keys(x.serveurs).filter(n => x.serveurs[n] === 'ancien'), dhcp = [x.dhcp === 'ancien' && 'serveur DHCP', x.dhcp_secours === 'ancien' && 'serveur DHCP de secours'].filter(Boolean), liste = new Intl.ListFormat('fr').format(l);
   const bandeau = (titre, ou, commande) => h('div', { class: 'bandeau carte' }, h('h2', {}, titre), h('p', {}, `Il peut contenir des erreurs ou des failles déjà corrigées. Lancez cette commande en root ${ou}, puis cliquez sur «\u00a0Relire les serveurs\u00a0».`),
     h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, commande)), h('button', { onclick: copier }, 'Copier la commande'));
-  $('#agents').replaceChildren(...(l.length ? [bandeau(`L'agent de ${liste} n'est pas à jour`, l.length > 1 ? 'sur chacun de ces serveurs' : 'sur ce serveur', D.commande)] : []),
+  $('#agents').replaceChildren(...(x.https ? [h('div', { class: 'bandeau carte' }, h('h2', {}, 'Certificat HTTPS'), h('p', {}, x.https), h('button', { onclick: () => aller('acces') }, 'Voir le certificat'))] : []), ...(l.length ? [bandeau(`L'agent de ${liste} n'est pas à jour`, l.length > 1 ? 'sur chacun de ces serveurs' : 'sur ce serveur', D.commande)] : []),
     ...(dhcp.length ? [bandeau(`L'agent du ${dhcp.join(' et du ')} n'est pas à jour`, dhcp.length > 1 ? 'sur chacun de ces serveurs' : 'sur ce serveur', x.commande_dhcp)] : []));
 }
 /* Commande a lancer sur un serveur pas encore relie, avec ou sans les reglages d'un autre */
@@ -809,6 +877,7 @@ const VUES = {
       admin() && h('section', { class: 'carte' }, h('h2', {}, 'Relier un serveur Unbound'), h('p', { class: 'aide' }, 'À lancer en root sur chaque serveur Unbound, pour le relier ou mettre à jour son agent. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.'), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
       h('button', { onclick: copier }, 'Copier la commande')), carteRacine(), voit('dhcp') && [h('div', { class: 'barre' }, h('h2', {}, 'Serveurs DHCP')), carteDhcp()], h('p', { class: 'aide' }, 'unbound-gui ' + D.version)].flat();
   },
+  acces() { return [pagesAdmin(), pageAcces(h('div', {}))]; },
   utilisateurs() {
     const s = h('section', { class: 'carte' }, h('p', { class: 'aide' }, 'Lecture…'));
     api('utilisateurs').then(l => s.replaceChildren(h('div', { class: 'barre' }, h('div', {}, h('h2', {}, 'Utilisateurs'), h('span', { class: 'aide' }, 'Chacun se connecte avec son nom et son mot de passe. Un changement de droits s\'applique aussitôt.')), h('button', { class: 'principal fin', onclick: () => editerUtilisateur() }, 'Ajouter un utilisateur')),
@@ -854,7 +923,7 @@ function dessiner() {
     ...ko.map(s => h('div', { class: 'bandeau carte' }, h('h2', {}, `${s.nom} est injoignable`), h('span', {}, s.erreur + '. Les modifications s\'appliqueront seulement aux autres serveurs.'))),
     ...(e ? [h('div', { class: 'bandeau carte' }, h('h2', {}, `${e.serveurs[0]} et ${e.serveurs[1]} n'ont pas le même contenu`), !e.contenu ? h('span', {}, 'Un administrateur doit choisir la version à garder.') : [h('p', {}, `${peut(...CONTENU) ? 'Choisissez la version à garder avant toute modification. ' : ''}${e.serveurs[0]} contient ${contenu(e.contenu[0])} ; ${e.serveurs[1]}, ${contenu(e.contenu[1])}. En vert, ce qui n'est que sur ${e.serveurs[1]}. En rouge, ce qui n'est que sur ${e.serveurs[0]}.`), diff(e.diff),
       peut(...CONTENU) && h('div', { class: 'barre' }, e.serveurs.map((n, i) => h('button', { onclick: () => confirmer(`Garder la version de ${n} ?`, `${n} contient ${contenu(e.contenu[i])}. Cette version remplacera celle des autres serveurs, qui reste dans l'historique.`, `Garder ${n}`, 'synchroniser', { source: n }, 'Serveurs synchronisés') }, `Garder la version de ${n}`)))])] : []));
-  const lisible = D.serveurs.some(s => s.ok) || ['serveurs', 'historique', 'utilisateurs'].includes(onglet);
+  const lisible = D.serveurs.some(s => s.ok) || ['serveurs', 'historique', 'utilisateurs', 'acces'].includes(onglet);
   $('#vue').replaceChildren(...[lisible ? VUES[onglet]() : h('p', { class: 'vide' }, 'Aucun serveur joignable. ' + (admin() ? 'L\'onglet Administration donne la commande à lancer sur chacun.' : 'Prévenez un administrateur.'))].flat().filter(Boolean));
 }
 async function charger() {

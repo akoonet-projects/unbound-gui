@@ -14,6 +14,7 @@ button.lien{border:0;background:none;padding:4px 7px;color:var(--accent);text-de
 button:disabled{opacity:.55;cursor:default}
 :focus-visible{outline:3px solid #63b0c2;outline-offset:1px}
 input[type=text],input[type=password],input[type=search],input[type=url],textarea,select,input[type=number]{width:100%;border:1px solid #a9babf;border-radius:7px;padding:8px 10px;background:#fff}
+input[type=file]{width:100%}
 textarea{font-family:var(--mono);font-size:13px;line-height:1.55;resize:vertical}
 label{display:block;font-weight:600;margin:14px 0 4px}label.case{font-weight:400;display:flex;gap:9px;align-items:flex-start}label.case input{margin-top:5px;accent-color:var(--accent)}
 .aide{color:var(--doux);font-size:14px}.erreur{color:var(--ko);margin-top:10px}.mono{font-family:var(--mono);font-size:13.5px}
@@ -93,7 +94,7 @@ button.lien.mono{text-align:left;white-space:normal;word-break:break-word}button
 [data-onglet=zones]{--accent:#0c7650;--accent-pale:#dcf4e9}
 [data-onglet=reseaux]{--accent:#8f5600;--accent-pale:#fdefd3}
 [data-onglet=tester],[data-onglet=stats]{--accent:#1b66c0;--accent-pale:#e2eefc}
-[data-onglet=historique],[data-onglet=serveurs],[data-onglet=utilisateurs]{--accent:#4650b0;--accent-pale:#e8eafb}
+[data-onglet=historique],[data-onglet=serveurs],[data-onglet=utilisateurs],[data-onglet=acces]{--accent:#4650b0;--accent-pale:#e8eafb}
 nav [data-onglet=noms],nav [data-onglet=inverse]{--accent:#0f6c7f;--accent-pale:#ddf0f4}
 [data-onglet=blacklist] .deux .carte:last-child{--accent:#0c7650;--accent-pale:#dcf4e9}
 [data-onglet=blacklist] .deux h2{color:var(--accent)}[data-onglet=blacklist] .deux .carte{border-top:3px solid var(--accent)}

@@ -34,9 +34,11 @@ import dns.query
 import dns.rcode
 import dns.reversename
 import itsdangerous
-from flask import Flask, Response, g, has_request_context, jsonify, request, send_from_directory, session
+from flask import Flask, Response, g, has_request_context, jsonify, redirect, request, send_from_directory, session
+from flask.sessions import SecureCookieSessionInterface
 from werkzeug.exceptions import HTTPException
 
+import acces as W
 import dhcp as H
 import pays as P
 import racine as Z
@@ -49,6 +51,7 @@ HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
 IP_DOCKER = os.environ.get('IP_DOCKER', '').strip()
 PORT_WEB = os.environ.get('PORT_WEB') or '8053'
+PORT_HTTPS = os.environ.get('PORT_HTTPS') or '8443'
 AGENTS = Path(__file__).resolve().parent.parent / 'server'
 PORT_DNS = int(os.environ.get('PORT_DNS') or 53)
 FICHIERS = {'a': 'a-records.conf', 'manuel': 'blacklist/gestion-manuel.conf', 'listes': 'blacklist/gestion-listes.conf',
@@ -214,7 +217,7 @@ ACCES = {
     'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
     'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
     'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)), 'dhcp_reseau': (ADMIN, ()), 'dhcp_secours': (ADMIN, ()), 'dhcp_secours_agir': (ADMIN, ()),
-    'agents': (ADMIN, ()),
+    'agents': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()),
     'utilisateurs': (ADMIN, ()), 'utilisateur': (ADMIN, ()), 'utilisateur_supprimer': (ADMIN, ()),
 }
 
@@ -625,6 +628,18 @@ app = Flask(__name__, static_folder=None)
 app.config.update(MAX_CONTENT_LENGTH=2_000_000, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
                   SESSION_COOKIE_NAME='unbound_gui', SESSION_COOKIE_SECURE=os.environ.get('HTTPS', '').lower() == 'oui',
                   PERMANENT_SESSION_LIFETIME=datetime.timedelta(hours=12))
+
+
+class Sessions(SecureCookieSessionInterface):
+    """En HTTPS, le cookie a son propre nom : le navigateur ne l'envoie jamais en HTTP, et la page HTTP ne peut pas l'ecraser."""
+    def get_cookie_name(self, app):
+        return '__Host-unbound_gui' if has_request_context() and request.is_secure else super().get_cookie_name(app)
+
+    def get_cookie_secure(self, app):
+        return request.is_secure or super().get_cookie_secure(app)
+
+
+app.session_interface = Sessions()
 ECHECS = []                               # (heure, origine) des mots de passe refuses
 EN_COURS = collections.Counter()          # demandes en cours de traitement, par compte
 PARALLELE = 6                             # au plus, par compte : un navigateur n'en envoie pas davantage
@@ -668,10 +683,14 @@ def signataire():
     return itsdangerous.URLSafeTimedSerializer(app.secret_key, salt='navigateur-connu')
 
 
+def cookie_connu():
+    return 'unbound_gui_connu' + ('_s' if request.is_secure else '')
+
+
 def navigateur_connu(nom):
     """Identifiant du navigateur s'il a deja ouvert une session avec ce compte, sinon None."""
     try:
-        x = signataire().loads(request.cookies.get('unbound_gui_connu', ''), max_age=CONNU_MAX)
+        x = signataire().loads(request.cookies.get(cookie_connu(), ''), max_age=CONNU_MAX)
         return x[1] if x[0] == nom else None
     except (itsdangerous.BadData, TypeError, IndexError, KeyError):
         return None
@@ -694,6 +713,20 @@ def essai_mdp(nom, mdp):
         # Un nom inconnu n'est pas ecrit : c'est parfois un mot de passe tape dans la mauvaise case
         noter(f'Mot de passe refusé pour {nom if x else "un compte inconnu"} depuis {request.remote_addr}')
         return jsonify(erreur='Nom ou mot de passe incorrect'), 403
+
+
+@app.before_request
+def vers_https():
+    """Si l'administrateur l'a choisi, la page ne s'ouvre plus qu'en HTTPS. Les serveurs gardent l'acces HTTP a leurs scripts,
+    dont ils verifient l'empreinte : ils n'ont pas besoin de connaitre le nom, ni l'autorite du certificat."""
+    if request.is_secure or request.path == '/metrics' or request.path == '/liaison.tar' or request.path.startswith('/modele/') or request.remote_addr == '127.0.0.1':
+        return None
+    x = lire_json('https.json', {})
+    if not x.get('redirige') or not x.get('nom') or not https_actif():
+        return None
+    if request.path.startswith('/api/') or request.method not in ('GET', 'HEAD'):
+        return jsonify(erreur=f"Ouvrez l'interface en HTTPS : {adresse_https(x['nom'])}"), 403
+    return redirect(adresse_https(x['nom']) + '/')
 
 
 @app.before_request
@@ -756,7 +789,7 @@ def statique(nom):
 
 
 LISTES = {'a', 'aaaa', 'adresses', 'ajouter', 'retirer', 'pages'}      # champs qui contiennent une liste de textes
-OBJETS = {'ancien', 'neuf', 'droits'}                                  # texte, ou objet simple
+OBJETS = {'valeurs', 'ancien', 'neuf', 'droits'}                                  # texte, ou objet simple
 
 
 def simple(v):
@@ -795,8 +828,8 @@ def connexion():
     session['ok'], session['nom'], session['jeton'], session['marque'] = True, nom, secrets.token_hex(16), marque(compte(nom))
     noter(f'{nom} connecté depuis {request.remote_addr}')
     r = jsonify(jeton=session['jeton'])
-    r.set_cookie('unbound_gui_connu', signataire().dumps([nom, navigateur_connu(nom) or secrets.token_hex(8)]), max_age=CONNU_MAX, httponly=True,
-                 samesite='Strict', secure=app.config['SESSION_COOKIE_SECURE'], path='/api/')
+    r.set_cookie(cookie_connu(), signataire().dumps([nom, navigateur_connu(nom) or secrets.token_hex(8)]), max_age=CONNU_MAX, httponly=True,
+                 samesite='Strict', secure=request.is_secure or app.config['SESSION_COOKIE_SECURE'], path='/api/')
     return r
 
 
@@ -1340,7 +1373,7 @@ def etat_agents():
 
 @app.get('/api/agents')
 def agents():
-    return jsonify(**etat_agents(), commande_dhcp=commande('setup-dhcp.sh'))
+    return jsonify(**etat_agents(), commande_dhcp=commande('setup-dhcp.sh'), https=alerte_https())
 
 
 def commande_agents():
@@ -2266,8 +2299,8 @@ def preparer():
         sys.exit(f'SERVEURS dans .env : {e}')
     if not SERVEURS:
         sys.exit('SERVEURS absent dans .env')
-    if IP_DOCKER and not R.est_ip(IP_DOCKER) or not PORT_WEB.isdigit():
-        sys.exit('IP_DOCKER ou PORT_WEB invalide dans .env')
+    if IP_DOCKER and not R.est_ip(IP_DOCKER) or not PORT_WEB.isdigit() or not PORT_HTTPS.isdigit():
+        sys.exit('IP_DOCKER, PORT_WEB ou PORT_HTTPS invalide dans .env')
     with contextlib.suppress(OSError):    # mot de passe, cle SSH et sites demandes : a nous seuls
         DATA.chmod(0o700)
     CLE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -2287,6 +2320,189 @@ def preparer():
         print('MOT_DE_PASSE ne sert plus : retirez cette ligne de .env, puis lancez docker compose up -d', flush=True)
     if not empreinte_mdp():
         print('Aucun mot de passe défini : docker compose exec unbound-gui python app.py motdepasse', flush=True)
+
+
+# ---------- acces en HTTPS ----------
+
+VERROU_HTTPS = threading.Lock()           # un seul certificat demande a la fois
+SERVEUR_HTTPS = None                      # celui de waitress, une fois demarre
+ESSAI_HTTPS = {'en_cours': False}
+
+
+def https_actif():
+    return bool(SERVEUR_HTTPS and SERVEUR_HTTPS.contexte)
+
+
+def adresse_https(nom):
+    return f"https://{nom}{'' if PORT_HTTPS == '443' else ':' + PORT_HTTPS}"
+
+
+def installer_certificat(texte, mdp='', nom='', **suite):
+    """Verifie un certificat, l'enregistre et l'utilise aussitot, sans couper les connexions en cours."""
+    pret, x = W.assembler(texte, mdp, nom)
+    ecrire('https/serveur.pem', pret)     # cle et certificat dans un seul fichier : jamais l'un sans l'autre
+    ecrire_json('https.json', {**lire_json('https.json', {}), 'certificat': x, 'erreur': '', **suite})
+    if SERVEUR_HTTPS:
+        SERVEUR_HTTPS.contexte = W.contexte(pret)
+    return x
+
+
+def charger_certificat():
+    with contextlib.suppress(FileNotFoundError):
+        try:
+            SERVEUR_HTTPS.contexte = W.contexte((DATA / 'https/serveur.pem').read_text())
+        except Refus as e:
+            print('HTTPS :', e, flush=True)
+
+
+def demander_acme():
+    """Demande ou renouvelle le certificat de Let's Encrypt. Dure souvent une a deux minutes."""
+    if not VERROU_HTTPS.acquire(blocking=False):
+        raise Refus('Une demande est déjà en cours')
+    try:
+        ESSAI_HTTPS.update(en_cours=True)
+        x = lire_json('https.json', {})
+        ecrire_json('https.json', {**x, 'essai': int(time.time())})
+        a = lire_json('https/acme.json', None)
+        if not a or not x.get('nom'):
+            raise Refus('Aucun réglage de Let\'s Encrypt')
+        installer_certificat(W.obtenir(DATA / 'https/lego', x['nom'], a['email'], a['code'], a['valeurs']), nom=x['nom'], source='acme')
+        noter(f"Certificat de Let's Encrypt obtenu pour {x['nom']}")
+    except Exception as e:
+        texte = str(e) if isinstance(e, Refus) else f'Erreur inattendue ({type(e).__name__})'
+        ecrire_json('https.json', {**lire_json('https.json', {}), 'erreur': texte})
+        print('HTTPS :', texte, flush=True)
+    finally:
+        ESSAI_HTTPS.update(en_cours=False)
+        VERROU_HTTPS.release()
+
+
+def a_renouveler(x, maintenant):
+    """Au dernier tiers de sa vie, quelle que soit sa duree ; apres un echec, un essai par jour."""
+    c = x.get('certificat')
+    return bool(x.get('source') == 'acme' and c and c['fin'] - maintenant < (c['fin'] - c['debut']) / 3 and maintenant - x.get('essai', 0) > 20 * 3600)
+
+
+def gardien_https():
+    while True:
+        try:
+            if a_renouveler(lire_json('https.json', {}), time.time()):
+                demander_acme()
+        except Exception as e:
+            print('Renouvellement du certificat :', e, flush=True)
+        time.sleep(3600)
+
+
+def alerte_https():
+    """Ce qu'un administrateur doit savoir de son certificat, '' si tout va bien."""
+    x = lire_json('https.json', {})
+    c = x.get('certificat')
+    if not c or not (DATA / 'https/serveur.pem').exists():
+        return ''
+    jours = int((c['fin'] - time.time()) // 86400)
+    if c['fin'] < time.time():
+        return 'Le certificat HTTPS de l\'interface a expiré.' + (f" {x['erreur']}" if x.get('erreur') else '')
+    if x.get('source') == 'acme' and x.get('erreur') and jours < (c['fin'] - c['debut']) / 86400 / 3:
+        return f"Le certificat HTTPS n'a pas pu être renouvelé, il expire dans {jours} jours. {x['erreur']}"
+    if x.get('source') == 'import' and jours < 30:
+        return f'Le certificat HTTPS importé expire dans {jours} jours. Importez le nouveau.'
+    return ''
+
+
+@app.get('/api/acces')
+def acces():
+    nom, dns_vus = lire_json('https.json', {}).get('nom', ''), {}
+    if nom:
+        def un(n):
+            try:
+                hote = SERVEURS[n]['hote']
+                hote = hote if R.est_ip(hote) else socket.getaddrinfo(hote, None)[0][4][0]
+                return n, [v.to_text() for t in ('A', 'AAAA') for s in dns.query.udp_with_fallback(dns.message.make_query(nom, t, use_edns=0, payload=1232), hote, 3, PORT_DNS)[0].answer for v in s
+                           if v.rdtype in (1, 28)]
+            except (dns.exception.DNSException, OSError, KeyError):
+                return n, None
+        dns_vus = dict(POOL.map(un, list(SERVEURS)))
+    en_cours = ESSAI_HTTPS['en_cours']    # avant de lire le resultat : une demande peut finir entre les deux
+    x, a = lire_json('https.json', {}), lire_json('https/acme.json', None) or {}
+    return jsonify(nom=nom, adresse=adresse_https(nom) if nom else '', actif=https_actif(), certificat=x.get('certificat'), source=x.get('source'), redirige=bool(x.get('redirige')), securise=request.is_secure,
+                   proxy=app.config['SESSION_COOKIE_SECURE'], erreur=x.get('erreur', ''), essai=x.get('essai'), en_cours=en_cours, dns=dns_vus, ip=IP_DOCKER if R.est_ip(IP_DOCKER) else '',
+                   local=nom.rpartition('.')[2] in W.LOCAUX, acme={'email': a.get('email', ''), 'fournisseur': a.get('fournisseur', ''), 'code': a.get('code', ''),
+                                                                 'valeurs': {k: v for k, v in a.get('valeurs', {}).items() if (k, False) in ((c[0], c[2]) for c in W.FOURNISSEURS.get(a.get('fournisseur'), ('', []))[1])}},
+                   fournisseurs=[{'code': k, 'nom': n, 'champs': [{'id': i, 'texte': t, 'secret': s} for i, t, s in c], 'aide': aide} for k, (n, c, aide) in W.FOURNISSEURS.items()])
+
+
+@app.post('/api/acces/<action>')
+def acces_agir(action):
+    c, x, message = corps(), lire_json('https.json', {}), ''
+    if ESSAI_HTTPS['en_cours']:
+        raise Refus('Une demande de certificat est en cours, réessayez quand elle sera finie')
+    if action == 'nom':
+        nom = W.nom_hote(c['nom']) if str(c.get('nom') or '').strip() else ''
+        if x.get('redirige') and nom != x.get('nom'):
+            raise Refus('Désactivez d\'abord le passage automatique en HTTPS : l\'ancienne adresse ne marcherait plus')
+        ecrire_json('https.json', {**x, 'nom': nom, 'erreur': ''})
+        message = f"nom de l'interface : {nom or 'aucun'}"
+    elif action == 'importer':
+        if not x.get('nom'):
+            raise Refus('Donnez d\'abord un nom à l\'interface')
+        mdp = str(c.get('mot_de_passe') or '')
+        texte = W.ouvrir_pfx(str(c['pfx']), mdp) if c.get('pfx') else f"{c.get('certificat') or ''}\n{c.get('cle') or ''}"
+        installer_certificat(texte, mdp, x['nom'], source='import')
+        message = f"certificat importé pour {x['nom']}"
+    elif action == 'acme':
+        if not x.get('nom'):
+            raise Refus('Donnez d\'abord un nom à l\'interface')
+        if c.get('accord') is not True:
+            raise Refus('Acceptez les conditions de Let\'s Encrypt')
+        email = str(c.get('email') or '').strip()
+        if not re.fullmatch(r'[^\s@<>"\']{1,64}@[A-Za-z0-9.-]{3,190}', email):
+            raise Refus('Adresse e-mail invalide')
+        avant = lire_json('https/acme.json', None) or {}
+        f = str(c.get('fournisseur') or '')
+        code, valeurs = W.reglage_acme(f, c.get('valeurs'), avant.get('valeurs', {}) if avant.get('fournisseur') == f else {})
+        ecrire_json('https/acme.json', {'fournisseur': f, 'code': code, 'email': email, 'valeurs': valeurs})
+        ESSAI_HTTPS.update(en_cours=True)
+        threading.Thread(target=demander_acme, daemon=True).start()
+        message = f"demande d'un certificat Let's Encrypt pour {x['nom']}"
+    elif action == 'renouveler':
+        if x.get('source') != 'acme':
+            raise Refus('Ce certificat ne vient pas de Let\'s Encrypt')
+        ESSAI_HTTPS.update(en_cours=True)
+        threading.Thread(target=demander_acme, daemon=True).start()
+        message = 'renouvellement du certificat'
+    elif action == 'redirection':
+        oui = c.get('oui') is True
+        if oui and not request.is_secure:      # la preuve que cette adresse marche depuis ce navigateur
+            raise Refus('Ouvrez d\'abord l\'interface en HTTPS, puis activez cette option depuis cette page')
+        if oui and request.host.partition(':')[0].lower() != x.get('nom'):
+            raise Refus(f"Ouvrez d'abord {adresse_https(x.get('nom', ''))} : c'est vers ce nom que tout le monde sera envoyé")
+        ecrire_json('https.json', {**x, 'redirige': oui})
+        message = f"passage automatique en HTTPS {'activé' if oui else 'désactivé'}"
+    elif action == 'retirer':
+        if x.get('redirige'):
+            raise Refus('Désactivez d\'abord le passage automatique en HTTPS')
+        if request.is_secure:
+            raise Refus(f'Ouvrez l\'interface en HTTP pour retirer le certificat (port {PORT_WEB})')
+        for f in ('https/serveur.pem', 'https/acme.json'):
+            (DATA / f).unlink(missing_ok=True)
+        ecrire_json('https.json', {'nom': x.get('nom', '')})
+        if SERVEUR_HTTPS:
+            SERVEUR_HTTPS.contexte = None
+        message = 'certificat retiré'
+    else:
+        raise Refus('Action inconnue')
+    noter(f"{g.moi['nom']} : {message}")
+    return jsonify(ok=True)
+
+
+def commande_https(args):
+    """python app.py https : adresse a ouvrir. python app.py https --libre : rouvre la page en HTTP, si le certificat pose probleme."""
+    x = lire_json('https.json', {})
+    if args == ['--libre']:
+        ecrire_json('https.json', {**x, 'redirige': False})
+        print('La page s\'ouvre de nouveau en HTTP.')
+    elif x.get('nom') and (DATA / 'https/serveur.pem').exists():
+        print(adresse_https(x['nom']))
 
 
 def limiter(serveur, maximum=100):
@@ -2316,6 +2532,9 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['commande']:
         print(commande())
         sys.exit()
+    if sys.argv[1:2] == ['https']:
+        commande_https(sys.argv[2:])
+        sys.exit()
     from waitress import create_server
     preparer()
     threading.Thread(target=planificateur, daemon=True).start()
@@ -2323,5 +2542,10 @@ if __name__ == '__main__':
         threading.Thread(target=releveur, daemon=True).start()
     print('À lancer en root sur chaque serveur Unbound :\n' + commande(), flush=True)
     # Sans max_request_body_size, waitress garde jusqu'a 1 Go par demande, meme sans connexion
-    limiter(create_server(app, host='0.0.0.0', port=int(os.environ.get('PORT', 8080)), threads=16, ident=None, max_request_body_size=2_000_000,
-                          connection_limit=800, channel_timeout=30, cleanup_interval=10, asyncore_use_poll=True)).run()
+    carte, reglages = {}, {'host': '0.0.0.0', 'threads': 16, 'ident': None, 'max_request_body_size': 2_000_000,
+                           'connection_limit': 800, 'channel_timeout': 30, 'cleanup_interval': 10, 'asyncore_use_poll': True}
+    http_ = limiter(create_server(app, map=carte, port=int(os.environ.get('PORT', 8080)), **reglages))
+    SERVEUR_HTTPS = W.chiffrer(limiter(create_server(app, map=carte, _dispatcher=http_.task_dispatcher, port=int(os.environ.get('PORT_TLS', 8443)), url_scheme='https', **reglages)))
+    charger_certificat()
+    threading.Thread(target=gardien_https, daemon=True).start()
+    http_.run()

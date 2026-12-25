@@ -15,6 +15,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - [Installation](#installation)
 - [Ajouter un serveur](#ajouter-un-serveur)
 - [Relier un serveur DHCP](#relier-un-serveur-dhcp)
+- [Nom et certificat HTTPS](#nom-et-certificat-https)
 - [Mise à jour](#mise-à-jour)
 - [Réglages](#réglages)
 - [Sites demandés et vie privée](#sites-demandés-et-vie-privée)
@@ -43,6 +44,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Synchronisation** : si les serveurs diffèrent, l'interface montre l'écart et demande quelle version garder.
 - **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration. Recharger ou redémarrer le serveur DHCP.
 - **Historique** : savoir qui a modifié quoi, comparer et restaurer une version précédente.
+- **HTTPS** : donner un nom à l'interface, avec un certificat de Let's Encrypt renouvelé tout seul, ou le vôtre.
 - **Utilisateurs** : plusieurs comptes, en lecture seule ou en lecture et écriture, avec le choix des pages de chacun.
 
 Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se recharge pas, l'ancienne version est remise.
@@ -212,6 +214,37 @@ userdel unboundgui-dhcp
 rm -rf /var/lib/unbound-gui-dhcp
 ```
 
+## Nom et certificat HTTPS
+
+L'interface peut s'ouvrir avec un nom complet et en HTTPS, par exemple `https://dns.example.com`. Tout se règle dans l'onglet Administration, partie Accès HTTPS, avec un compte administrateur.
+
+![Accès HTTPS](docs/screenshots/acces.png)
+
+1. **Donnez un nom à l'interface.** S'il n'existe pas encore sur vos serveurs Unbound, un bouton le crée.
+2. **Installez un certificat**, de l'une des deux façons :
+   - **Let's Encrypt** : gratuit et renouvelé tout seul. Il faut un nom de domaine à vous, et un accès à l'API de votre fournisseur DNS. L'interface y crée un enregistrement temporaire pour prouver que le domaine est à vous. Elle n'a donc pas besoin d'être accessible depuis Internet.
+   - **Importer** : votre propre certificat, en PEM ou en PFX, y compris d'une autorité interne. L'interface vous prévient 30 jours avant sa fin.
+3. **Ouvrez l'adresse en HTTPS**, puis cochez « Toujours passer en HTTPS ». L'adresse en HTTP renvoie alors vers l'adresse sécurisée.
+
+![Demande à Let's Encrypt](docs/screenshots/lets-encrypt.png)
+
+**Fournisseurs DNS proposés** : OVHcloud, Cloudflare, Gandi, Infomaniak, IONOS, Scaleway, Hetzner, DigitalOcean, Plesk et les serveurs DNS avec mises à jour dynamiques (RFC 2136). « Autre fournisseur » accepte la plupart de [ceux que connaît lego](https://go-acme.github.io/lego/dns/), le programme utilisé.
+
+À savoir :
+
+- Le port HTTPS est `PORT_HTTPS`, dans `.env`. `install.sh` choisit 443 s'il est libre, sinon 8443. Pour le changer, modifiez `.env`, puis lancez `docker compose up -d`. Ouvrez ce port dans votre pare-feu.
+- Prenez un jeton limité à la gestion de votre zone DNS. Il est gardé dans le volume Docker, lisible par l'interface seule, et n'est plus jamais affiché.
+- Le serveur Docker doit pouvoir joindre Let's Encrypt et l'API de votre fournisseur, et interroger les DNS publics sur le port 53. Si ce port est fermé, ajoutez `ACME_ATTENTE=120` dans `.env` : l'interface attend alors ce nombre de secondes au lieu de vérifier.
+- Le nom de l'interface apparaît dans les registres publics de certificats, comme pour tout certificat public. Un nom qui se termine par `.lan` ou `.local` ne peut pas en avoir : importez alors le vôtre.
+- Les commandes à lancer sur vos serveurs restent en HTTP. Elles vérifient l'empreinte de ce qu'elles téléchargent, et ne transportent aucun secret.
+- Pour une autorité interne compatible ACME, comme step-ca, réglez `ACME_SERVEUR` (son adresse) et, si besoin, `ACME_CA` (son certificat racine, à placer dans le volume Docker).
+
+**La page ne s'ouvre plus ?** Cette commande, sur le serveur Docker, la rend de nouveau accessible en HTTP :
+
+```bash
+docker compose exec unbound-gui python app.py https --libre
+```
+
 ## Mise à jour
 
 ```bash
@@ -235,12 +268,13 @@ Dans `.env`, puis `docker compose up -d` pour les appliquer :
 |---|---|
 | `SERVEURS` | serveurs au premier démarrage ; ensuite, ils se gèrent dans l'onglet Administration. `nom=adresse`, séparés par des virgules (`nom=adresse@port` si SSH n'est pas sur le port 22) |
 | `PORT_WEB` | port de l'interface, 8053 par défaut |
+| `PORT_HTTPS` | port HTTPS, utilisé une fois un certificat installé, 8443 par défaut |
 | `IP_DOCKER` | adresse du serveur Docker, la seule autorisée à utiliser la clé SSH |
 | `HEURE_LISTES` | heure de mise à jour des listes, de 0 à 23 |
 | `MESURE_MINUTES` | intervalle entre deux relevés de statistiques, 5 par défaut, 0 pour les désactiver |
 | `JETON_METRIQUES` | active `/metrics` et le protège ; vide par défaut |
 | `MEMOIRE` | mémoire au plus pour le conteneur, `2g` par défaut ; 1,5 million de domaines bloqués en demandent environ 1 Go |
-| `HTTPS` | `oui` si l'accès se fait uniquement en HTTPS, derrière un proxy |
+| `HTTPS` | `oui` si l'accès se fait uniquement en HTTPS, derrière votre propre proxy |
 
 ## Sites demandés et vie privée
 
@@ -353,7 +387,7 @@ Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, do
 
 ## Sécurité
 
-- **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Sans HTTPS, le mot de passe circule en clair sur votre réseau : placez l'interface derrière un proxy HTTPS, puis mettez `HTTPS=oui`.
+- **N'exposez pas l'interface sur Internet** : qui y entre contrôle votre DNS. Sans HTTPS, le mot de passe circule en clair sur votre réseau : installez un [certificat](#nom-et-certificat-https), ou placez l'interface derrière votre proxy HTTPS et mettez `HTTPS=oui`.
 - La clé SSH ne permet que de lire la configuration d'Unbound (sans les clés), son état, ses statistiques et son journal, de mettre à jour `root.hints`, de redémarrer Unbound et d'appliquer une modification contrôlée. L'agent refait lui-même le contrôle : il n'accepte que les directives prévues.
 - Sur le serveur DHCP, la même clé ne permet que de lire la configuration sans ses mots de passe, les baux et, avec Kea, de modifier les réservations, les réseaux et leurs plages, et de régler le serveur de secours. Elle permet aussi de recharger ou de redémarrer le DHCP. Le secours n'accepte du principal que des réseaux et des réservations : ni module à charger, ni fichier à écrire.
 - Après 8 mots de passe refusés depuis une adresse, il faut attendre 5 minutes. Un navigateur qui a déjà ouvert une session avec ce compte garde ses propres essais : personne ne peut donc vous bloquer en se trompant exprès. Une session dure 7 jours au plus, et 12 heures sans activité ; « Se déconnecter » la ferme vraiment, même si son cookie a été copié.

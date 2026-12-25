@@ -18,7 +18,7 @@ jobs:
       - run: pip install --require-hashes -r requirements.txt && pip install pytest pip-audit && pytest -q
       - name: Failles connues dans les dependances
         run: pip-audit --require-hashes -r requirements.txt
-      - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent server/setup-dhcp.sh server/unbound-gui-dhcp-agent tests/integration.sh tests/adresses.sh tests/kea.sh tests/kea_clients.sh tests/kea_secours.sh tests/dhcpd_relance.sh
+      - run: shellcheck install.sh server/setup.sh server/unbound-gui-agent server/setup-dhcp.sh server/unbound-gui-dhcp-agent tests/integration.sh tests/adresses.sh tests/kea.sh tests/kea_clients.sh tests/kea_secours.sh tests/dhcpd_relance.sh tests/https.sh
       - name: Construire et demarrer l'image
         run: |
           docker build -t unbound-gui .
@@ -31,6 +31,8 @@ jobs:
           echo 'mot-de-passe-de-test' | docker exec -i essai python app.py motdepasse
           curl -fs -H 'Content-Type: application/json' -d '{"mot_de_passe":"mot-de-passe-de-test"}' http://127.0.0.1:8053/api/connexion | grep -q jeton
           if { docker inspect essai; docker logs essai 2>&1; docker exec essai sh -c 'env; cat /data/motdepasse'; } | grep -q 'mot-de-passe-de-test'; then echo 'mot de passe en clair'; exit 1; fi
+      - name: HTTPS et Let's Encrypt, avec le serveur d'essai Pebble
+        run: bash tests/https.sh
   integration:
     runs-on: ubuntu-latest
     strategy:

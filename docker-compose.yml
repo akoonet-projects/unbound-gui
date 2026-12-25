@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     ports:
       - "${PORT_WEB:-8053}:8080"
+      - "${PORT_HTTPS:-8443}:8443"
     env_file: .env
     volumes:
       - donnees:/data

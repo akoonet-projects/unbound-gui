@@ -15,6 +15,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - [Installation](#installation)
 - [Adding a server](#adding-a-server)
 - [Connecting a DHCP server](#connecting-a-dhcp-server)
+- [Name and HTTPS certificate](#name-and-https-certificate)
 - [Updating](#updating)
 - [Settings](#settings)
 - [Requested sites and privacy](#requested-sites-and-privacy)
@@ -43,6 +44,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Synchronisation**: if the servers differ, the interface shows the difference and asks which version to keep.
 - **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked. Reload or restart the DHCP server.
 - **History**: see who changed what, compare and restore an earlier version.
+- **HTTPS**: give the interface a name, with a Let's Encrypt certificate renewed automatically, or your own.
 - **Users**: several accounts, read-only or read and write, with a choice of pages for each.
 
 Every change goes through `unbound-checkconf`. If Unbound rejects it or fails to reload, the previous version is put back.
@@ -212,6 +214,37 @@ userdel unboundgui-dhcp
 rm -rf /var/lib/unbound-gui-dhcp
 ```
 
+## Name and HTTPS certificate
+
+The interface can be opened with a full name and over HTTPS, for example `https://dns.example.com`. Everything is set in the Administration tab, under “Accès HTTPS” (HTTPS access), with an administrator account.
+
+![HTTPS access](docs/screenshots/acces.png)
+
+1. **Give the interface a name.** If it does not exist yet on your Unbound servers, a button creates it.
+2. **Install a certificate**, in one of two ways:
+   - **Let's Encrypt**: free, and renewed automatically. You need a domain name of your own, and access to your DNS provider's API. The interface creates a temporary record there to prove that the domain is yours, so it does not have to be reachable from the Internet.
+   - **Importer** (import): your own certificate, as PEM or PFX, including one from an internal authority. The interface warns you 30 days before it ends.
+3. **Open the HTTPS address**, then tick “Toujours passer en HTTPS” (always use HTTPS). The HTTP address then redirects to the secure one.
+
+![Let's Encrypt request](docs/screenshots/lets-encrypt.png)
+
+**DNS providers offered**: OVHcloud, Cloudflare, Gandi, Infomaniak, IONOS, Scaleway, Hetzner, DigitalOcean, Plesk, and DNS servers with dynamic updates (RFC 2136). “Autre fournisseur” (other provider) accepts most of [those known to lego](https://go-acme.github.io/lego/dns/), the program used.
+
+Good to know:
+
+- The HTTPS port is `PORT_HTTPS`, in `.env`. `install.sh` picks 443 if it is free, otherwise 8443. To change it, edit `.env`, then run `docker compose up -d`. Open this port in your firewall.
+- Use a token limited to managing your DNS zone. It is kept in the Docker volume, readable by the interface only, and is never displayed again.
+- The Docker server must be able to reach Let's Encrypt and your provider's API, and to query public DNS servers on port 53. If that port is closed, add `ACME_ATTENTE=120` to `.env`: the interface then waits that many seconds instead of checking.
+- The name of the interface appears in public certificate logs, as with any public certificate. A name ending in `.lan` or `.local` cannot get one: import your own instead.
+- The commands to run on your servers stay over HTTP. They check the fingerprint of what they download, and carry no secret.
+- For an internal authority that supports ACME, such as step-ca, set `ACME_SERVEUR` (its address) and, if needed, `ACME_CA` (its root certificate, to be placed in the Docker volume).
+
+**The page no longer opens?** This command, on the Docker server, makes it available over HTTP again:
+
+```bash
+docker compose exec unbound-gui python app.py https --libre
+```
+
 ## Updating
 
 ```bash
@@ -235,12 +268,13 @@ In `.env`, then `docker compose up -d` to apply them:
 |---|---|
 | `SERVEURS` | servers at first start; afterwards they are managed in the Administration tab. `name=address`, separated by commas (`name=address@port` if SSH is not on port 22) |
 | `PORT_WEB` | port of the interface, 8053 by default |
+| `PORT_HTTPS` | HTTPS port, used once a certificate is installed, 8443 by default |
 | `IP_DOCKER` | address of the Docker server, the only one allowed to use the SSH key |
 | `HEURE_LISTES` | hour at which lists are updated, 0 to 23 |
 | `MESURE_MINUTES` | minutes between two statistics readings, 5 by default, 0 to turn them off |
 | `JETON_METRIQUES` | token that enables and protects `/metrics`; empty by default |
 | `MEMOIRE` | memory limit of the container, `2g` by default; 1.5 million blocked domains need about 1 GB |
-| `HTTPS` | `oui` if access is only over HTTPS, behind a proxy |
+| `HTTPS` | `oui` if access is only over HTTPS, behind your own proxy |
 
 ## Requested sites and privacy
 
@@ -353,7 +387,7 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 
 ## Security
 
-- **Do not expose the interface to the Internet**: whoever gets in controls your DNS. Without HTTPS, the password travels in clear text on your network: put the interface behind an HTTPS proxy, then set `HTTPS=oui`.
+- **Do not expose the interface to the Internet**: whoever gets in controls your DNS. Without HTTPS, the password travels in clear text on your network: install a [certificate](#name-and-https-certificate), or put the interface behind your HTTPS proxy and set `HTTPS=oui`.
 - The SSH key only allows reading Unbound's configuration (without keys), status, statistics and log, updating `root.hints`, restarting Unbound, and applying a checked change. The agent repeats the check itself: it only accepts the expected directives.
 - On the DHCP server, the same key only allows reading the configuration without its passwords, the leases and, with Kea, editing reservations, networks and their ranges, and setting up the backup server. It also allows reloading or restarting DHCP. The backup only accepts networks and reservations from the main server: no library to load, no file to write.
 - After 8 rejected passwords from one address, you have to wait 5 minutes. A browser that has already logged in to that account keeps its own attempts, so nobody can lock you out by failing on purpose. A session lasts 7 days at most, and 12 hours without activity; « Se déconnecter » (log out) really closes it, even if its cookie was copied.

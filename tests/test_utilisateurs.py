@@ -79,7 +79,7 @@ def test_lecture_ne_modifie_rien(muettes, monkeypatch):
     c, j, _ = entrer('lea')
     ok = permises(c, j)
     assert {ep for m, ep in ok if m == 'POST'} == {'changer_mdp', 'deconnexion'}
-    assert {ep for m, ep in ok if m == 'GET'} == {ep for m, _, ep in routes() if m == 'GET'} - {'utilisateurs', 'agents'}
+    assert {ep for m, ep in ok if m == 'GET'} == {ep for m, _, ep in routes() if m == 'GET'} - {'utilisateurs', 'agents', 'acces'}
 
 
 TOUJOURS = {('GET', 'tout'), ('GET', 'etat'), ('POST', 'changer_mdp'), ('POST', 'deconnexion')}
@@ -110,8 +110,8 @@ def test_ecriture_partout_sans_administrer(muettes):
     A.ecrire_json('utilisateurs.json', {'lea': {'mdp': A.empreinte_de(AUTRE), 'role': 'ecriture', 'pages': list(A.PAGES)}})
     c, j, _ = entrer('lea')
     assert {(m, ep) for m, _, ep in routes() if ep != 'connexion'} - permises(c, j) == {
-        ('GET', 'agents'), ('GET', 'utilisateurs'), ('POST', 'utilisateur'), ('POST', 'utilisateur_supprimer'), ('POST', 'serveur'), ('POST', 'serveur_supprimer'),
-        ('POST', 'modele'), ('POST', 'journal'), ('POST', 'dhcp_regler'), ('POST', 'dhcp_reseau'), ('POST', 'dhcp_secours'), ('POST', 'dhcp_secours_agir')}
+        ('GET', 'agents'), ('GET', 'acces'), ('GET', 'utilisateurs'), ('POST', 'utilisateur'), ('POST', 'utilisateur_supprimer'), ('POST', 'serveur'), ('POST', 'serveur_supprimer'),
+        ('POST', 'modele'), ('POST', 'journal'), ('POST', 'dhcp_regler'), ('POST', 'dhcp_reseau'), ('POST', 'dhcp_secours'), ('POST', 'dhcp_secours_agir'), ('POST', 'acces_agir')}
 
 
 def faux_serveurs():

@@ -8,6 +8,15 @@ command -v docker >/dev/null || stop "Docker n'est pas installe : https://docs.d
 docker compose version >/dev/null 2>&1 || stop "le module « docker compose » est absent"
 docker info >/dev/null 2>&1 || stop "Docker ne repond pas : lancez ce script en root ou avec un compte du groupe docker"
 
+# Premier port libre pour le HTTPS : 443 donne une adresse sans numero de port
+port_https() {
+  local p
+  for p in 443 8443 9443; do
+    [ -n "$(ss -Hltn "sport = :$p" 2>/dev/null)" ] || { echo $p; return; }
+  done
+  echo 8443
+}
+
 if [ ! -f .env ]; then
   echo "Configuration de unbound-gui"
   echo
@@ -29,6 +38,7 @@ if [ ! -f .env ]; then
   ( umask 077; cat > .env <<X
 SERVEURS=$serveurs
 PORT_WEB=$port
+PORT_HTTPS=$(port_https)
 IP_DOCKER=$source_ip
 HEURE_LISTES=4
 MESURE_MINUTES=5
@@ -37,6 +47,13 @@ HTTPS=non
 TZ=$(cat /etc/timezone 2>/dev/null || echo Europe/Paris)
 X
   )
+fi
+
+if ! grep -q '^PORT_HTTPS=.' .env; then     # versions precedentes
+  sed -i '/^PORT_HTTPS=$/d' .env
+  [ -z "$(tail -c1 .env)" ] || echo >> .env
+  echo "PORT_HTTPS=$(port_https)" >> .env
+  echo "Port HTTPS choisi : $(sed -n 's/^PORT_HTTPS=//p' .env). Il servira quand un certificat sera installe ; il se change dans .env."
 fi
 
 # --pull : derniere image Python, avec ses correctifs de securite
@@ -83,4 +100,5 @@ echo
 # Dit quels serveurs sont a relier, ou ont un agent a mettre a jour
 outil agents </dev/null || { echo "Lancez cette commande en root sur CHAQUE serveur Unbound :"; echo; echo "$commande"; }
 echo
-echo "Ouvrez ensuite http://${adresse:-IP_DE_CE_SERVEUR}:$(lire PORT_WEB)"
+https=$(outil https </dev/null || true)
+echo "Ouvrez ensuite ${https:-http://${adresse:-IP_DE_CE_SERVEUR}:$(lire PORT_WEB)}"
