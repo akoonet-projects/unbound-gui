@@ -217,7 +217,7 @@ ACCES = {
     'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
     'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
     'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)), 'dhcp_reseau': (ADMIN, ()), 'dhcp_secours': (ADMIN, ()), 'dhcp_secours_agir': (ADMIN, ()),
-    'agents': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()), 'acces_dns': (ADMIN, ()),
+    'agents': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()), 'acces_dns': (ADMIN, ()), 'interface': (ADMIN, ()), 'interface_agir': (ADMIN, ()),
     'utilisateurs': (ADMIN, ()), 'utilisateur': (ADMIN, ()), 'utilisateur_supprimer': (ADMIN, ()),
 }
 
@@ -591,6 +591,43 @@ def maj_racine():
     return res
 
 
+# ---------- interface : langue et nouvelles versions ----------
+URL_VERSION = 'https://api.github.com/repos/akoonet-projects/unbound-gui/releases/latest'
+VERSION_VALIDE = re.compile(r'20\d\d\.\d{1,2}\.\d{1,3}')
+
+
+def reglage_interface():
+    return {'langue': '', 'auto': True, 'verifie': '', 'publiee': '', **lire_json('interface.json', {})}
+
+
+def nouvelle_version():
+    """Derniere version publiee, seulement si elle est plus recente que celle-ci."""
+    v = reglage_interface()['publiee']
+    return v if VERSION_VALIDE.fullmatch(v) and [int(x) for x in v.split('.')] > [int(x) for x in VERSION.split('.')] else ''
+
+
+def chercher_version():
+    """Demande a GitHub le numero de la derniere release. Rien de l'installation n'est envoye."""
+    try:
+        v = json.loads(recuperer(URL_VERSION))['tag_name']
+        if not VERSION_VALIDE.fullmatch(v):
+            raise ValueError('numéro de version inattendu')
+    except Exception as e:
+        raise Refus(f'GitHub ne donne pas la dernière version : {e}') from e
+    with VERROU:
+        ecrire_json('interface.json', {**reglage_interface(), 'publiee': v, 'verifie': datetime.datetime.now().isoformat(timespec='seconds')})
+
+
+def verifier_version():
+    """Une fois par jour, sauf si un administrateur l'a refuse."""
+    x = reglage_interface()
+    if x['auto'] and (not x['verifie'] or datetime.datetime.fromisoformat(x['verifie']) < datetime.datetime.now() - datetime.timedelta(hours=20)):
+        try:
+            chercher_version()
+        except Refus as e:
+            print('Nouvelle version :', e, flush=True)
+
+
 def entretien():
     """Chaque nuit : ce qui ne change qu'environ une fois par mois."""
     mois = datetime.datetime.now() - datetime.timedelta(days=30)
@@ -603,6 +640,7 @@ def entretien():
 
 
 def planificateur():
+    verifier_version()
     while True:
         m = datetime.datetime.now()
         p = m.replace(hour=HEURE, minute=7, second=0, microsecond=0)
@@ -620,6 +658,7 @@ def planificateur():
             entretien()
         except Exception as e:
             print('Entretien :', e, flush=True)
+        verifier_version()
 
 
 # ---------- web ----------
@@ -780,12 +819,14 @@ def erreur_http(e):
 
 @app.get('/')
 def page():
-    return send_from_directory('static', 'index.html')
+    langue = reglage_interface()['langue']
+    t = (Path(__file__).parent / 'static/index.html').read_text()
+    return Response(t.replace('<html lang="fr">', f'<html lang="fr" data-langue="{langue}">') if langue in ('fr', 'en') else t, mimetype='text/html')
 
 
 @app.get('/<nom>')
 def statique(nom):
-    return send_from_directory('static', nom)
+    return page() if nom == 'index.html' else send_from_directory('static', nom)
 
 
 LISTES = {'a', 'aaaa', 'adresses', 'ajouter', 'retirer', 'pages'}      # champs qui contiennent une liste de textes
@@ -1372,7 +1413,7 @@ def etat_agents():
 
 @app.get('/api/agents')
 def agents():
-    return jsonify(**etat_agents(), commande_dhcp=commande('setup-dhcp.sh'), https=alerte_https())
+    return jsonify(**etat_agents(), commande_dhcp=commande('setup-dhcp.sh'), https=alerte_https(), version=nouvelle_version())
 
 
 def commande_agents():
@@ -1564,6 +1605,26 @@ def relever_pays():
         if reglages()['pays']:
             b.executemany('INSERT OR REPLACE INTO pays VALUES (?, ?, ?)', lignes)
             b.execute('DELETE FROM pays WHERE site NOT IN (SELECT site FROM sites)')
+
+
+@app.get('/api/interface')
+def interface():
+    x = reglage_interface()
+    return jsonify(langue=x['langue'], auto=x['auto'], verifie=x['verifie'], version=VERSION, nouvelle=nouvelle_version())
+
+
+@app.post('/api/interface')
+def interface_agir():
+    c = corps()
+    if c.get('verifier'):
+        chercher_version()
+        return interface()
+    if 'langue' in c and c['langue'] not in ('', 'fr', 'en'):
+        raise Refus('Demande invalide')
+    with VERROU:
+        x = reglage_interface()
+        ecrire_json('interface.json', {**x, 'langue': c.get('langue', x['langue']), 'auto': bool(c.get('auto', x['auto']))})
+    return interface()
 
 
 @app.get('/api/racine')

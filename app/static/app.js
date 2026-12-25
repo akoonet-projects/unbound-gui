@@ -2,7 +2,7 @@
 const $ = s => document.querySelector(s);
 
 /* ---------- langues : le francais est ecrit dans le code, l'anglais est dans en.js ---------- */
-const LANGUE = (() => { try { const l = localStorage.getItem('langue'); if (l === 'fr' || l === 'en') return l; } catch { /* sans stockage : langue du navigateur */ } return /^fr/i.test(navigator.language) ? 'fr' : 'en'; })();
+const LANGUE = document.documentElement.dataset.langue || (/^fr/i.test(navigator.language) ? 'fr' : 'en');      // choix de l'administrateur, sinon langue du navigateur
 const ANGLAIS = LANGUE === 'en', LOCALE = !ANGLAIS ? 'fr-FR' : /^en/i.test(navigator.language) ? navigator.language : 'en-GB';
 const remplir = (modele, v) => modele.replace(/\{(\d+)\}/g, (_, i) => v[i]);
 /* Un texte de la page : tr('texte') ou tr`texte ${valeur}`, dont la cle est « texte {0} ». */
@@ -45,13 +45,13 @@ function traduireReponse(x) {
 
 let D = null, jeton = '', onglet = 'noms', filtre = '', brouillon = null, essai = '', periode = '24h', appareil = '';
 const ONGLETS = [['noms', tr('Noms locaux')], ['inverse', tr('Résolution inverse')], ['dhcp', 'DHCP'], ['blacklist', tr('Blacklist')], ['zones', tr('Redirections')], ['reseaux', tr('Réseaux autorisés')], ['tester', tr('Tester un nom')], ['stats', tr('Statistiques')], ['historique', tr('Historique')], ['serveurs', tr('Administration')]];
-const parent = k => ({ fichier: 'noms', utilisateurs: 'serveurs', acces: 'serveurs' })[k] || k;      // onglet a allumer pour une page qui n'a pas le sien
+const parent = k => ({ fichier: 'noms', utilisateurs: 'serveurs', acces: 'serveurs', interface: 'serveurs' })[k] || k;      // onglet a allumer pour une page qui n'a pas le sien
 /* Droits du compte connecte. Le serveur les verifie a chaque demande ; ici, on masque seulement ce qui serait refuse. */
 const admin = () => D.moi.role === 'admin';
 const voit = p => D.moi.pages.includes(p);
 const peut = (...p) => admin() || (D.moi.role === 'ecriture' && p.every(voit));
 const CONTENU = ['noms', 'inverse', 'blacklist', 'zones', 'reseaux'];
-const ouverte = k => k === 'utilisateurs' || k === 'acces' ? admin() : k === 'fichier' ? peut('noms', 'inverse') : k === 'stats' ? voit('stats') || voit('sites') : voit(k);
+const ouverte = k => ['utilisateurs', 'acces', 'interface'].includes(k) ? admin() : k === 'fichier' ? peut('noms', 'inverse') : k === 'stats' ? voit('stats') || voit('sites') : voit(k);
 
 function h(tag, attrs = {}, ...enfants) {
   const e = document.createElement(tag);
@@ -482,7 +482,7 @@ function editerReseauDhcp(x, g) {
   $('#boite').classList.add('large');
 }
 /* Pages de l'onglet Administration */
-const pagesAdmin = () => admin() && h('div', { class: 'choix', role: 'group', 'aria-label': tr('Administration') }, [['serveurs', tr('Serveurs')], ['utilisateurs', tr('Utilisateurs')], ['acces', tr('Accès HTTPS')]].map(([k, t]) => h('button', { 'aria-pressed': String(onglet === k), onclick: () => aller(k) }, t)));
+const pagesAdmin = () => admin() && h('div', { class: 'choix', role: 'group', 'aria-label': tr('Administration') }, [['serveurs', tr('Serveurs')], ['utilisateurs', tr('Utilisateurs')], ['acces', tr('Accès HTTPS')], ['interface', tr('Interface')]].map(([k, t]) => h('button', { 'aria-pressed': String(onglet === k), onclick: () => aller(k) }, t)));
 /* a : appareil de la liste ; sans lui, nouvelle reservation */
 function editerReservation(a) {
   const d = baux.droits, r6 = a ? a.ip6.filter(x => x.reserve) : [], v6 = r6[0] || (a && a.ip6[0]) || {}, r4 = a && a.ip && a.reserve ? a.ip : '', modif = r4 || r6.length;
@@ -588,6 +588,26 @@ function pageAcces(z) {
 }
 
 async function serveurChange(chemin, corps, ok) { await api(chemin, corps); await charger(); verifierAgents(); avis(ok); }
+const versionVue = () => { try { return localStorage.getItem('version_vue'); } catch { return null; } };
+const miseAJour = v => [h('p', {}, h('a', { href: 'https://github.com/akoonet-projects/unbound-gui/releases/tag/' + v, target: '_blank', rel: 'noopener noreferrer' }, tr('Voir les nouveautés'))),
+  h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, 'git pull && ./install.sh')), h('button', { onclick: copier }, tr('Copier la commande'))];
+function pageInterface() {
+  const z = h('div', {});
+  const regler = async (e, corps, ok) => { const c = e.target; c.disabled = true; try { const x = await api('interface', corps); if (ok) avis(ok); montrer(x); } catch (err) { avis(err.message, true); dessiner(); } };
+  const montrer = x => z.replaceChildren(
+    h('section', { class: 'carte' }, h('h2', {}, tr('Langue')), h('label', { for: 'i-langue' }, tr('Langue de l\'interface')),
+      h('select', { id: 'i-langue', class: 'court', onchange: async e => { try { await api('interface', { langue: e.target.value }); location.reload(); } catch (err) { avis(err.message, true); dessiner(); } } },
+        [['', tr('Automatique, selon le navigateur')], ['fr', 'Français'], ['en', 'English']].map(([k, t]) => h('option', { value: k, selected: k === x.langue }, t))),
+      h('div', { class: 'aide' }, tr('Ce choix vaut pour tous les utilisateurs et pour l\'écran de connexion.'))),
+    h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Version')), h('span', { class: 'aide' }, x.verifie ? tr`Dernière vérification : ${quand(x.verifie)}.` : tr('Jamais vérifiée.'))),
+      h('button', { class: 'fin', onclick: e => regler(e, { verifier: true }) }, tr('Vérifier maintenant'))),
+      h('p', {}, tr`Version installée : ${x.version}. `, x.nouvelle ? h('b', {}, tr`La version ${x.nouvelle} est disponible.`) : x.verifie && tr('C\'est la dernière.')),
+      x.nouvelle && [h('p', { class: 'aide' }, tr('Pour mettre à jour, lancez cette commande sur le serveur Docker, dans le dossier de l\'installation.')), miseAJour(x.nouvelle)],
+      h('label', { class: 'case' }, h('input', { type: 'checkbox', checked: x.auto, onchange: e => regler(e, { auto: e.target.checked }, e.target.checked ? tr('Vérification quotidienne activée') : tr('Vérification quotidienne désactivée')) }),
+        h('span', {}, tr('Vérifier chaque jour'), h('span', { class: 'aide' }, h('br'), tr('L\'interface demande à GitHub le numéro de la dernière version. Elle n\'installe rien toute seule.'))))));
+  api('interface').then(montrer).catch(e => z.replaceChildren(h('section', { class: 'carte' }, h('p', { class: 'erreur' }, e.message))));
+  return z;
+}
 /* Bandeau pour l'administrateur : agents plus anciens que cette version. Verifie a part, pour ne pas retarder l'affichage. */
 async function verifierAgents() {
   if (!admin()) return $('#agents').replaceChildren();
@@ -596,7 +616,9 @@ async function verifierAgents() {
   const l = Object.keys(x.serveurs).filter(n => x.serveurs[n] === 'ancien'), dhcp = [x.dhcp === 'ancien' && tr('serveur DHCP'), x.dhcp_secours === 'ancien' && tr('serveur DHCP de secours')].filter(Boolean), liste = new Intl.ListFormat(LOCALE).format(l);
   const bandeau = (titre, ou, commande) => h('div', { class: 'bandeau carte' }, h('h2', {}, titre), h('p', {}, tr`Il peut contenir des erreurs ou des failles déjà corrigées. Lancez cette commande en root ${ou}, puis cliquez sur «\u00a0Relire les serveurs\u00a0».`),
     h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, commande)), h('button', { onclick: copier }, tr('Copier la commande')));
-  $('#agents').replaceChildren(...(x.https ? [h('div', { class: 'bandeau carte' }, h('h2', {}, tr('Certificat HTTPS')), h('p', {}, x.https), h('button', { onclick: () => aller('acces') }, tr('Voir le certificat')))] : []), ...(l.length ? [bandeau(tr`L'agent de ${liste} n'est pas à jour`, l.length > 1 ? tr('sur chacun de ces serveurs') : tr('sur ce serveur'), D.commande)] : []),
+  const v = x.version && x.version !== versionVue() && h('div', { class: 'bandeau carte' }, h('h2', {}, tr`La version ${x.version} est disponible`), h('p', {}, tr`Vous utilisez la ${D.version}. Pour mettre à jour, lancez cette commande sur le serveur Docker, dans le dossier de l'installation.`), miseAJour(x.version),
+    ' ', h('button', { onclick: e => { try { localStorage.setItem('version_vue', x.version); } catch { /* sans stockage : le bandeau reviendra */ } e.target.closest('.bandeau').remove(); } }, tr('Masquer')));
+  $('#agents').replaceChildren(...(v ? [v] : []), ...(x.https ? [h('div', { class: 'bandeau carte' }, h('h2', {}, tr('Certificat HTTPS')), h('p', {}, x.https), h('button', { onclick: () => aller('acces') }, tr('Voir le certificat')))] : []), ...(l.length ? [bandeau(tr`L'agent de ${liste} n'est pas à jour`, l.length > 1 ? tr('sur chacun de ces serveurs') : tr('sur ce serveur'), D.commande)] : []),
     ...(dhcp.length ? [bandeau(tr`L'agent du ${dhcp.join(tr(' et du '))} n'est pas à jour`, dhcp.length > 1 ? tr('sur chacun de ces serveurs') : tr('sur ce serveur'), x.commande_dhcp)] : []));
 }
 /* Commande a lancer sur un serveur pas encore relie, avec ou sans les reglages d'un autre */
@@ -925,6 +947,7 @@ const VUES = {
       admin() && h('section', { class: 'carte' }, h('h2', {}, tr('Relier un serveur Unbound')), h('p', { class: 'aide' }, tr('À lancer en root sur chaque serveur Unbound, pour le relier ou mettre à jour son agent. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.')), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
       h('button', { onclick: copier }, tr('Copier la commande'))), carteRacine(), voit('dhcp') && [h('div', { class: 'barre' }, h('h2', {}, tr('Serveurs DHCP'))), carteDhcp()], h('p', { class: 'aide' }, 'unbound-gui ' + D.version)].flat();
   },
+  interface() { return [pagesAdmin(), pageInterface()]; },
   acces() { return [pagesAdmin(), pageAcces(h('div', {}))]; },
   utilisateurs() {
     const s = h('section', { class: 'carte' }, h('p', { class: 'aide' }, tr('Lecture…')));
@@ -971,7 +994,7 @@ function dessiner() {
     ...ko.map(s => h('div', { class: 'bandeau carte' }, h('h2', {}, tr`${s.nom} est injoignable`), h('span', {}, s.erreur + tr('. Les modifications s\'appliqueront seulement aux autres serveurs.')))),
     ...(e ? [h('div', { class: 'bandeau carte' }, h('h2', {}, tr`${e.serveurs[0]} et ${e.serveurs[1]} n'ont pas le même contenu`), !e.contenu ? h('span', {}, tr('Un administrateur doit choisir la version à garder.')) : [h('p', {}, tr`${peut(...CONTENU) ? tr('Choisissez la version à garder avant toute modification. ') : ''}${e.serveurs[0]} contient ${contenu(e.contenu[0])} ; ${e.serveurs[1]}, ${contenu(e.contenu[1])}. En vert, ce qui n'est que sur ${e.serveurs[1]}. En rouge, ce qui n'est que sur ${e.serveurs[0]}.`), diff(e.diff),
       peut(...CONTENU) && h('div', { class: 'barre' }, e.serveurs.map((n, i) => h('button', { onclick: () => confirmer(tr`Garder la version de ${n} ?`, tr`${n} contient ${contenu(e.contenu[i])}. Cette version remplacera celle des autres serveurs, qui reste dans l'historique.`, tr`Garder ${n}`, 'synchroniser', { source: n }, tr('Serveurs synchronisés')) }, tr`Garder la version de ${n}`)))])] : []));
-  const lisible = D.serveurs.some(s => s.ok) || ['serveurs', 'historique', 'utilisateurs', 'acces'].includes(onglet);
+  const lisible = D.serveurs.some(s => s.ok) || ['serveurs', 'historique', 'utilisateurs', 'acces', 'interface'].includes(onglet);
   $('#vue').replaceChildren(...[lisible ? VUES[onglet]() : h('p', { class: 'vide' }, tr('Aucun serveur joignable. ') + (admin() ? tr('L\'onglet Administration donne la commande à lancer sur chacun.') : tr('Prévenez un administrateur.')))].flat().filter(Boolean));
 }
 async function charger() {
@@ -995,10 +1018,6 @@ $('#recharger').addEventListener('click', async e => { const b = e.target; b.dis
 document.documentElement.lang = LANGUE;
 for (const e of document.querySelectorAll('[data-tr]')) e.textContent = tr(e.textContent);
 $('#compte').title = tr(tr('Changer le mot de passe')); $('#onglets').setAttribute('aria-label', tr(tr('Rubriques')));
-for (const b of document.querySelectorAll('.langue')) {
-  b.textContent = b.closest('form') ? (ANGLAIS ? 'Français' : 'English') : ANGLAIS ? 'FR' : 'EN'; b.lang = ANGLAIS ? 'fr' : 'en'; b.title = ANGLAIS ? 'Afficher en français' : 'Show in English'; b.setAttribute('aria-label', b.title);
-  b.addEventListener('click', () => { try { localStorage.setItem('langue', ANGLAIS ? 'fr' : 'en'); location.reload(); } catch { avis(tr(tr('Votre navigateur refuse d\'enregistrer ce choix : la page suit sa langue.')), true); } });
-}
 $('#compte').addEventListener('click', changerMdp);
 $('#utilisateur').value = (() => { try { return localStorage.getItem('utilisateur'); } catch { return ''; } })() || 'admin';
 $('#sortir').addEventListener('click', async () => { try { await api('deconnexion', {}); } catch { } location.reload(); });

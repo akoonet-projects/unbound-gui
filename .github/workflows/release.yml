@@ -1,0 +1,20 @@
+# L'annonce des nouvelles versions compare le nom de la release au numero ecrit dans le code :
+# s'ils different, l'interface annoncerait sans fin une mise a jour deja faite.
+name: Release
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  numero:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: La release porte le numero de version du code
+        env:
+          RELEASE: ${{ github.event.release.tag_name }}
+        run: |
+          grep -qxF "VERSION = '$RELEASE'" app/app.py || { echo "::error::La release $RELEASE ne correspond pas a $(grep '^VERSION' app/app.py)"; exit 1; }

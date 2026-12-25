@@ -45,7 +45,8 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked. Reload or restart the DHCP server.
 - **History**: see who changed what, compare and restore an earlier version.
 - **HTTPS**: give the interface a name, with a Let's Encrypt certificate renewed automatically, or your own.
-- **Languages**: English and French. The interface follows your browser; the EN/FR button at the top changes it.
+- **Languages**: English and French. The interface follows your browser, or the language chosen by an administrator.
+- **New versions**: the interface announces each new version, with the command to run.
 - **Users**: several accounts, read-only or read and write, with a choice of pages for each.
 
 Every change goes through `unbound-checkconf`. If Unbound rejects it or fails to reload, the previous version is put back.
@@ -254,6 +255,10 @@ cd unbound-gui
 git pull
 ./install.sh
 ```
+
+Administrators see a banner when a new version is published. The Administration tab, Interface section, shows the installed version, lets you check at once and turn off the daily check. The interface only asks GitHub for the latest version number: it sends nothing from your installation and never installs anything by itself.
+
+![New version announced](docs/screenshots/en/nouvelle-version.png)
 
 Your settings (`.env`) and data are kept.
 

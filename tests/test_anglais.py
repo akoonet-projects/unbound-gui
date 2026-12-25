@@ -77,7 +77,7 @@ def test_textes_de_la_page_traduits():
 def test_aucun_texte_oublie():
     """Un texte avec un accent, une ponctuation francaise ou trois mots doit passer par tr()."""
     francais = re.compile(r'[À-ÿœ«»]|\w[  ][:;?!%]|[a-z]\'[a-z]|^\w+ [a-z]+ [a-z]+')
-    permis = {'Afficher en français', 'Français', "Let's Encrypt"}
+    permis = {'Français', "Let's Encrypt"}
     oublies = [(JS.count('\n', 0, i) + 1, t) for i, t, ok in TEXTES if not ok and francais.search(t) and t not in permis]
     assert not oublies
 
@@ -178,7 +178,7 @@ def test_traduction_des_reponses():
              'alertes': [{'texte': 'Invalid IP address', 'code': 'range 1 à 2'}, 'texte inconnu'], 'message': 'constructor', 'aide': None,
              'resultats': [{'message': 'Kea rejects this change, nothing has been changed: a : b'}]}
     debut = JS[:JS.index('let D = null')].replace("'use strict';", '')
-    code = f"""globalThis.document = {{}}; globalThis.localStorage = {{ getItem: () => 'en' }};
+    code = f"""globalThis.document = {{ documentElement: {{ dataset: {{ langue: 'en' }} }} }};
 {(RACINE / 'app/static/en.js').read_text()}{debut}
 const x = {json.dumps(avant)}; traduireReponse(x);
 console.log(JSON.stringify([x, tr('Enregistrer'), tr`${{2}} : ${{'{{0}}'}}`]));"""

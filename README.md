@@ -45,7 +45,8 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration. Recharger ou redémarrer le serveur DHCP.
 - **Historique** : savoir qui a modifié quoi, comparer et restaurer une version précédente.
 - **HTTPS** : donner un nom à l'interface, avec un certificat de Let's Encrypt renouvelé tout seul, ou le vôtre.
-- **Langues** : français et anglais. L'interface suit la langue du navigateur ; le bouton EN/FR, en haut, la change.
+- **Langues** : français et anglais. L'interface suit la langue du navigateur, ou celle choisie par un administrateur.
+- **Nouvelles versions** : l'interface annonce chaque nouvelle version, avec la commande à lancer.
 - **Utilisateurs** : plusieurs comptes, en lecture seule ou en lecture et écriture, avec le choix des pages de chacun.
 
 Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se recharge pas, l'ancienne version est remise.
@@ -254,6 +255,10 @@ cd unbound-gui
 git pull
 ./install.sh
 ```
+
+Un administrateur voit un bandeau quand une nouvelle version est publiée. L'onglet Administration, section Interface, donne la version installée, permet de vérifier tout de suite et d'arrêter la vérification quotidienne. L'interface demande seulement à GitHub le numéro de la dernière version : elle n'envoie rien de votre installation et n'installe rien toute seule.
+
+![Nouvelle version annoncée](docs/screenshots/nouvelle-version.png)
 
 Vos réglages (`.env`) et vos données sont conservés.
 
