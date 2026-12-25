@@ -5,13 +5,21 @@ import contextlib
 import datetime
 import os
 import re
+import socket
 import ssl
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
+import dns.exception
+import dns.flags
+import dns.message
+import dns.query
+import dns.rcode
+import dns.rdatatype
 import regles as R
 from regles import Refus
 from waitress.channel import HTTPChannel
@@ -157,6 +165,89 @@ def contexte(pret):
     return c
 
 
+# ---------- DNS public ----------
+
+# DNS chiffre (DoH), par adresse IP : beaucoup de reseaux bloquent ou detournent le port 53 vers leur propre DNS,
+# qui ne connait pas la version publique du domaine. Le HTTPS sortant, lui, est de toute facon necessaire.
+DOH = ('https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query', 'https://9.9.9.9/dns-query')
+# Serveurs DNS du domaine -> code du fournisseur
+SERVEURS_DE = (('cloudflare', r'\.ns\.cloudflare\.com$'), ('ovh', r'\.(ovh\.(net|ca)|anycast\.me)$'), ('gandiv5', r'\.gandi\.net$'), ('infomaniak', r'\.infomaniak\.(ch|com)$'), ('ionos', r'\.ui-dns\.(com|de|org|biz)$'),
+               ('scaleway', r'\.scw\.cloud$'), ('hetzner', r'\.(ns\.hetzner\.(com|de)|first-ns\.de|second-ns\.(de|com))$'), ('digitalocean', r'\.digitalocean\.com$'))
+
+
+def demander_doh(question):
+    """Question DNS brute -> reponse brute. Essaie chaque service, dans l'ordre."""
+    erreur = OSError('aucun service')
+    for url in DOH:
+        try:
+            q = urllib.request.Request(url, question, {'Content-Type': 'application/dns-message', 'Accept': 'application/dns-message'})
+            with urllib.request.urlopen(q, timeout=5) as r:
+                return r.read(65535)
+        except (OSError, ValueError) as e:
+            erreur = e
+    raise OSError(str(erreur))
+
+
+def interroger(nom, genre):
+    """-> valeurs de la reponse, en texte"""
+    r = dns.message.from_wire(demander_doh(dns.message.make_query(nom, genre).to_wire()))
+    return [v.to_text().rstrip('.').lower() for s in r.answer for v in s if dns.rdatatype.to_text(s.rdtype) == genre]
+
+
+def zone_publique(nom):
+    """-> (domaine, ses serveurs DNS, code du fournisseur reconnu), d'apres le DNS public. (None, [], '') s'il n'existe pas."""
+    parties = nom.split('.')
+    for i in range(len(parties) - 1):
+        zone = '.'.join(parties[i:])
+        if l := interroger(zone, 'NS'):
+            return zone, sorted(l), next((code for code, motif in SERVEURS_DE if all(re.search(motif, s) for s in l)), '')
+    return None, [], ''
+
+
+def autorite_joignable(zone, serveurs):
+    """Peut-on interroger directement les serveurs du domaine ? Non si le port 53 est ferme, ou detourne."""
+    for s in serveurs[:2]:
+        try:
+            ip = interroger(s, 'A')[0]
+            r = dns.query.udp(dns.message.make_query(zone, 'SOA'), ip, 3)
+            if r.rcode() == dns.rcode.NOERROR and r.flags & dns.flags.AA and r.answer:
+                return True
+        except (dns.exception.DNSException, OSError, IndexError):
+            continue
+    return False
+
+
+class PontDNS:
+    """Petit serveur DNS, sur cette machine seulement, qui passe les questions de lego au DNS chiffre."""
+
+    def __enter__(self):
+        self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.s.bind(('127.0.0.1', 0))
+        threading.Thread(target=self.servir, daemon=True).start()
+        return f"127.0.0.1:{self.s.getsockname()[1]}"
+
+    def servir(self):
+        while True:
+            try:
+                q, de = self.s.recvfrom(4096)
+            except OSError:               # ferme
+                return
+            threading.Thread(target=self.repondre, args=(q, de), daemon=True).start()
+
+    def repondre(self, q, de):
+        with contextlib.suppress(OSError, dns.exception.DNSException):
+            try:
+                r = demander_doh(q)
+            except OSError:
+                r = dns.message.make_response(dns.message.from_wire(q))
+                r.set_rcode(dns.rcode.SERVFAIL)
+                r = r.to_wire()
+            self.s.sendto(r, de)
+
+    def __exit__(self, *_):
+        self.s.close()
+
+
 # ---------- Let's Encrypt ----------
 
 def reglage_acme(fournisseur, valeurs, anciennes):
@@ -193,17 +284,26 @@ def obtenir(dossier, nom, email, code, valeurs):
     """Demande un certificat, valide par un enregistrement DNS temporaire. -> texte PEM (certificat et cle)."""
     dossier.mkdir(parents=True, exist_ok=True, mode=0o700)
     options = [f'--server={s}'] if (s := os.environ.get('ACME_SERVEUR', '').strip()) else []
+    zone, serveurs, interne = None, [], bool(options)      # une autorite interne delivre aussi des noms internes
+    try:
+        zone, serveurs, _ = zone_publique(nom)
+    except (OSError, dns.exception.DNSException):
+        if not interne:
+            raise Refus('Ce serveur Docker ne joint pas le DNS public. Il doit pouvoir ouvrir en HTTPS 1.1.1.1, 8.8.8.8 ou 9.9.9.9') from None
+    if not zone and not interne:
+        raise Refus(f"Le domaine de {nom} n'existe pas dans le DNS public : Let's Encrypt ne peut pas le vérifier")
     attente = os.environ.get('ACME_ATTENTE', '').strip()
-    if attente.isdigit():                 # sans acces aux serveurs DNS publics, on attend au lieu de verifier
+    if not attente.isdigit() and zone and not autorite_joignable(zone, serveurs):
+        attente = '120'                   # on ne peut pas verifier que l'enregistrement est en place : on lui laisse le temps
+    if attente.isdigit():
         options.append(f'--dns.propagation-wait={int(attente)}s')
     env = {'PATH': '/usr/bin:/bin:/usr/local/bin', 'HOME': '/tmp', **valeurs}
     if ca := os.environ.get('ACME_CA', '').strip():
         env['LEGO_CA_CERTIFICATES'] = ca
     try:
-        p = subprocess.run(['lego', '--accept-tos', f'--email={email}', f'--domains={nom}', f'--path={dossier}', f'--dns={code}',
-                            # Des resolveurs publics : un DNS interne peut avoir sa propre version du domaine
-                            '--dns.resolvers=1.1.1.1:53', '--dns.resolvers=9.9.9.9:53', *options, 'run'],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1500, env=env)
+        with PontDNS() as pont:
+            p = subprocess.run(['lego', '--accept-tos', f'--email={email}', f'--domains={nom}', f'--path={dossier}', f'--dns={code}', *([f'--dns.resolvers={pont}'] if zone else []), *options, 'run'],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1500, env=env)
     except subprocess.TimeoutExpired:
         raise Refus('Let\'s Encrypt n\'a pas répondu à temps') from None
     except FileNotFoundError:
@@ -216,6 +316,16 @@ def obtenir(dossier, nom, email, code, valeurs):
         raise Refus('Let\'s Encrypt n\'a renvoyé aucun certificat') from None
 
 
+# Erreurs courantes, de la plus precise a la plus generale
+CAUSES = ((r'invalidContact|invalid contact|contact email', 'Adresse e-mail refusée : vérifiez ce qui suit le @'),
+          (r'rateLimited|too many', 'Trop de demandes : Let\'s Encrypt impose d\'attendre avant de recommencer'),
+          (r'CAA', 'Votre domaine interdit Let\'s Encrypt : corrigez son enregistrement CAA'),
+          (r'\b(401|403)\b|unauthori[sz]ed|forbidden|authenticat|invalid (api )?(key|token|credential)|not (valid|granted)|access denied|permission', 'Identifiants refusés par le fournisseur DNS : vérifiez le jeton et ses droits'),
+          (r'could not find (the )?(start of authority|zone)|zone .*not found|no zone|failed to find zone', 'Ce fournisseur DNS ne gère pas votre domaine, ou le jeton n\'y donne pas accès'),
+          (r'Incorrect TXT|No TXT record|propagation|time limit exceeded', 'L\'enregistrement DNS temporaire n\'a pas été vu à temps. Recommencez dans quelques minutes'),
+          (r'no such host|connection refused|timeout|unreachable|x509|certificate', 'Le fournisseur DNS ne répond pas : vérifiez son adresse et le pare-feu'))
+
+
 def erreur_acme(t, valeurs):
     """Garde la cause, sans les secrets ni le deroulement."""
     for v in sorted(valeurs.values(), key=len, reverse=True):
@@ -225,9 +335,8 @@ def erreur_acme(t, valeurs):
     l = [x for x in l if x and not x.startswith(('[INFO]', '[WARN]'))]
     t = re.sub(r'\s+', ' ', ' '.join(l[-6:]))
     t = re.sub(r'^.*?Could not obtain certificates:? *|^error: *|(error: )?one or more domains had a problem: *', '', t)
-    if re.search(r'1\.1\.1\.1|9\.9\.9\.9', t) and re.search(r'timeout|refused|unreachable', t):
-        t += ' — Ce serveur Docker doit pouvoir interroger les DNS publics (port 53).'
-    return 'Certificat refusé : ' + (t[:600] or 'raison inconnue')
+    cause = next((c for motif, c in CAUSES if re.search(motif, t, re.I)), 'Certificat refusé')
+    return f"{cause}. Détail : {t[:500] or 'aucun'}"
 
 
 # ---------- couche TLS de waitress ----------

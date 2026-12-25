@@ -11,6 +11,11 @@ import threading
 import time
 from pathlib import Path
 
+import dns.flags
+import dns.message
+import dns.query
+import dns.rcode
+import dns.rrset
 import pytest
 from waitress import create_server
 
@@ -109,7 +114,77 @@ def test_reglages_acme():
 
 def test_erreur_acme_sans_secret():
     t = W.erreur_acme('2026/12/25 10:00:00 [INFO] [dns.example.net] acme: Obtaining\n2026/12/25 10:00:01 Could not obtain certificates:\n\terror: one or more domains had a problem:\n[dns.example.net] ovh: jeton-tres-secret refused\n', {'A': 'jeton-tres-secret', 'B': 'x'})
-    assert t == 'Certificat refusé : [dns.example.net] ovh: *** refused'
+    assert t == 'Certificat refusé. Détail : [dns.example.net] ovh: *** refused'
+    for brut, cause in (('acme: error: 400 :: urn:ietf:params:acme:error:invalidContact :: Error validating contact(s) :: contact email has invalid domain', 'Adresse e-mail'), ('plesk: could not find zone for domain', 'ne gère pas'),
+                        ('cloudflare: failed to find zone example.net.: [status code 403] 9109: Invalid access token', 'Identifiants'), ('ovh: Error 403: This application key is invalid', 'Identifiants'),
+                        ('acme: error: 429 :: urn:ietf:params:acme:error:rateLimited', 'Trop de demandes'), ('Incorrect TXT record found at _acme', 'pas été vu')):
+        assert cause in W.erreur_acme(brut, {}), brut
+
+
+def rep(q, *valeurs, code='NOERROR'):
+    r = dns.message.make_response(dns.message.from_wire(q))
+    r.set_rcode(dns.rcode.from_text(code))
+    for genre, v in valeurs:
+        r.answer.append(dns.rrset.from_text(r.question[0].name, 60, 'IN', genre, v))
+    return r.to_wire()
+
+
+def test_dns_public(monkeypatch):
+    zones = {'example.net.': ('a.ns.cloudflare.com.', 'b.ns.cloudflare.com.'), 'example.org.': ('dns1.perso.example.', 'ns2.ovh.net.')}
+
+    def doh(q):
+        x = dns.message.from_wire(q).question[0]
+        return rep(q, *[('NS', s) for s in zones.get(x.name.to_text(), ())])
+    monkeypatch.setattr(W, 'demander_doh', doh)
+    assert W.zone_publique('a.b.example.net') == ('example.net', ['a.ns.cloudflare.com', 'b.ns.cloudflare.com'], 'cloudflare')
+    assert W.zone_publique('dns.example.org')[2] == '' and W.zone_publique('dns.example.info') == (None, [], '')
+    with W.PontDNS() as pont:                                                # ce que lego interroge
+        port = int(pont.split(':')[1])
+        assert len(dns.query.udp(dns.message.make_query('example.net', 'NS'), '127.0.0.1', 3, port).answer[0]) >= 1
+
+        def panne(q):
+            raise OSError
+        monkeypatch.setattr(W, 'demander_doh', panne)
+        assert dns.query.udp(dns.message.make_query('example.net', 'NS'), '127.0.0.1', 3, port).rcode() == dns.rcode.SERVFAIL
+    with pytest.raises(Refus, match='ne joint pas le DNS public'):
+        W.obtenir(Path('/tmp/lego-essai'), 'dns.example.net', 'a@example.net', 'ovh', {})
+
+
+def test_port_53_detourne(monkeypatch):
+    """Un pare-feu repond « REFUSED » a la place des serveurs du domaine : on attend, au lieu d'echouer."""
+    vus = []
+    monkeypatch.setattr(W, 'zone_publique', lambda n: ('example.net', ['a.ns.cloudflare.com'], 'cloudflare'))
+    monkeypatch.setattr(W, 'interroger', lambda n, g: ['192.0.2.1'])
+    monkeypatch.setattr(W.subprocess, 'run', lambda a, **k: vus.append(a) or subprocess.CompletedProcess(a, 1, b'x'))
+    for code, aa, attend in (('REFUSED', False, True), ('NOERROR', False, True), ('NOERROR', True, False)):
+        def udp(q, *a, code=code, aa=aa):
+            r = dns.message.from_wire(rep(q.to_wire(), ('SOA', 'a. b. 1 2 3 4 5'), code=code))
+            r.flags = r.flags | dns.flags.AA if aa else r.flags & ~dns.flags.AA
+            return r
+        monkeypatch.setattr(W.dns.query, 'udp', udp)
+        with pytest.raises(Refus):
+            W.obtenir(Path('/tmp/lego-essai'), 'dns.example.net', 'a@example.net', 'cloudflare', {})
+        assert ('--dns.propagation-wait=120s' in vus[-1]) == attend and any(x.startswith('--dns.resolvers=127.0.0.1:') for x in vus[-1])
+
+
+
+def test_domaine_interne(monkeypatch):
+    """Let's Encrypt ne connait que les domaines publics ; une autorite interne (ACME_SERVEUR) delivre aussi les autres."""
+    vus = []
+    monkeypatch.setattr(W.subprocess, 'run', lambda a, **k: vus.append(a) or subprocess.CompletedProcess(a, 1, b'x'))
+
+    def injoignable(n):
+        raise OSError
+    for vue in (lambda n: (None, [], ''), injoignable):
+        monkeypatch.setattr(W, 'zone_publique', vue)
+        monkeypatch.delenv('ACME_SERVEUR', raising=False)
+        with pytest.raises(Refus, match='DNS public'):
+            W.obtenir(Path('/tmp/lego-essai'), 'dns.maison.lan', 'a@example.net', 'rfc2136', {})
+        assert not vus
+        monkeypatch.setenv('ACME_SERVEUR', 'https://ca.maison.lan/acme')
+        with pytest.raises(Refus, match='Détail'):
+            W.obtenir(Path('/tmp/lego-essai'), 'dns.maison.lan', 'a@example.net', 'rfc2136', {})
+        assert '--server=https://ca.maison.lan/acme' in vus[-1] and not any('resolvers' in x for x in vus.pop())
 
 
 def test_renouvellement():

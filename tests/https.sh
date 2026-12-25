@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 T=$(mktemp -d); chmod 755 "$T"; C=(gui pebble dnsessai pont)
 fin() { r=$?; [ $r = 0 ] || for c in "${C[@]}"; do echo "--- $c"; docker logs "essai-$c" 2>&1 | tail -n 40; done
+  for p in udp tcp; do sudo iptables -D DOCKER-USER -p $p --dport 53 -j REJECT 2>/dev/null || true; done
   for c in "${C[@]}"; do docker rm -f "essai-$c"; done >/dev/null 2>&1 || true; docker network rm essai-https >/dev/null 2>&1 || true; rm -rf "$T"; exit $r; }
 trap fin EXIT
 docker network create essai-https >/dev/null
@@ -41,6 +42,8 @@ for f in ovh cloudflare gandiv5 infomaniak ionos scaleway hetzner digitalocean p
   v=$(docker exec essai-gui python -c "import acces; print(' '.join(c[0] for c in acces.FOURNISSEURS['$f'][1]))")
   aide=$(docker exec essai-gui lego --path /tmp dnshelp -c "$f"); for x in $v; do grep -q "\"$x\"" <<< "$aide" || { echo "$f : $x inconnu de lego"; exit 1; }; done
 done
+# Comme un pare-feu qui refuse ou detourne le DNS sortant
+for p in udp tcp; do sudo iptables -I DOCKER-USER -p $p --dport 53 -j REJECT; done
 python3 https_image.py "$T"
 [ "$(docker exec essai-gui python app.py https)" = https://dns.example.net:18443 ]
 docker restart essai-gui >/dev/null; sleep 4      # le certificat est repris au demarrage

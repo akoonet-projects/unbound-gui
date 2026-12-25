@@ -491,11 +491,15 @@ function importerCertificat(x) {
     b.disabled = true; try { await acces('importer', corps, 'Certificat installé'); } finally { b.disabled = false; }
   });
 }
-function demanderAcme(x) {
-  const zone = h('div', {}), a = x.acme;
-  const choix = h('select', { id: 'w-four', onchange: () => montrer() }, x.fournisseurs.map(f => h('option', { value: f.code, selected: f.code === (a.fournisseur || 'ovh') }, f.nom)));
+async function demanderAcme(x) {
+  const zone = h('div', {}), a = x.acme, vu = await api('acces/dns').catch(() => ({ code: '', serveurs: [] })), depart = a.fournisseur || vu.code || 'ovh';
+  const nomDe = c => x.fournisseurs.find(f => f.code === c).nom, qui = h('p', { class: 'aide' });
+  const choix = h('select', { id: 'w-four', onchange: () => montrer() }, x.fournisseurs.map(f => h('option', { value: f.code, selected: f.code === depart }, f.nom)));
   const montrer = () => {
     const f = x.fournisseurs.find(y => y.code === choix.value), deja = a.fournisseur === f.code;
+    const ecart = vu.code && vu.code !== f.code && f.code !== 'autre';
+    qui.className = ecart ? 'erreur' : 'aide';
+    qui.textContent = !vu.zone ? '' : vu.code ? `D'après le DNS public, ${vu.zone} est géré par ${nomDe(vu.code)}.` + (ecart ? ' Choisissez-le, sinon la demande échouera.' : '') : `Serveurs DNS publics de ${vu.zone} : ${vu.serveurs.join(', ')}.`;
     zone.replaceChildren(...[f.aide && h('p', { class: 'aide' }, f.aide), f.code === 'autre' ? [champ('w-code', 'Code du fournisseur', deja ? a.code : '', 'Plus de 150 sont listés, avec leurs variables, sur https://go-acme.github.io/lego/dns/', true),
       h('label', { for: 'w-var' }, 'Variables'), h('textarea', { id: 'w-var', rows: 4, spellcheck: 'false', placeholder: 'NOM=valeur' }), h('div', { class: 'aide' }, deja ? 'Une par ligne. Laissez vide pour garder celles déjà enregistrées.' : 'Une par ligne.')]
       : f.champs.map(c => c.secret ? secret('w-' + c.id, c.texte, deja && 'Laissez vide pour garder celui déjà enregistré.') : champ('w-' + c.id, c.texte, deja ? a.valeurs[c.id] : '', null, true))].flat(3).filter(Boolean));
@@ -503,7 +507,7 @@ function demanderAcme(x) {
   montrer();
   boite('Certificat de Let\'s Encrypt', [h('p', {}, `Gratuit et renouvelé tout seul. Pour prouver que ${x.nom} est à vous, l'interface crée un enregistrement temporaire dans votre DNS public. Rien n'est ouvert vers Internet.`),
     x.local && h('p', { class: 'erreur' }, 'Ce nom se termine comme un domaine interne : Let\'s Encrypt le refusera. Importez plutôt un certificat.'),
-    champ('w-email', 'Adresse e-mail', a.email, 'Pour le compte Let\'s Encrypt.'), h('label', { for: 'w-four' }, 'Où est géré le DNS de votre domaine ?'), choix, zone,
+    champ('w-email', 'Adresse e-mail', a.email, 'Pour le compte Let\'s Encrypt.'), h('label', { for: 'w-four' }, 'Où est géré le DNS de votre domaine ?'), choix, qui, zone,
     caseC('w-ok', 'J\'accepte les conditions de Let\'s Encrypt', false, 'Le nom de l\'interface apparaîtra dans les registres publics de certificats.')], 'Demander le certificat', async b => {
     const f = choix.value, valeurs = f === 'autre' ? { code: $('#w-code').value, variables: $('#w-var').value } : Object.fromEntries(x.fournisseurs.find(y => y.code === f).champs.map(c => [c.id, $('#w-' + c.id).value]));
     b.disabled = true; try { await acces('acme', { email: $('#w-email').value, fournisseur: f, valeurs, accord: $('#w-ok').checked }); } finally { b.disabled = false; }
@@ -518,7 +522,7 @@ function pageAcces(z) {
           sans.length ? h('p', {}, `Ce nom n'existe pas encore sur ${new Intl.ListFormat('fr').format(sans)}. `, x.ip && h('button', { onclick: e => { e.target.disabled = true; api('nom', { nom: x.nom, a: [x.ip], aaaa: [], sous_domaines: false, inverse: false }).then(async () => { await charger(); avis('Nom créé sur vos serveurs DNS'); }).catch(y => { e.target.disabled = false; avis(y.message, true); }); } }, `Le créer vers ${x.ip}`))
             : autre.length ? h('p', { class: 'aide' }, `Vos serveurs DNS donnent ${autre[0][1].join(', ')} pour ce nom. L'adresse réglée dans .env est ${x.ip}.`)
               : noms.some(([, l]) => l) && h('p', { class: 'aide' }, 'Vos serveurs DNS connaissent ce nom.')]),
-      h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, '2. Certificat'), x.nom && !x.en_cours && h('span', { class: 'fin' }, h('button', { class: c ? '' : 'principal', onclick: () => demanderAcme(x) }, 'Let\'s Encrypt'), ' ', h('button', { onclick: () => importerCertificat(x) }, 'Importer'))),
+      h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, '2. Certificat'), x.nom && !x.en_cours && h('span', { class: 'fin' }, h('button', { class: c ? '' : 'principal', onclick: e => { const b = e.target; b.disabled = true; demanderAcme(x).catch(y => avis(y.message, true)).finally(() => { b.disabled = false; }); } }, 'Let\'s Encrypt'), ' ', h('button', { onclick: () => importerCertificat(x) }, 'Importer'))),
         x.en_cours ? h('p', {}, h('span', { class: 'note' }, 'En cours'), ' Demande à Let\'s Encrypt. Elle dure souvent une à deux minutes, parfois plus selon le fournisseur DNS.') : [
           x.erreur && h('p', { class: 'erreur' }, x.erreur),
           !x.nom ? h('p', { class: 'aide' }, 'Donnez d\'abord un nom à l\'interface.') : !c && !x.erreur && h('p', { class: 'aide' }, 'Let\'s Encrypt est gratuit et se renouvelle tout seul. Vous pouvez aussi importer votre propre certificat.')],

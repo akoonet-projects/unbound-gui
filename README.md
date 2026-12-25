@@ -234,7 +234,8 @@ L'interface peut s'ouvrir avec un nom complet et en HTTPS, par exemple `https://
 
 - Le port HTTPS est `PORT_HTTPS`, dans `.env`. `install.sh` choisit 443 s'il est libre, sinon 8443. Pour le changer, modifiez `.env`, puis lancez `docker compose up -d`. Ouvrez ce port dans votre pare-feu.
 - Prenez un jeton limité à la gestion de votre zone DNS. Il est gardé dans le volume Docker, lisible par l'interface seule, et n'est plus jamais affiché.
-- Le serveur Docker doit pouvoir joindre Let's Encrypt et l'API de votre fournisseur, et interroger les DNS publics sur le port 53. Si ce port est fermé, ajoutez `ACME_ATTENTE=120` dans `.env` : l'interface attend alors ce nombre de secondes au lieu de vérifier.
+- Le serveur Docker doit pouvoir joindre en HTTPS Let's Encrypt, l'API de votre fournisseur et un DNS public (1.1.1.1, 8.8.8.8 ou 9.9.9.9). Le port 53 n'est pas nécessaire : s'il est fermé ou détourné, l'interface attend deux minutes que l'enregistrement soit en place, au lieu de le vérifier. `ACME_ATTENTE`, dans `.env`, change cette durée, en secondes.
+- Choisissez le fournisseur qui gère le DNS **public** du domaine, pas forcément votre hébergeur. L'interface le reconnaît quand elle peut, et vous le propose.
 - Le nom de l'interface apparaît dans les registres publics de certificats, comme pour tout certificat public. Un nom qui se termine par `.lan` ou `.local` ne peut pas en avoir : importez alors le vôtre.
 - Les commandes à lancer sur vos serveurs restent en HTTP. Elles vérifient l'empreinte de ce qu'elles téléchargent, et ne transportent aucun secret.
 - Pour une autorité interne compatible ACME, comme step-ca, réglez `ACME_SERVEUR` (son adresse) et, si besoin, `ACME_CA` (son certificat racine, à placer dans le volume Docker).

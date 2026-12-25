@@ -45,7 +45,7 @@ import racine as Z
 import regles as R
 from regles import Refus
 
-VERSION = '2026.12.15'
+VERSION = '2026.12.16'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
@@ -217,7 +217,7 @@ ACCES = {
     'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
     'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
     'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)), 'dhcp_reseau': (ADMIN, ()), 'dhcp_secours': (ADMIN, ()), 'dhcp_secours_agir': (ADMIN, ()),
-    'agents': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()),
+    'agents': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()), 'acces_dns': (ADMIN, ()),
     'utilisateurs': (ADMIN, ()), 'utilisateur': (ADMIN, ()), 'utilisateur_supprimer': (ADMIN, ()),
 }
 
@@ -2429,6 +2429,17 @@ def acces():
                    local=nom.rpartition('.')[2] in W.LOCAUX, acme={'email': a.get('email', ''), 'fournisseur': a.get('fournisseur', ''), 'code': a.get('code', ''),
                                                                  'valeurs': {k: v for k, v in a.get('valeurs', {}).items() if (k, False) in ((c[0], c[2]) for c in W.FOURNISSEURS.get(a.get('fournisseur'), ('', []))[1])}},
                    fournisseurs=[{'code': k, 'nom': n, 'champs': [{'id': i, 'texte': t, 'secret': s} for i, t, s in c], 'aide': aide} for k, (n, c, aide) in W.FOURNISSEURS.items()])
+
+
+@app.get('/api/acces/dns')
+def acces_dns():
+    """Qui gere le DNS public du domaine, pour proposer le bon fournisseur."""
+    nom = lire_json('https.json', {}).get('nom', '')
+    zone, serveurs, code = None, [], ''
+    if nom and nom.rpartition('.')[2] not in W.LOCAUX:
+        with contextlib.suppress(OSError, dns.exception.DNSException):
+            zone, serveurs, code = W.zone_publique(nom)
+    return jsonify(zone=zone, serveurs=serveurs, code=code)
 
 
 @app.post('/api/acces/<action>')
