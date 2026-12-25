@@ -4,9 +4,9 @@
 
 [Français](README.md) · **English**
 
-A web interface to manage several Unbound DNS servers at once: local names, domain blocking, zone forwarding, allowed networks and statistics. The interface itself is in French.
+A web interface to manage several Unbound DNS servers at once: local names, domain blocking, zone forwarding, allowed networks and statistics. The interface is available in English and French.
 
-![Local names](docs/screenshots/noms-locaux.png)
+![Local names](docs/screenshots/en/noms-locaux.png)
 
 ## Contents
 
@@ -35,7 +35,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Local names**: search, add, edit and delete entries in `a-records.conf`, grouped by domain. Your comments are kept and likely typos are flagged.
 - **Reverse lookups**: find a name from an IP address.
 - **DHCP** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations, IPv4 and IPv6 ranges, VLANs and a backup server.
-- **Blacklist**: block a domain by hand, subscribe to lists updated every night, add exceptions.
+- **Blocklist**: block a domain by hand, subscribe to lists updated every night, add exceptions.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
 - **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
 - **Statistics**: queries, cache, failures, DNSSEC and query types over 24 hours, 7 or 30 days, activity by hour and day of the week, with an endpoint for Prometheus or Zabbix.
@@ -45,11 +45,12 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked. Reload or restart the DHCP server.
 - **History**: see who changed what, compare and restore an earlier version.
 - **HTTPS**: give the interface a name, with a Let's Encrypt certificate renewed automatically, or your own.
+- **Languages**: English and French. The interface follows your browser; the EN/FR button at the top changes it.
 - **Users**: several accounts, read-only or read and write, with a choice of pages for each.
 
 Every change goes through `unbound-checkconf`. If Unbound rejects it or fails to reload, the previous version is put back.
 
-![Statistics](docs/screenshots/statistiques.png)
+![Statistics](docs/screenshots/en/statistiques.png)
 
 ## Disclaimer
 
@@ -70,7 +71,7 @@ cd unbound-gui
 ./install.sh
 ```
 
-The script asks for the addresses of your Unbound servers and a password for the `admin` account, starts the interface, then prints the command for step 2.
+The script asks for the addresses of your Unbound servers and a password for the `admin` account, starts the interface, then prints the command for step 2. Its messages, like those of the other scripts, are in French; the Administration tab shows the same command in English.
 
 **2. On each Unbound server, as root**
 
@@ -97,13 +98,13 @@ If that server cannot reach the interface on port 8053, copy the `server/` folde
 ## Adding a server
 
 1. Install Unbound and SSH on the new server: `apt install unbound openssh-server curl`.
-2. In the Administration tab, click « Ajouter un serveur ».
+2. In the Administration tab, click “Add a server”.
 3. Choose its settings, then run the command shown as root:
 
 | Choice | Result |
 |---|---|
-| **Copier ceux de…** (copy those of an existing server) | For a new server. It receives everything: `unbound.conf`, included files, names, blocks, forwards and networks. Listening addresses are replaced with its own. |
-| **Garder ceux de ce serveur** (keep its own) | For a server that is already configured. Then keep the version of an **existing** server to send it names, blocks, forwards and networks. |
+| **Copy those of…** (an existing server) | For a new server. It receives everything: `unbound.conf`, included files, names, blocks, forwards and networks. Listening addresses are replaced with its own. |
+| **Keep those of this server** | For a server that is already configured. Then keep the version of an **existing** server to send it names, blocks, forwards and networks. |
 
 About the copy:
 
@@ -121,7 +122,7 @@ Optional, for IPv4 and IPv6:
 
 If both are installed, the agent picks Kea as soon as it is running. To connect your server:
 
-1. In the Administration tab, Serveurs (servers) section, click « Relier un serveur DHCP » and enter its address.
+1. In the Administration tab, Servers section, click “Connect a DHCP server” and enter its address.
 2. Run the command shown, as root, on the DHCP server.
 
 You get:
@@ -132,13 +133,13 @@ You get:
 
 The device list is read each time it is shown and is not stored by the interface. Secrets in the DHCP configuration are masked before being sent. A device's IPv6 addresses are attached to its IPv4 address through its MAC address, when its DHCPv6 identifier contains it. Devices that pick their own IPv6 address (SLAAC) are not listed.
 
-![DHCP](docs/screenshots/dhcp.png)
+![DHCP](docs/screenshots/en/dhcp.png)
 
 ### Managing Kea reservations
 
-In the DHCP tab, « Réserver » (reserve) fixes the address of a device that is already connected. « Ajouter une réservation » (add), « Modifier » (edit) and « Supprimer » (delete) do the rest. The address may be inside a dynamic range: Kea will not give it to any other device.
+In the DHCP tab, “Reserve” fixes the address of a device that is already connected. “Add a reservation”, “Edit” and “Delete” do the rest. The address may be inside a dynamic range: Kea will not give it to any other device.
 
-![Reservation](docs/screenshots/reservation.png)
+![Reservation](docs/screenshots/en/reservation.png)
 
 - The agent only changes what you ask for, in Kea's configuration file. The rest of the file and your comments are kept.
 - Kea checks the new configuration before it replaces the old one, then reloads it without stopping. If Kea did stop, the old one would be put back.
@@ -148,14 +149,14 @@ In the DHCP tab, « Réserver » (reserve) fixes the address of a device that is
 
 ### Managing Kea networks, ranges and VLANs
 
-In the Administration tab, Serveurs (servers) section, « Réseaux et plages » (networks and ranges) lists the networks served by Kea. An administrator can add, edit or delete them, in IPv4, IPv6 or both: ranges, gateway, DNS servers, domain and lease time.
+In the Administration tab, Servers section, “Networks and ranges” lists the networks served by Kea. An administrator can add, edit or delete them, in IPv4, IPv6 or both: ranges, gateway, DNS servers, domain and lease time.
 
-![A VLAN's network](docs/screenshots/vlan.png)
+![A VLAN's network](docs/screenshots/en/vlan.png)
 
 For each network, say how device requests reach the server:
 
-- **Through a DHCP relay** (« Par un relais DHCP »): the VLAN's firewall or switch forwards the requests. Enter the DHCP server's address there; the form reminds you of it. In IPv6, the server needs a fixed address.
-- **Through one of the server's network cards** (« Par une carte réseau du serveur »): the server has a card in this VLAN, for example `eth0.30`, with an address in this network. The interface does not create that card.
+- **Through a DHCP relay**: the VLAN's firewall or switch forwards the requests. Enter the DHCP server's address there; the form reminds you of it. In IPv6, the server needs a fixed address.
+- **Through one of the server's network cards**: the server has a card in this VLAN, for example `eth0.30`, with an address in this network. The interface does not create that card.
 
 Good to know:
 
@@ -167,10 +168,10 @@ Good to know:
 
 ### Reloading or restarting DHCP
 
-Changes made in the interface take effect by themselves. If you edit the DHCP server's files by hand, two buttons apply them, in the Administration tab, under Serveurs (servers):
+Changes made in the interface take effect by themselves. If you edit the DHCP server's files by hand, two buttons apply them, in the Administration tab, under Servers:
 
-- **Recharger** (reload, Kea only): Kea reads its configuration again without stopping.
-- **Redémarrer** (restart, Kea and ISC dhcpd): the service stops and starts again, within a few seconds. If it was stopped, it is started.
+- **Reload** (Kea only): Kea reads its configuration again without stopping.
+- **Restart** (Kea and ISC dhcpd): the service stops and starts again, within a few seconds. If it was stopped, it is started.
 
 The configuration is checked first: if it contains an error, the error is displayed and the server keeps running with the old one. With a backup server, your changes are then copied to it. Restarting requires systemd.
 
@@ -178,7 +179,7 @@ The configuration is checked first: if it contains an error, the error is displa
 
 A second Kea server can continuously copy the leases of the first one. If the main server stops, the backup answers in its place after 30 seconds, with the same addresses. When the main server returns, it retrieves the leases and takes over again by itself.
 
-![The backup has taken over](docs/screenshots/secours.png)
+![The backup has taken over](docs/screenshots/en/secours.png)
 
 You need a second machine with Kea 2.0 or later:
 
@@ -189,19 +190,19 @@ You need a second machine with Kea 2.0 or later:
 
 Then:
 
-1. In Administration, under Serveurs (servers), click “Ajouter un serveur de secours” (add a backup server).
+1. In Administration, under Servers, click “Add a backup server”.
 2. Run the displayed command on that machine, as root.
-3. Click “Activer le secours” (activate the backup). If the link cannot be established, everything is put back as it was.
+3. Click “Activate the backup”. If the link cannot be established, everything is put back as it was.
 4. If a firewall or a switch relays DHCP, enter both servers there.
 
 Good to know:
 
-- The backup's networks and reservations are replaced by those of the main server. Changes made in the interface then go to both. If one is missing, or if you edit the main server by hand, the interface says so and offers “Recopier maintenant” (copy again now).
+- The backup's networks and reservations are replaced by those of the main server. Changes made in the interface then go to both. If one is missing, or if you edit the main server by hand, the interface says so and offers “Copy again now”.
 - Each change interrupts DHCP answers for a few seconds. Devices already connected keep their address.
 - Kea hook libraries and databases are not copied. The interface refuses a Kea that keeps its leases or reservations in a database.
 - The link is encrypted. Each server has its own key, which never leaves it, and only accepts the other one.
 - If the network link between the two servers is cut while both are running, each one answers on its own until the link returns. The interface reports it.
-- While the main server is down, reservations and networks cannot be edited. If it is lost, “En faire le serveur principal” (make it the main server) gives its place to the backup.
+- While the main server is down, reservations and networks cannot be edited. If it is lost, “Make it the main server” gives its place to the backup.
 - A removed backup no longer answers devices, so that you do not end up with two separate DHCP servers on the same network.
 
 ### Removing the agent from the DHCP server
@@ -216,19 +217,19 @@ rm -rf /var/lib/unbound-gui-dhcp
 
 ## Name and HTTPS certificate
 
-The interface can be opened with a full name and over HTTPS, for example `https://dns.example.com`. Everything is set in the Administration tab, under “Accès HTTPS” (HTTPS access), with an administrator account.
+The interface can be opened with a full name and over HTTPS, for example `https://dns.example.com`. Everything is set in the Administration tab, under “HTTPS access”, with an administrator account.
 
-![HTTPS access](docs/screenshots/acces.png)
+![HTTPS access](docs/screenshots/en/acces.png)
 
 1. **Give the interface a name.** If it does not exist yet on your Unbound servers, a button creates it.
 2. **Install a certificate**, in one of two ways:
    - **Let's Encrypt**: free, and renewed automatically. You need a domain name of your own, and access to your DNS provider's API. The interface creates a temporary record there to prove that the domain is yours, so it does not have to be reachable from the Internet.
-   - **Importer** (import): your own certificate, as PEM or PFX, including one from an internal authority. The interface warns you 30 days before it ends.
-3. **Open the HTTPS address**, then tick “Toujours passer en HTTPS” (always use HTTPS). The HTTP address then redirects to the secure one.
+   - **Import**: your own certificate, as PEM or PFX, including one from an internal authority. The interface warns you 30 days before it ends.
+3. **Open the HTTPS address**, then tick “Always use HTTPS”. The HTTP address then redirects to the secure one.
 
-![Let's Encrypt request](docs/screenshots/lets-encrypt.png)
+![Let's Encrypt request](docs/screenshots/en/lets-encrypt.png)
 
-**DNS providers offered**: OVHcloud, Cloudflare, Gandi, Infomaniak, IONOS, Scaleway, Hetzner, DigitalOcean, Plesk, and DNS servers with dynamic updates (RFC 2136). “Autre fournisseur” (other provider) accepts most of [those known to lego](https://go-acme.github.io/lego/dns/), the program used.
+**DNS providers offered**: OVHcloud, Cloudflare, Gandi, Infomaniak, IONOS, Scaleway, Hetzner, DigitalOcean, Plesk, and DNS servers with dynamic updates (RFC 2136). “Other provider” accepts most of [those known to lego](https://go-acme.github.io/lego/dns/), the program used.
 
 Good to know:
 
@@ -279,21 +280,21 @@ In `.env`, then `docker compose up -d` to apply them:
 
 ## Requested sites and privacy
 
-This feature is set at the bottom of the Statistiques tab:
+This feature is set at the bottom of the Statistics tab:
 
 | Mode | What is recorded |
 |---|---|
-| Désactivé (default) | Nothing. Choosing this mode erases what was recorded. |
-| Sites seulement | Requested sites, without device addresses: these never leave the Unbound server. |
-| Sites et appareils | Sites requested by each IP address. |
+| Off (default) | Nothing. Choosing this mode erases what was recorded. |
+| Sites only | Requested sites, without device addresses: these never leave the Unbound server. |
+| Sites and devices | Sites requested by each IP address. |
 
-In « Sites et appareils » mode, click a site to see which devices requested it and how many times, or click a device to see its sites.
+In “Sites and devices” mode, click a site to see which devices requested it and how many times, or click a device to see its sites.
 
 The tab also shows:
 
-- **By domain or by site** (« Par domaine », « Par site »): all subdomains grouped together, or listed separately.
-- **Failures** (« En échec »): names that do not exist and names ending in an error, with the devices requesting them. Useful to find a misconfigured device.
-- **List effectiveness** (« Efficacité des listes »): what each list blocked, and what it was the only one to block.
+- **By domain or by site**: all subdomains grouped together, or listed separately.
+- **Failed**: names that do not exist and names ending in an error, with the devices requesting them. Useful to find a misconfigured device.
+- **List effectiveness**: what each list blocked, and what it was the only one to block.
 
 An option adds the **country of the servers**: the interface asks your DNS for the IPv4 address of each site, then looks up its country in a database downloaded every month ([ip-location-db](https://github.com/sapics/ip-location-db), public domain). No site is sent to a geolocation service. It is the country where the address is registered: large global services often show as the United States even when they answer from elsewhere. A **world map** shows each country's share, with a Europe view. The base map is included in the application (Natural Earth, public domain).
 
@@ -309,9 +310,9 @@ That log exists on each server independently of the interface: turning the featu
 
 **This data shows what people browse.** Tell them and, at work, check your legal obligations (GDPR).
 
-![Requested sites](docs/screenshots/sites.png)
+![Requested sites](docs/screenshots/en/sites.png)
 
-![Activity by hour](docs/screenshots/activite.png)
+![Activity by hour](docs/screenshots/en/activite.png)
 
 ## Root servers
 
@@ -335,19 +336,19 @@ In Zabbix, use an HTTP agent item on `/metrics` with the header `Authorization: 
 
 ## Users and passwords
 
-The password chosen at installation belongs to the main account, `admin`. It is always an administrator and cannot be deleted. The Administration tab, Utilisateurs (users) section, visible to administrators, creates other accounts:
+The password chosen at installation belongs to the main account, `admin`. It is always an administrator and cannot be deleted. The Administration tab, Users section, visible to administrators, creates other accounts:
 
-| Rights | What the account can do |
+| Permissions | What the account can do |
 |---|---|
-| Read only (« Lecture seule ») | view the chosen pages |
-| Read and write (« Lecture et écriture ») | view and edit the chosen pages |
-| Administrator (« Administrateur ») | everything, including users, the list of servers, the DHCP connection and the recording of requested sites |
+| Read only | view the chosen pages |
+| Read and write | view and edit the chosen pages |
+| Administrator | everything, including users, the list of servers, the DHCP connection and the recording of requested sites |
 
-![A user's rights](docs/screenshots/utilisateur.png)
+![A user's permissions](docs/screenshots/en/utilisateur.png)
 
-- Rights are checked by the server on every request: a page that is not allowed is neither displayed nor sent to the browser. A change applies at once, without waiting for a new login.
-- **Requested sites** (« Sites demandés ») is separate from **Statistics**, because it shows what people browse. It is not ticked by default.
-- **History** (« Historique ») lists the changes made on every page. Comparing two versions also requires access to local names, reverse lookups, blacklist, forwarding and allowed networks; restoring requires being able to edit them.
+- Permissions are checked by the server on every request: a page that is not allowed is neither displayed nor sent to the browser. A change applies at once, without waiting for a new login.
+- **Requested sites** is separate from **Statistics**, because it shows what people browse. It is not ticked by default.
+- **History** lists the changes made on every page. Comparing two versions also requires access to local names, reverse lookups, blocklist, forwarding and allowed networks; restoring requires being able to edit them.
 - Editing a local name also updates its reverse lookup, even without access to the reverse lookups page.
 - The history shows who made each change.
 
@@ -361,15 +362,15 @@ Only hashes (scrypt) are kept, in the `donnees` volume: no password is in `.env`
 
 ## Screenshots
 
-| Blacklist | Test a name |
+| Blocklist | Test a name |
 |---|---|
-| ![Blacklist](docs/screenshots/blacklist.png) | ![Test a name](docs/screenshots/tester.png) |
+| ![Blocklist](docs/screenshots/en/blacklist.png) | ![Test a name](docs/screenshots/en/tester.png) |
 | **Forwarding** | **Allowed networks** |
-| ![Forwarding](docs/screenshots/redirections.png) | ![Allowed networks](docs/screenshots/reseaux.png) |
+| ![Forwarding](docs/screenshots/en/redirections.png) | ![Allowed networks](docs/screenshots/en/reseaux.png) |
 | **Servers that differ** | **Connecting a server** |
-| ![Difference](docs/screenshots/ecart.png) | ![Servers](docs/screenshots/serveurs.png) |
+| ![Difference](docs/screenshots/en/ecart.png) | ![Servers](docs/screenshots/en/serveurs.png) |
 | **Users** | **Local names, read-only** |
-| ![Users](docs/screenshots/utilisateurs.png) | ![Read-only](docs/screenshots/lecture-seule.png) |
+| ![Users](docs/screenshots/en/utilisateurs.png) | ![Read-only](docs/screenshots/en/lecture-seule.png) |
 
 ## What is installed on the Unbound servers
 
@@ -391,7 +392,7 @@ The required `include` lines are added at the end of `unbound.conf`; the origina
 - **Do not expose the interface to the Internet**: whoever gets in controls your DNS. Without HTTPS, the password travels in clear text on your network: install a [certificate](#name-and-https-certificate), or put the interface behind your HTTPS proxy and set `HTTPS=oui`.
 - The SSH key only allows reading Unbound's configuration (without keys), status, statistics and log, updating `root.hints`, restarting Unbound, and applying a checked change. The agent repeats the check itself: it only accepts the expected directives.
 - On the DHCP server, the same key only allows reading the configuration without its passwords, the leases and, with Kea, editing reservations, networks and their ranges, and setting up the backup server. It also allows reloading or restarting DHCP. The backup only accepts networks and reservations from the main server: no library to load, no file to write.
-- After 8 rejected passwords from one address, you have to wait 5 minutes. A browser that has already logged in to that account keeps its own attempts, so nobody can lock you out by failing on purpose. A session lasts 7 days at most, and 12 hours without activity; « Se déconnecter » (log out) really closes it, even if its cookie was copied.
+- After 8 rejected passwords from one address, you have to wait 5 minutes. A browser that has already logged in to that account keeps its own attempts, so nobody can lock you out by failing on purpose. A session lasts 7 days at most, and 12 hours without activity; “Log out” really closes it, even if its cookie was copied.
 - Python packages are pinned with their hashes (`requirements.txt`), and each version is checked against known vulnerabilities. `./install.sh` also pulls the latest Python image: run it again from time to time, even without a new version.
 - A non-administrator account can only subscribe to a list published on the Internet. A list hosted on your network must be added by an administrator: otherwise, that account could use the interface to reach your other machines.
 - Logins, rejected passwords and user changes are recorded, including in the container log: `docker compose logs | grep securite`. [Wazuh or fail2ban](#alerts-and-banning) can use them.
@@ -439,10 +440,10 @@ A banned address loses access to every container on that server. To release it: 
 
 | Message | Fix |
 |---|---|
-| Clé SSH refusée (SSH key refused) | Run the step 2 command again. Check `AllowUsers` in `sshd_config` and the `IP_DOCKER` value. |
+| SSH key rejected | Run the step 2 command again. Check `AllowUsers` in `sshd_config` and the `IP_DOCKER` value. |
 | Connection failure | Allow SSH from the Docker server to the Unbound server, firewalls included. |
 | `unbound-control` does not answer | Add the `remote-control` block printed by the script, then restart Unbound. |
-| « PAS DE RÉPONSE » (no answer) or REFUSED in Tester un nom | Allow the Docker server's address in the Réseaux autorisés tab. |
+| “NO ANSWER” or REFUSED in Test a name | Allow the Docker server's address in the Allowed networks tab. |
 | No statistics by type | Add `extended-statistics: yes` to `unbound.conf`. |
 | Too many SSH connections in your logs | Raise `MESURE_MINUTES`: each reading opens one connection. |
 

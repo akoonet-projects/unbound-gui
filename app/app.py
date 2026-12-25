@@ -1115,10 +1115,9 @@ def blocage():
         y = {**x, 'manuel': R.ecrire_blocs(l['bloques'], l['exceptions'])}
         verifier_conflit(y)
         return y
-    quoi = 'Blocage' if c['liste'] == 'bloques' else 'Exception'
-    noms = plus or sorted(moins)
-    action = (f'{quoi} : ' if plus else f'{quoi} retiré{"e" if quoi == "Exception" else ""} : ') + ', '.join(noms[:3]) + (f' et {len(noms) - 3} autres' if len(noms) > 3 else '')
-    return modifier(action, f)
+    noms, bloque = plus or sorted(moins), c['liste'] == 'bloques'
+    debut = ('Blocage : ' if bloque else 'Exception : ') if plus else ('Blocage retiré : ' if bloque else 'Exception retirée : ')
+    return modifier(debut + ', '.join(noms[:3]) + (f' et {len(noms) - 3} autres' if len(noms) > 3 else ''), f)
 
 
 @app.post('/api/sources')

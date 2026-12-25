@@ -10,28 +10,31 @@
 <body>
 <form id="connexion" hidden>
   <h1><img src="icone.svg" alt="" width="30" height="30">Unbound-GUI</h1>
-  <label for="utilisateur">Utilisateur</label>
+  <label for="utilisateur" data-tr>Utilisateur</label>
   <input id="utilisateur" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required>
-  <label for="mdp">Mot de passe</label>
+  <label for="mdp" data-tr>Mot de passe</label>
   <input id="mdp" type="password" autocomplete="current-password" required>
-  <button class="principal">Se connecter</button>
+  <button class="principal" data-tr>Se connecter</button>
   <p id="cx-erreur" class="erreur" role="alert"></p>
+  <button class="langue" type="button"></button>
 </form>
 <div id="appli" hidden>
   <header>
     <h1><img src="icone.svg" alt="" width="28" height="28">Unbound-GUI</h1>
     <div id="etat-serveurs"></div>
-    <button id="recharger">Relire les serveurs</button>
-    <button id="compte" title="Changer le mot de passe"></button>
-    <button id="sortir">Se déconnecter</button>
+    <button id="recharger" data-tr>Relire les serveurs</button>
+    <button id="compte"></button>
+    <button class="langue" type="button"></button>
+    <button id="sortir" data-tr>Se déconnecter</button>
   </header>
-  <nav id="onglets" aria-label="Rubriques"></nav>
+  <nav id="onglets"></nav>
   <div id="agents"></div>
   <div id="ecart"></div>
   <main id="vue"></main>
 </div>
 <div id="avis" role="status" aria-live="polite"></div>
 <dialog id="boite"></dialog>
+<script src="en.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

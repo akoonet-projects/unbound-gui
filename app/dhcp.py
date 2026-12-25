@@ -361,8 +361,8 @@ def alertes(config, noms, serveurs, baux=(), kea=False):
             dedans.setdefault((p[2], p[3]), []).append(x)
     for (a, b), l in dedans.items():
         noms_l = ', '.join(f"{x['nom']} ({x['ip']})" for x in l[:8]) + (f' et {len(l) - 8} autres' if len(l) > 8 else '')
-        sujet = f'{len(l)} adresses réservées sont' if len(l) > 1 else 'Une adresse réservée est'
-        r.append({'texte': f"{sujet} dans la plage dynamique {a} à {b} : {noms_l}. En IPv4, dhcpd peut {'les' if len(l) > 1 else 'la'} donner à un autre appareil. Dans dhcpd.conf, remplacez la ligne range de cette plage par :",
+        r.append({'texte': f'{len(l)} adresses réservées sont dans la plage dynamique {a} à {b} : {noms_l}. En IPv4, dhcpd peut les donner à un autre appareil. Dans dhcpd.conf, remplacez la ligne range de cette plage par :' if len(l) > 1 else
+                  f'Une adresse réservée est dans la plage dynamique {a} à {b} : {noms_l}. En IPv4, dhcpd peut la donner à un autre appareil. Dans dhcpd.conf, remplacez la ligne range de cette plage par :',
                   'code': '\n'.join(sans_reservations(a, b, [x['ip'] for x in l]))})
     connus = {ip(a): n for a, n in serveurs.items() if ip(a)}
     for d in config['dns']:
