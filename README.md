@@ -47,6 +47,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Sites demandés** (désactivé par défaut) : les sites les plus demandés et les plus bloqués, avec ou sans le détail par appareil, et une carte du monde des serveurs.
 - **Tester un nom** : voir ce que répond chaque serveur et quelle règle bloque un nom.
 - **Recherche** : un seul champ, en haut, trouve un nom, une adresse, un appareil ou un domaine bloqué.
+- **Tri** : dans les listes, cliquez sur le titre d'une colonne pour trier, puis une seconde fois pour inverser l'ordre.
 - **Synchronisation** : si les serveurs diffèrent, l'interface montre l'écart et demande quelle version garder.
 - **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration. Recharger ou redémarrer le serveur DHCP.
 - **Historique** : savoir qui a modifié quoi, comparer et restaurer une version précédente.
@@ -255,7 +256,7 @@ La page Réseau réunit ce que l'interface sait de chaque adresse : DHCP, noms l
 
 ![Première adresse libre](docs/screenshots/adresse-libre.png)
 
-- **Adresses** : une case par adresse. Les réseaux de votre DHCP y sont déjà ; « Ajouter un réseau hors DHCP » note les autres, sans rien changer dans Kea, avec leur site et leur VLAN, en IPv4 (/16 au plus), en IPv6 ou les deux. En IPv6, seules les adresses connues sont listées.
+- **Adresses** : une case par adresse. Les réseaux de votre DHCP y sont déjà ; « Ajouter un réseau hors DHCP » note les autres, sans rien changer dans Kea, avec leur site et leur VLAN, en IPv4 (/16 au plus), en IPv6 ou les deux. Un cadre violet entoure le nom des réseaux distribués par le DHCP, un cadre orange celui des autres. En IPv6, seules les adresses connues sont listées.
 - **Première adresse libre** ouvre la fiche d'une adresse IPv4 disponible, avec une adresse IPv6 libre du même lieu, de préférence hors des plages DHCP. Vous pouvez les noter, les réserver dans Kea et les nommer en une fois. L'IPv6 commence à `::10`, car les toutes premières servent souvent au routeur.
 - **Détecter par ping** montre les adresses IPv4 qui répondent. Celles que vous ne connaissez pas apparaissent en orange : cliquez dessus pour les noter.
 - **Appareils** : nom, fabricant, emplacement, notes, première et dernière apparition. Le fabricant vient du registre public de l'IEEE, inclus dans l'application. Beaucoup de téléphones utilisent une adresse MAC aléatoire, qui ne permet pas de le connaître.

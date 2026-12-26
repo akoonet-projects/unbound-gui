@@ -47,6 +47,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Requested sites** (off by default): the most requested and most blocked sites, with or without per-device detail, and a world map of the servers.
 - **Test a name**: see what each server answers and which rule blocks a name.
 - **Search**: a single field, at the top, finds a name, an address, a device or a blocked domain.
+- **Sorting**: in lists, click a column title to sort, then click again to reverse the order.
 - **Synchronisation**: if the servers differ, the interface shows the difference and asks which version to keep.
 - **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked. Reload or restart the DHCP server.
 - **History**: see who changed what, compare and restore an earlier version.
@@ -255,7 +256,7 @@ The Network page gathers what the interface knows about each address: DHCP, loca
 
 ![First free address](docs/screenshots/en/adresse-libre.png)
 
-- **Addresses**: one cell per address. Your DHCP networks are already there; “Add a non-DHCP network” records the others, without changing anything in Kea, with their site and VLAN, in IPv4 (/16 at most), IPv6 or both. In IPv6, only known addresses are listed.
+- **Addresses**: one cell per address. Your DHCP networks are already there; “Add a non-DHCP network” records the others, without changing anything in Kea, with their site and VLAN, in IPv4 (/16 at most), IPv6 or both. A purple frame surrounds the name of networks served by DHCP, an orange frame the others. In IPv6, only known addresses are listed.
 - **First free address** opens the record of an available IPv4 address, with a free IPv6 address from the same place, preferably outside the DHCP ranges. You can record them, reserve them in Kea and name them in one go. IPv6 starts at `::10`, because the very first ones are often used by the router.
 - **Detect by ping** shows the IPv4 addresses that answer. Those you do not know appear in orange: click them to record them.
 - **Devices**: name, vendor, location, notes, first and last seen. The vendor comes from the public IEEE registry, included in the application. Many phones use a random MAC address, which hides it.

@@ -121,6 +121,47 @@ function boite(titre, contenu, valider, action, danger) {
 }
 const champ = (id, texte, valeur, aide, mono) => [h('label', { for: id }, texte), h('input', { type: 'text', id, value: valeur || '', class: mono ? 'mono' : '', autocomplete: 'off', spellcheck: 'false' }), aide && h('div', { class: 'aide' }, aide)];
 const caseC = (id, texte, coche, aide) => h('label', { class: 'case' }, h('input', { type: 'checkbox', id, checked: coche }), h('span', {}, texte, aide && h('span', { class: 'aide' }, h('br'), aide)));
+/* ---------- tri des listes ----------
+   Le tri se fait sur la page, et se refait seul quand la liste change (recherche, relecture). Il dure jusqu'au rechargement. */
+const TRIS = new Map(), SUIVIS = new WeakSet();
+const instant = d => +new Date(d) || '';
+function valeurTri(v) {
+  const t = String(v ?? '').trim(), ip = t.split('/')[0];
+  if (!t || t === '-') return null;
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return [0, BigInt(versNb(ip))];
+  if (/^[\da-f:]*::?[\da-f:]*$/i.test(ip) && !/^([\da-f]{2}:){5}[\da-f]{2}$/i.test(ip)) return [1, versGrand(ip)];
+  return /^-?\d+(\.\d+)?$/.test(t) ? [2, Number(t)] : [3, t];
+}
+function comparer(a, b, sens) {
+  if (!a || !b) return a ? -1 : b ? 1 : 0;      // les cases vides restent en bas
+  return sens * (a[0] !== b[0] ? a[0] - b[0] : a[0] === 3 ? a[1].localeCompare(b[1], LOCALE, { numeric: true, sensitivity: 'base' }) : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
+}
+function ranger(table, id) {
+  const { col, sens } = TRIS.get(id) || {};
+  [...table.tHead.rows[0].cells].forEach((c, i) => { if (c.querySelector('.tri')) c.setAttribute('aria-sort', i !== col ? 'none' : sens > 0 ? 'ascending' : 'descending'); });
+  if (col === undefined) return;
+  const cle = l => { const c = l.cells[col]; return valeurTri(!c ? '' : c.dataset.tri ?? (c.querySelector('.mono') || c).textContent); };
+  const trier = l => l.map(x => [cle(x), x]).sort((a, b) => comparer(a[0], b[0], sens)).map(x => x[1]);
+  for (const corps of table.tBodies) {
+    const l = [...corps.rows], tete = l.filter(x => x.classList.contains('groupe')), pied = l.filter(x => x.classList.contains('fixe') || x.querySelector('.vide'));
+    const neuf = [...tete, ...trier(l.filter(x => !tete.includes(x) && !pied.includes(x))), ...pied];
+    if (neuf.some((x, i) => x !== l[i])) corps.replaceChildren(...neuf);
+  }
+  const groupes = [...table.tBodies].filter(x => x.rows[0] && x.rows[0].classList.contains('groupe'));      // les domaines suivent le tri par nom
+  if (groupes.length > 1) { const nom = x => x.querySelector('.pli').textContent, neuf = [...groupes].sort((a, b) => (col ? 1 : sens) * nom(a).localeCompare(nom(b))); if (neuf.some((x, i) => x !== groupes[i])) table.append(...neuf); }
+}
+/* En-tete d'une liste. Une colonne sans titre ne se trie pas. avant : a refaire quand la liste n'affiche qu'une partie des lignes */
+function tete(id, colonnes, { nombres = [], avant } = {}) {
+  const t = h('thead', {}, h('tr', {}, colonnes.map((c, col) => h('th', { scope: 'col', class: nombres.includes(col) ? 'nombre' : '' }, c && h('button', { type: 'button', class: 'tri', title: tr('Trier'), onclick: () => {
+    const x = TRIS.get(id); TRIS.set(id, { col, sens: x && x.col === col ? -x.sens : 1 }); if (avant) avant(); ranger(t.parentElement, id);
+  } }, c)))));
+  queueMicrotask(() => {
+    const table = t.parentElement; if (!table) return;
+    ranger(table, id);
+    for (const corps of table.tBodies) if (!SUIVIS.has(corps)) { SUIVIS.add(corps); const o = new MutationObserver(() => { if (corps.parentElement === table) ranger(table, id); o.takeRecords(); }); o.observe(corps, { childList: true }); }
+  });
+  return t;
+}
 /* Actions secondaires, rangees derriere un seul bouton */
 const plus = (nom, ...actions) => { const l = actions.flat(9).filter(Boolean); return l.length ? h('details', { class: 'plus', onkeydown: e => { if (e.key === 'Escape') { e.currentTarget.open = false; e.currentTarget.firstChild.focus(); } } }, h('summary', { 'aria-label': tr('Plus d\'actions pour ') + nom }, tr('Plus')), h('div', { onclick: e => { if (e.target.closest('button')) e.currentTarget.parentElement.open = false; } }, l)) : ''; };
 document.addEventListener('click', e => { for (const d of document.querySelectorAll('.plus[open]')) if (!d.contains(e.target)) d.open = false; });
@@ -310,8 +351,8 @@ function vueSites() {
     const e = h('div', { class: 'pays' }, h('h3', {}, tr('Efficacité des listes')), h('p', { class: 'aide' }, tr('Lecture…')));
     api('sites/listes?periode=' + periode).then(r => {
       const pc = n => r.total ? (100 * n / r.total).toLocaleString(LOCALE, { maximumFractionDigits: 1 }) + tr(' %') : '–';
-      e.replaceChildren(h('h3', {}, tr('Efficacité des listes')), h('div', { class: 'table' }, h('table', {}, h('thead', {}, h('tr', {}, [tr('Liste'), tr('Demandes bloquées'), tr('Bloquées par elle seule'), tr('Sites différents')].map((t, i) => h('th', { class: i ? 'nombre' : '' }, t)))),
-        h('tbody', {}, r.listes.map(l => h('tr', {}, h('td', {}, tm(l.nom)), h('td', { class: 'nombre' }, `${nb(l.demandes)} (${pc(l.demandes)})`), h('td', { class: 'nombre' }, nb(l.seule)), h('td', { class: 'nombre' }, nb(l.sites)))), r.autres ? h('tr', {}, h('td', { class: 'aide' }, tr('Plus dans aucune liste')), h('td', { class: 'nombre' }, `${nb(r.autres)} (${pc(r.autres)})`), h('td'), h('td')) : null))),
+      e.replaceChildren(h('h3', {}, tr('Efficacité des listes')), h('div', { class: 'table' }, h('table', {}, tete('efficacite', [tr('Liste'), tr('Demandes bloquées'), tr('Bloquées par elle seule'), tr('Sites différents')], { nombres: [1, 2, 3] }),
+        h('tbody', {}, r.listes.map(l => h('tr', {}, h('td', {}, tm(l.nom)), h('td', { class: 'nombre', 'data-tri': l.demandes }, `${nb(l.demandes)} (${pc(l.demandes)})`), h('td', { class: 'nombre', 'data-tri': l.seule }, nb(l.seule)), h('td', { class: 'nombre', 'data-tri': l.sites }, nb(l.sites)))), r.autres ? h('tr', { class: 'fixe' }, h('td', { class: 'aide' }, tr('Plus dans aucune liste')), h('td', { class: 'nombre' }, `${nb(r.autres)} (${pc(r.autres)})`), h('td'), h('td')) : null))),
         h('p', { class: 'aide' }, tr('D\'après le contenu actuel des listes. Si une liste bloque des demandes sans jamais être la seule, les autres suffisent.')));
     }).catch(err => e.replaceChildren(h('h3', {}, tr('Efficacité des listes')), h('p', { class: 'erreur' }, err.message)));
     return e;
@@ -456,13 +497,13 @@ function carteReseaux(x) {
   return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Réseaux et plages')), h('span', { class: 'aide' }, tr('Un réseau par VLAN, en IPv4, en IPv6 ou les deux.'))), x.reglable && h('button', { class: 'principal fin', onclick: () => editerReseauDhcp(x) }, tr('Ajouter un réseau DHCP'))),
     !x.reglable && admin() && h('p', { class: 'note' }, x.interfaces.length ? x.secours && x.secours.lu_ici ? tr('Lu sur le serveur de secours. Les changements se font sur le serveur principal, quand il sera revenu.') : tr('La configuration de Kea ne peut pas être modifiée d\'ici.') : tr('Pour ajouter ou modifier des réseaux, mettez à jour l\'agent avec la commande ci-dessus.')),
     ['4', '6'].filter(v => !(v in x.droits)).map(v => h('p', { class: 'aide' }, tr`Kea n'est pas en marche en IPv${v} sur ce serveur.`)),
-    h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Réseau'), tr('Adresses'), tr('Plages distribuées'), tr('Passerelle et DNS'), tr('Bail'), ''].map(t => h('th', {}, t)))),
+    h('div', { class: 'table' }, h('table', { class: 'noms' }, tete('kea', [tr('Réseau'), tr('Adresses'), tr('Plages distribuées'), tr('Passerelle et DNS'), tr('Bail'), '']),
       h('tbody', {}, groupes.length ? groupes.map(g => { const s = g[4] || g[6]; return h('tr', {},
-        h('td', {}, h('b', {}, s.nom || h('span', { class: 'aide' }, tr('Sans nom'))), s.vlan && h('div', {}, h('span', { class: 'note public' }, 'VLAN ' + s.vlan)), h('div', { class: 'aide' }, s.carte ? tr('Carte ') + s.carte : s.relais.length ? tr('Relais ') + s.relais.join(', ') : s.par_relais ? tr('Par un relais') : '')),
+        h('td', { 'data-tri': titre(g) }, h('b', {}, s.nom || h('span', { class: 'aide' }, tr('Sans nom'))), s.vlan && h('div', {}, h('span', { class: 'note public' }, 'VLAN ' + s.vlan)), h('div', { class: 'aide' }, s.carte ? tr('Carte ') + s.carte : s.relais.length ? tr('Relais ') + s.relais.join(', ') : s.par_relais ? tr('Par un relais') : '')),
         h('td', {}, lignes(g, s => h('span', { class: 'mono' }, s.reseau))),
         h('td', {}, lignes(g, s => s.plages.length ? s.plages.map(p => h('span', { class: 'mono' }, plageTexte(p))) : h('span', { class: 'aide' }, tr('aucune')))),
         h('td', {}, lignes(g, (s, v) => [v === '4' && h('div', { class: 'aide' }, heritee(s, 'passerelle') ? tr('Passerelle ') + heritee(s, 'passerelle') : tr('Pas de passerelle')), v === '6' && s.routeur && h('div', { class: 'aide' }, tr('Passerelle ') + s.routeur), h('div', { class: 'aide' }, heritee(s, 'dns') ? 'DNS ' + heritee(s, 'dns') : tr('Pas de DNS'))])),
-        h('td', {}, lignes(g, s => h('span', { class: 'entier' }, duree(s.propre.duree || s.herite.duree)))),
+        h('td', { 'data-tri': s.propre.duree || s.herite.duree || '' }, lignes(g, s => h('span', { class: 'entier' }, duree(s.propre.duree || s.herite.duree)))),
         h('td', { class: 'actions' }, x.reglable && [h('button', { class: 'lien', 'aria-label': tr('Modifier ') + titre(g), onclick: () => editerReseauDhcp(x, g) }, tr('Modifier')), ' ', h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + titre(g), onclick: () => supprimer(g) }, tr('Supprimer'))])); }) : h('tr', {}, h('td', { colspan: 6, class: 'vide' }, tr('Aucun réseau.')))))));
 }
 /* g : reseau a modifier ({4: ..., 6: ...}) ; sans lui, nouveau reseau */
@@ -798,7 +839,7 @@ function carteNomsAuto(l) {
     x.laisses.length > 0 && h('details', { class: 'espace' }, h('summary', {}, pl(x.laisses.length, tr('réservation sans nom automatique'), tr('réservations sans nom automatique'))), h('ul', {}, x.laisses.map(a => h('li', {}, h('span', { class: 'mono' }, a.nom || a.ip), ' ', a.raison))))].filter(Boolean))).catch(() => {});
   return z;
 }
-const tableAuto = l => h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Nom'), 'IPv4', 'IPv6'].map(t => h('th', {}, t)))), h('tbody', {}, l.map(n => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, n.nom)), h('td', {}, n.a.map(i => h('span', { class: 'mono' }, i))), h('td', {}, n.aaaa.map(i => h('span', { class: 'mono' }, i))))))));
+const tableAuto = l => h('div', { class: 'table' }, h('table', { class: 'noms' }, tete('auto', [tr('Nom'), 'IPv4', 'IPv6']), h('tbody', {}, l.map(n => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, n.nom)), h('td', {}, n.a.map(i => h('span', { class: 'mono' }, i))), h('td', {}, n.aaaa.map(i => h('span', { class: 'mono' }, i))))))));
 async function reglerAuto(b) {
   b.disabled = true;
   let x;
@@ -863,13 +904,13 @@ function pagePlanReseau(z, page) {
   const adresses = x => {
     if (!x.reseaux.length) return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('h2', {}, tr('Réseaux')), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau hors DHCP'))), h('p', { class: 'vide' }, tr('Aucun réseau. Reliez votre serveur DHCP dans Réglages, ou ajoutez vos réseaux à la main.')));
     const r = x.reseaux.find(y => y.reseau === reseauPlan) || x.reseaux[0], corps = h('tbody');
-    const choisir = y => { reseauPlan = y.reseau; pagePlan = 0; montrer(x); }, horsDhcp = y => x.type && !x.erreur && !y.dhcp;      // DHCP muet : on ne sait pas
+    const choisir = y => { reseauPlan = y.reseau; pagePlan = 0; montrer(x); }, connu = x.type && !x.erreur;      // DHCP muet : on ne sait pas qui il sert
     const maj = () => corps.replaceChildren(...x.reseaux.filter(y => garde(y.reseau, y.nom, y.site, String(y.vlan || ''))).map(y => h('tr', { class: 'choix-ligne' + (y === r ? ' choisi' : ''), onclick: e => { if (!e.target.closest('button')) choisir(y); } },
-      h('td', { class: 'entier' }, h('button', { class: 'lien mono', 'aria-pressed': String(y === r), onclick: () => choisir(y) }, y.reseau)), h('td', {}, y.nom, (y.vlan || horsDhcp(y)) && h('div', { class: 'notes' }, y.vlan && h('span', { class: 'note public' }, 'VLAN ' + y.vlan), horsDhcp(y) && h('span', { class: 'note neutre' }, tr('Hors DHCP')))), h('td', {}, y.site), h('td', {}, y.v === 4 ? tr`${nb(y.pris)} sur ${nb(2 ** (32 - y.reseau.split('/')[1]) - 2)}` : pl(y.pris, tr('adresse connue'), tr('adresses connues'))),
+      h('td', { class: 'entier' }, h('button', { class: 'lien mono', 'aria-pressed': String(y === r), onclick: () => choisir(y) }, y.reseau)), h('td', { 'data-tri': y.nom }, h('span', { class: 'cadre' + (connu ? y.dhcp ? ' dhcp' : ' hors' : ''), title: connu ? y.dhcp ? tr('Distribué par le DHCP') : tr('Hors DHCP') : '' }, y.nom || tr('Sans nom')), y.vlan && h('div', {}, h('span', { class: 'note public' }, 'VLAN ' + y.vlan))), h('td', {}, y.site), h('td', { 'data-tri': y.pris }, y.v === 4 ? tr`${nb(y.pris)} sur ${nb(2 ** (32 - y.reseau.split('/')[1]) - 2)}` : pl(y.pris, tr('adresse connue'), tr('adresses connues'))),
       h('td', { class: 'actions' }, ecrire && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + y.reseau, onclick: () => editerReseau(x, y) }, tr('Modifier')), ecrire && !y.dhcp && h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + y.reseau, onclick: () => boite(tr`Supprimer ${y.reseau} ?`, h('p', {}, tr('Le réseau quitte le plan. Les fiches des appareils sont gardées.')), tr('Supprimer'), async () => { await api('plan/reseau', { ancien: y.reseau, supprimer: true }); relire(); }, true) }, tr('Supprimer'))))));
     maj();
     return [h('section', { class: 'carte' }, h('div', { class: 'barre' }, x.reseaux.length > 6 ? recherche(tr('Chercher un réseau, un site ou un VLAN'), maj) : h('h2', {}, tr('Réseaux')), h('span', { class: 'aide' }, pl(x.reseaux.length, tr('réseau'), tr('réseaux'))), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau hors DHCP'))),
-      h('p', { class: 'aide' }, tr('Cliquez sur un réseau pour afficher ses adresses.')), h('div', { class: 'table defile' }, h('table', {}, h('thead', {}, h('tr', {}, [tr('Réseau'), tr('Nom'), tr('Site'), tr('Adresses prises'), ''].map(t => h('th', {}, t)))), corps))), r.v === 4 ? grille(x, r) : liste6(x, r)];
+      h('div', { class: 'legende' }, h('span', { class: 'aide' }, tr('Cliquez sur un réseau pour afficher ses adresses.')), connu && h('span', { class: 'fin' }, h('i', { class: 'cadre dhcp' }), tr('Distribué par le DHCP')), connu && h('span', {}, h('i', { class: 'cadre hors' }), tr('Hors DHCP'))), h('div', { class: 'table defile' }, h('table', {}, tete('plan', [tr('Réseau'), tr('Nom'), tr('Site'), tr('Adresses prises'), '']), corps))), r.v === 4 ? grille(x, r) : liste6(x, r)];
   };
   const entete = (r, ...fin) => h('div', { class: 'barre' }, h('div', {}, h('h2', {}, r.nom || r.reseau), h('span', { class: 'aide' }, [r.nom && r.reseau, r.site, r.passerelle && tr('Passerelle ') + r.passerelle, r.notes].filter(Boolean).join(' · '))), h('span', { class: 'fin' }, fin));
   const grille = (x, r) => {
@@ -887,7 +928,7 @@ function pagePlanReseau(z, page) {
       h('div', { class: 'legende' }, Object.entries(ETATS_PLAN).filter(([k]) => k !== 'inconnue' || r.ping).map(([k, t]) => h('span', {}, h('i', { class: 'ip ' + k }), t)), r.ping > 0 && h('span', {}, h('i', { class: 'ip repond' }), tr('Point vert : répond au ping'))), occupees(x, x.adresses.filter(a => { const i = a.ip.includes(':') ? -1 : versNb(a.ip); return i >= de && i < de + n; })));
   };
   const occupees = (x, l) => l.length ? h('details', { class: 'espace' }, h('summary', {}, tr('Voir la liste')), tableAdresses(x, l)) : '';
-  const tableAdresses = (x, l) => h('div', { class: 'table' }, h('table', {}, h('thead', {}, h('tr', {}, [tr('Adresse'), tr('Nom'), tr('État'), ''].map(t => h('th', {}, t)))), h('tbody', {}, l.map(a => h('tr', {}, h('td', { class: 'mono' }, a.ip), h('td', {}, a.nom || a.noms.join(', '), a.conflit && h('div', { class: 'erreur' }, a.conflit)), h('td', {}, ETATS_PLAN[etatDe(a)]), h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': tr('Ouvrir ') + a.ip, onclick: () => ouvrir(x, a) }, tr('Ouvrir'))))))));
+  const tableAdresses = (x, l) => h('div', { class: 'table' }, h('table', {}, tete('adresses', [tr('Adresse'), tr('Nom'), tr('État'), '']), h('tbody', {}, l.map(a => h('tr', {}, h('td', { class: 'mono' }, a.ip), h('td', {}, a.nom || a.noms.join(', '), a.conflit && h('div', { class: 'erreur' }, a.conflit)), h('td', {}, ETATS_PLAN[etatDe(a)]), h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': tr('Ouvrir ') + a.ip, onclick: () => ouvrir(x, a) }, tr('Ouvrir'))))))));
   const liste6 = (x, r) => { const l = x.adresses.filter(a => a.reseau === r.reseau); return h('section', { class: 'carte' }, entete(r, ecrire && r.libre && h('button', { onclick: () => ouvrir(x, { ip: r.libre, nom: '', mac: '', noms: [], fiche: '' }) }, tr('Première adresse libre'))), l.length ? tableAdresses(x, l) : h('p', { class: 'vide' }, tr('Aucune adresse connue dans ce réseau.'))); };
   /* un lieu : sa partie IPv4, sa partie IPv6, ou les deux */
   const editerReseau = (x, r) => {
@@ -913,18 +954,18 @@ function pagePlanReseau(z, page) {
     const corps = h('tbody'), vide = t => corps.append(h('tr', {}, h('td', { colspan: 5, class: 'vide' }, t)));
     const regle = baux && Object.values(baux.droits).some(Boolean), v6 = f => ipv6De(x, f.mac, f);
     const ligne = f => { const six = v6(f), ip = f.ip || (f.vu.includes(':') ? '' : f.vu), r = reseauDe(x, ip || six[0]), nom = f.nom || f.nom_vu || f.mac || ip || six[0], bail = regle && f.mac && baux.appareils.find(y => y.mac === f.mac); return h('tr', {},
-      h('td', {}, h('button', { class: 'lien nom', onclick: () => ouvrir(x, f.a || null, f) }, nom), !f.connu && h('span', { class: 'note' }, tr('Nouveau')), f.lieu && h('div', { class: 'aide' }, f.lieu)),
+      h('td', { 'data-tri': f.nom || f.nom_vu }, h('button', { class: 'lien nom', onclick: () => ouvrir(x, f.a || null, f) }, nom), !f.connu && h('span', { class: 'note' }, tr('Nouveau')), f.lieu && h('div', { class: 'aide' }, f.lieu)),
       h('td', {}, ip && h('span', { class: 'mono' }, ip), six.map(i => h('span', { class: 'mono' }, i)), h('span', { class: 'aide entier' }, [r && (r.nom || r.reseau), f.a && (f.a.reserve ? tr('réservée') : f.a.fin ? tr('bail en cours') : '')].filter(Boolean).join(' · ')), f.a && f.a.conflit && h('div', { class: 'erreur' }, f.a.conflit)),
-      h('td', { class: 'entier' }, h('span', { class: 'mono' }, f.mac), h('span', { class: 'aide' }, f.fabricant || (f.aleatoire ? tr('Adresse aléatoire') : ''))), h('td', { class: 'entier' }, f.fin ? vuLe(f.fin) : ''),
+      h('td', { class: 'entier' }, h('span', { class: 'mono' }, f.mac), h('span', { class: 'aide' }, f.fabricant || (f.aleatoire ? tr('Adresse aléatoire') : ''))), h('td', { class: 'entier', 'data-tri': f.fin || '' }, f.fin ? vuLe(f.fin) : ''),
       h('td', { class: 'actions' }, !f.connu && ecrire && h('button', { class: 'lien', 'aria-label': tr('Reconnaître ') + nom, onclick: () => connus([f.id]) }, tr('Reconnaître')), bail && !bail.reserve && !bail.ip6.some(y => y.reserve) && h('button', { class: 'lien', 'aria-label': tr('Réserver une adresse pour ') + nom, onclick: () => editerReservation(bail) }, tr('Réserver')))); };
-    const maj = () => { const t = f => f.nom || f.nom_vu || '~', m = l.filter(f => filtres[vuePlan](f) && garde(f.nom, f.nom_vu, f.mac, f.ip, f.vu, ...v6(f), f.fabricant, f.lieu, f.notes)).sort((a, b) => a.connu - b.connu || t(a).localeCompare(t(b))); corps.replaceChildren(...m.slice(0, 500).map(ligne)); if (!m.length) vide(l.length ? tr('Aucun appareil ne correspond à cette recherche.') : tr('Aucun appareil.')); if (m.length > 500) vide(tr('Seuls les 500 premiers sont affichés : précisez la recherche.')); };
+    const maj = () => { const t = f => f.nom || f.nom_vu || '~', m = l.filter(f => filtres[vuePlan](f) && garde(f.nom, f.nom_vu, f.mac, f.ip, f.vu, ...v6(f), f.fabricant, f.lieu, f.notes)).sort((a, b) => a.connu - b.connu || t(a).localeCompare(t(b))), ordre = TRIS.get('appareils'), cle = ordre && [f => f.nom || f.nom_vu, f => f.ip || f.vu || v6(f)[0], f => f.mac, f => f.fin || ''][ordre.col]; if (cle) m.sort((a, b) => comparer(valeurTri(cle(a)), valeurTri(cle(b)), ordre.sens)); corps.replaceChildren(...m.slice(0, 500).map(ligne)); if (!m.length) vide(l.length ? tr('Aucun appareil ne correspond à cette recherche.') : tr('Aucun appareil.')); if (m.length > 500) vide(tr('Seuls les 500 premiers sont affichés : précisez la recherche.')); };
     maj();
     const nouveaux = l.filter(f => !f.connu);
     return [admin() && !x.type && !x.erreur && h('section', { class: 'carte' }, h('p', {}, tr('En reliant votre serveur DHCP, vous verrez ici les appareils connectés et leurs réservations. Ils porteront aussi leur nom dans les statistiques.')), relierDhcpBouton()),
       h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche(tr('Chercher un nom, une adresse, un fabricant ou un lieu'), maj), h('span', { class: 'fin' }, regle && h('button', { class: 'principal', onclick: () => editerReservation() }, tr('Ajouter une réservation')),
         ecrire && h('button', { onclick: () => ouvrir(x, { ip: '', mac: '', nom: '', noms: [], fiche: '' }) }, tr('Appareil avec IP fixe')))),
         h('div', { class: 'choix', role: 'group', 'aria-label': tr('Filtrer') }, [['tous', tr('Tous')], ['nouveaux', tr('Nouveaux')], ['reserves', tr('Réservés')], ['conflits', tr('Conflits')]].filter(([k]) => k === 'tous' || combien(k)).map(([k, t]) => h('button', { 'aria-pressed': String(vuePlan === k), onclick: () => { vuePlan = k; montrer(x); } }, `${t} (${nb(combien(k))})`)), vuePlan === 'nouveaux' && ecrire && nouveaux.length > 1 && h('button', { class: 'lien', onclick: () => connus(nouveaux.map(f => f.id)) }, tr('Tout reconnaître'))),
-        h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Appareil'), tr('Adresse IP'), tr('Adresse MAC'), tr('Dernière apparition'), ''].map(t => h('th', {}, t)))), corps)),
+        h('div', { class: 'table' }, h('table', { class: 'noms' }, tete('appareils', [tr('Appareil'), tr('Adresse IP'), tr('Adresse MAC'), tr('Dernière apparition'), ''], { avant: maj }), corps)),
         h('details', { class: 'espace aide' }, h('summary', {}, tr('Comment lire cette liste')), h('p', { class: 'espace' }, tr('« Nouveau » : votre DHCP n\'avait encore jamais vu cette adresse MAC. Un téléphone peut revenir avec une autre adresse aléatoire, et paraître nouveau. Un appareil sans nom, lieu ni notes est oublié 180 jours après sa dernière apparition.'))))];
   };
   relire();
@@ -942,7 +983,7 @@ function pagePlages(z) {
 
 /* ---------- accueil : ce qui va, ce qui demande une action ---------- */
 function pageAccueil() {
-  const etat = (id, titre, detail, action, genre = '') => h('div', { class: 'etat ' + genre, id }, h('i', { class: 'point' }), h('div', {}, h('b', {}, titre), h('div', { class: 'aide' }, detail)), action || '');
+  const etat = (id, titre, detail, action, genre = '') => h('div', { class: 'etat ' + genre, id }, h('span', { class: 'tuile', 'data-rubrique': { 'e-dns': 'noms', 'e-blocage': 'blocage', 'e-stats': 'activite' }[id] || 'reseau' }, h('span', { class: 'icone ' + ({ 'e-dns': 'noms', 'e-blocage': 'blocage', 'e-stats': 'activite' }[id] || 'reseau') }), h('i', { class: 'point' })), h('div', {}, h('b', {}, titre), h('div', { class: 'aide' }, detail)), action || '');
   const bouton = (t, f) => h('button', { onclick: f }, t), noms = D.serveurs.map(x => x.nom).join(', '), ko = D.serveurs.filter(x => !x.ok).map(x => x.nom);
   const lignes = [etat('e-dns', tr('Serveurs DNS'), ko.length ? tr`Injoignable : ${ko.join(', ')}` : D.ecart ? tr('Leur contenu est différent') : tr`${noms} : tout fonctionne`, voit('serveurs') && bouton(tr('Voir'), () => aller('serveurs')), ko.length ? 'ko' : D.ecart ? 'alerte' : 'ok')];
   if (voit('dhcp')) {
@@ -998,7 +1039,7 @@ const VUES = {
           h('td', { class: 'actions' }, peut('noms') && h('button', { class: 'lien', 'aria-label': tr('Ajouter un nom dans ') + d, onclick: () => editerNom(null, d) }, tr('Ajouter')))),
         ouvert && l.map(ligneNom));
       });
-      table.replaceChildren(h('thead', {}, h('tr', {}, [tr('Nom'), 'IPv4', 'IPv6', ''].map(t => h('th', {}, t)))), ...corps);
+      table.replaceChildren(tete('noms', [tr('Nom'), 'IPv4', 'IPv6', '']), ...corps);
       if (!corps.length) table.append(h('tbody', {}, h('tr', {}, h('td', { colspan: 4, class: 'vide' }, manuels.length ? tr('Aucun nom ne correspond à cette recherche.') : tr('Aucun nom local.')))));
     };
     maj();
@@ -1019,7 +1060,7 @@ const VUES = {
     };
     maj();
     return h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche(tr('Chercher une adresse ou un nom'), maj), peut('inverse') && h('button', { class: 'principal fin', onclick: () => editerPtr() }, tr('Ajouter'))),
-      h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Nom renvoyé'), 'IPv4', 'IPv6', ''].map(t => h('th', {}, t)))), corps)));
+      h('div', { class: 'table' }, h('table', { class: 'noms' }, tete('inverse', [tr('Nom renvoyé'), 'IPv4', 'IPv6', '']), corps)));
   },
   dhcp() {
     if (voit('plan')) return pagePlanReseau(h('div', {}, h('section', { class: 'carte' }, h('p', { class: 'aide' }, tr('Lecture du réseau…')))), 'appareils');
@@ -1046,7 +1087,7 @@ const VUES = {
         carteOccupation(x),
         h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche(tr('Chercher un appareil ou une adresse'), maj), h('span', { class: 'aide' }, pl(x.appareils.length, tr('appareil'), tr('appareils'))), ecrire && h('button', { class: 'principal fin', onclick: () => editerReservation() }, tr('Ajouter une réservation'))),
           x.notes.map(n => h('p', { class: 'aide' }, n)),
-          h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Appareil'), tr('Adresse IP'), tr('Adresse MAC'), tr('Adresse'), tr('Noms locaux'), ''].map((t, i) => h('th', {}, i === 3 ? tr('Attribution') : t)))), corps))));
+          h('div', { class: 'table' }, h('table', { class: 'noms' }, tete('baux', [tr('Appareil'), tr('Adresse IP'), tr('Adresse MAC'), tr('Attribution'), tr('Noms locaux'), '']), corps))));
     };
     lireBaux().then(montrer).catch(e => z.replaceChildren(h('section', { class: 'carte' }, h('p', { class: 'erreur' }, e.message))));
     return z;
@@ -1072,9 +1113,9 @@ const VUES = {
     return [peut('blacklist') && !D.pause && h('div', { class: 'barre' }, h('span', { class: 'aide' }, tr('Un site ne marche plus ? Suspendez le blocage quelques minutes pour vérifier.')), h('button', { class: 'fin', onclick: mettreEnPause }, tr('Mettre en pause'))),
     h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Listes automatiques')), h('span', { class: 'aide' }, tr`${pl(D.nb_listes, tr('domaine bloqué'), tr('domaines bloqués'))} sans les doublons. Mise à jour chaque jour à ${D.heure} h 07.`)),
       peut('blacklist') && h('button', { class: 'fin', disabled: !D.sources.length, onclick: e => direct(e.target, 'sources/actualiser', {}, tr('Listes mises à jour')) }, tr('Mettre à jour maintenant')), peut('blacklist') && h('button', { class: 'principal', onclick: ajouter }, tr('S\'abonner à des listes'))),
-      D.sources.length ? h('div', { class: 'table' }, h('table', {}, h('thead', {}, h('tr', {}, [tr('Active'), tr('Liste'), tr('Domaines'), tr('Dernière mise à jour'), ''].map(t => h('th', {}, t)))), h('tbody', {}, D.sources.map(s => h('tr', {},
-        h('td', {}, h('input', { type: 'checkbox', checked: s.active, disabled: !peut('blacklist'), 'aria-label': tr('Activer ') + s.nom, onchange: async e => { const c = e.target; c.disabled = true; try { await agir(null, 'sources', { id: s.id, active: c.checked }, tr('Liste ') + (c.checked ? tr('activée') : tr('désactivée'))); } catch (x) { avis(x.message, true); c.checked = !c.checked; c.disabled = false; } } })),
-        h('td', {}, s.nom, h('span', { class: 'mono aide' }, s.url)), h('td', {}, nb(s.nombre)), h('td', {}, quand(s.date), s.erreur && h('div', {}, h('span', { class: 'note bloque' }, s.erreur))),
+      D.sources.length ? h('div', { class: 'table' }, h('table', {}, tete('listes', [tr('Active'), tr('Liste'), tr('Domaines'), tr('Dernière mise à jour'), '']), h('tbody', {}, D.sources.map(s => h('tr', {},
+        h('td', { 'data-tri': s.active ? 0 : 1 }, h('input', { type: 'checkbox', checked: s.active, disabled: !peut('blacklist'), 'aria-label': tr('Activer ') + s.nom, onchange: async e => { const c = e.target; c.disabled = true; try { await agir(null, 'sources', { id: s.id, active: c.checked }, tr('Liste ') + (c.checked ? tr('activée') : tr('désactivée'))); } catch (x) { avis(x.message, true); c.checked = !c.checked; c.disabled = false; } } })),
+        h('td', { 'data-tri': s.nom || s.url }, s.nom, h('span', { class: 'mono aide' }, s.url)), h('td', { 'data-tri': s.nombre }, nb(s.nombre)), h('td', { 'data-tri': instant(s.date) }, quand(s.date), s.erreur && h('div', {}, h('span', { class: 'note bloque' }, s.erreur))),
         h('td', { class: 'actions' }, peut('blacklist') && h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + s.nom, onclick: () => confirmer(tr`Supprimer la liste ${s.nom} ?`, tr('Ses domaines ne seront plus bloqués, sauf s\'ils sont dans une autre liste.'), tr('Supprimer'), 'sources', { id: s.id, supprimer: true }, tr('Liste supprimée')) }, tr('Supprimer')))))))) : h('p', { class: 'vide' }, tr('Aucun abonnement. Choisissez vos listes avec le bouton « S\'abonner à des listes ».')))];
   },
   domaines() {
@@ -1083,7 +1124,7 @@ const VUES = {
       const l = D[genre];
       return h('section', { class: 'carte' }, h('h2', {}, titre), h('p', { class: 'aide' }, aide),
         peut('blacklist') && h('form', { class: 'barre', onsubmit: e => { e.preventDefault(); direct(e.submitter, 'blocage', { liste: genre, ajouter: mots(z.value) }, tr('Enregistré')); } }, z, h('button', { class: 'principal' }, bouton)),
-        l.length ? h('table', {}, h('tbody', {}, l.map(d => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, d)), h('td', { class: 'actions' }, peut('blacklist') && h('button', { class: 'lien danger', 'aria-label': tr('Retirer ') + d, onclick: e => direct(e.target, 'blocage', { liste: genre, retirer: [d] }, d + tr(' retiré')) }, tr('Retirer'))))))) : h('p', { class: 'aide' }, vide));
+        l.length ? h('table', {}, tete(genre, [tr('Domaine'), '']), h('tbody', {}, l.map(d => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, d)), h('td', { class: 'actions' }, peut('blacklist') && h('button', { class: 'lien danger', 'aria-label': tr('Retirer ') + d, onclick: e => direct(e.target, 'blocage', { liste: genre, retirer: [d] }, d + tr(' retiré')) }, tr('Retirer'))))))) : h('p', { class: 'aide' }, vide));
     };
     return h('div', { class: 'deux' },
       liste('bloques', tr('Domaines bloqués à la main'), tr('Le domaine et tous ses sous-domaines ne répondent plus.'), tr('Bloquer'), tr('Aucun domaine bloqué à la main.')),
@@ -1098,7 +1139,7 @@ const VUES = {
         h('table', {}, h('tbody', {}, [...vues].map(([z, n]) => h('tr', {}, h('td', { class: 'mono' }, z || tr('Toutes les requêtes (.)')), h('td', {}, n.join(', '))))))));
     }).catch(() => {});
     return [h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Redirections de zones')), h('span', { class: 'aide' }, tr('Les noms de ces domaines sont demandés à vos propres serveurs DNS, pas à Internet.'))), peut('zones') && h('button', { class: 'principal fin', onclick: () => editerZone() }, tr('Ajouter une redirection'))),
-      D.zones.length ? h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Zone'), tr('Serveurs DNS interrogés'), tr('Options'), ''].map(t => h('th', {}, t)))), h('tbody', {}, D.zones.map(z => h('tr', {},
+      D.zones.length ? h('div', { class: 'table' }, h('table', { class: 'noms' }, tete('zones', [tr('Zone'), tr('Serveurs DNS interrogés'), tr('Options'), '']), h('tbody', {}, D.zones.map(z => h('tr', {},
         h('td', {}, h('span', { class: 'mono' }, z.reseau || z.nom), z.reseau && h('span', { class: 'aide' }, tr('Résolution inverse'))), h('td', {}, z.adresses.map(a => h('span', { class: 'mono' }, a))),
         h('td', { class: 'aide' }, [z.sans_dnssec ? tr('DNSSEC non exigé') : tr('DNSSEC exigé'), z.prive && !z.reseau && tr('Adresses privées acceptées'), z.secours && tr('DNS public en cas de panne')].filter(Boolean).map(t => h('div', {}, t))),
         h('td', { class: 'actions' }, peut('zones') && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + z.nom, onclick: () => editerZone(z) }, tr('Modifier')),
@@ -1114,7 +1155,7 @@ const VUES = {
     }).catch(() => {});
     return [D.docker && h('div', { class: 'bandeau carte' }, tr`Le serveur Docker (${D.docker}) n'est pas autorisé : « Tester un nom » n'aura pas de réponse.`),
       h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Réseaux autorisés')), h('span', { class: 'aide' }, tr('Qui peut interroger vos serveurs DNS. Si plusieurs règles conviennent, la plus précise l\'emporte. Sans règle, l\'accès est refusé.'))), peut('reseaux') && h('button', { class: 'principal fin', onclick: () => editerReseau() }, tr('Ajouter une règle d\'accès'))),
-      D.reseaux.length ? h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Réseau'), tr('Nom'), tr('Accès'), ''].map(t => h('th', {}, t)))), h('tbody', {}, D.reseaux.map(r => h('tr', {},
+      D.reseaux.length ? h('div', { class: 'table' }, h('table', { class: 'noms' }, tete('acces', [tr('Réseau'), tr('Nom'), tr('Accès'), '']), h('tbody', {}, D.reseaux.map(r => h('tr', {},
         h('td', {}, h('span', { class: 'mono' }, r.reseau), /^(0\.0\.0\.0|::)\/0$/.test(r.reseau) && h('span', { class: 'aide' }, tr('Tout le reste'))), h('td', {}, r.nom),
         h('td', {}, h('span', { class: 'note ' + (r.action.startsWith('allow') ? 'local' : 'bloque') }, ACTIONS[r.action] || r.action), r.public && h('div', {}, h('span', { class: 'note' }, tr('Réseau public : à vérifier')))),
         h('td', { class: 'actions' }, peut('reseaux') && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + r.reseau, onclick: () => editerReseau(r) }, tr('Modifier')),
@@ -1177,7 +1218,7 @@ const VUES = {
   historique() {
     const s = h('section', { class: 'carte' }, h('p', { class: 'aide' }, tr('Lecture…')));
     api('historique').then(l => s.replaceChildren(h('h2', {}, tr('Historique')), h('p', { class: 'aide' }, tr('Noms locaux, blocages manuels, exceptions, redirections et réseaux. Les listes automatiques ne sont pas concernées par un retour en arrière.')),
-      l.length ? h('div', { class: 'table' }, h('table', {}, h('tbody', {}, l.map(v => h('tr', {}, h('td', { class: 'aide' }, quand(v.date)), h('td', {}, v.action, v.par && h('span', { class: 'aide' }, tr(' par ') + v.par), v.resultat.filter(r => !r.ok).map(r => h('div', {}, h('span', { class: 'note' }, tr`${r.serveur} : ${r.message}`)))),
+      l.length ? h('div', { class: 'table' }, h('table', {}, tete('historique', [tr('Date'), tr('Modification'), '']), h('tbody', {}, l.map(v => h('tr', {}, h('td', { class: 'aide', 'data-tri': instant(v.date) }, quand(v.date)), h('td', {}, v.action, v.par && h('span', { class: 'aide' }, tr(' par ') + v.par), v.resultat.filter(r => !r.ok).map(r => h('div', {}, h('span', { class: 'note' }, tr`${r.serveur} : ${r.message}`)))),
         h('td', { class: 'actions' }, CONTENU.every(voit) && h('button', { class: 'lien', onclick: () => voir(v) }, peut('historique', ...CONTENU) ? tr('Comparer et restaurer') : tr('Comparer')))))))) : h('p', { class: 'vide' }, tr('Aucune modification pour l\'instant.'))))
       .catch(e => s.replaceChildren(h('p', { class: 'erreur' }, e.message)));
     const voir = async v => {
@@ -1226,7 +1267,7 @@ const VUES = {
   utilisateurs() {
     const s = h('section', { class: 'carte' }, h('p', { class: 'aide' }, tr('Lecture…')));
     api('utilisateurs').then(l => s.replaceChildren(h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Utilisateurs')), h('span', { class: 'aide' }, tr('Chacun se connecte avec son nom et son mot de passe. Un changement de droits s\'applique aussitôt.'))), h('button', { class: 'principal fin', onclick: () => editerUtilisateur() }, tr('Ajouter un utilisateur'))),
-      h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Nom'), tr('Droits'), tr('Pages'), ''].map(t => h('th', {}, t)))), h('tbody', {}, l.map(u => h('tr', {},
+      h('div', { class: 'table' }, h('table', { class: 'noms' }, tete('comptes', [tr('Nom'), tr('Droits'), tr('Pages'), '']), h('tbody', {}, l.map(u => h('tr', {},
         h('td', {}, u.nom, u.nom === D.moi.nom && h('span', { class: 'aide' }, tr(' (vous)'))), h('td', {}, ROLES[u.role][0]),
         h('td', { class: 'pages' }, u.role === 'admin' ? tr('Toutes') : u.pages.length === PAGES.length ? tr('Toutes') : PAGES.filter(([k]) => u.pages.includes(k)).map(([, t]) => t).join(', ')),
         h('td', { class: 'actions' }, u.principal ? h('span', { class: 'aide' }, tr('Compte principal')) : u.nom !== D.moi.nom && [h('button', { class: 'lien', 'aria-label': tr('Modifier ') + u.nom, onclick: () => editerUtilisateur(u) }, tr('Modifier')), ' ',
@@ -1272,7 +1313,6 @@ function dessiner() {
   onglet = ANCIENNES[onglet] || onglet;
   if (!VUES[onglet] || !ouverte(onglet)) onglet = 'accueil';
   $('#compte').textContent = D.moi.nom;
-  document.body.dataset.onglet = onglet;      // donne sa couleur a la rubrique
   $('#etat-serveurs').replaceChildren(...D.serveurs.filter(s => D.ecart || !s.ok).map(s => h('span', { class: 'serveur' + (!s.ok ? ' ko' : D.ecart ? ' ecart' : ''), title: s.erreur }, h('b', {}, s.nom), s.ok ? tr('différent') : tr('injoignable'))));
   bandeauPause();
   // Menu construit une seule fois, pour ne pas perdre le focus du clavier
@@ -1283,8 +1323,9 @@ function dessiner() {
     if (m[0] === 'reseau') b.lastChild.textContent = D.nouveaux || '';
     m === rubrique ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   }
+  document.body.dataset.rubrique = rubrique[0];      // donne sa couleur a la page
   document.title = rubrique[1] + ' · Unbound-GUI';
-  $('#titre').replaceChildren(h('h1', {}, rubrique[1]), pages.length > 1 && h('div', { class: 'choix', role: 'group', 'aria-label': rubrique[1] }, pages.map(([k, t]) => h('button', { 'aria-pressed': String(k === parent(onglet)), onclick: () => aller(k) }, t))) || '');
+  $('#titre').replaceChildren(h('h1', {}, h('span', { class: 'tuile' }, h('span', { class: 'icone ' + rubrique[0] })), rubrique[1]), pages.length > 1 && h('div', { class: 'choix', role: 'group', 'aria-label': rubrique[1] }, pages.map(([k, t]) => h('button', { 'aria-pressed': String(k === parent(onglet)), onclick: () => aller(k) }, t))) || '');
   $('#agents').hidden = onglet !== 'accueil';
   const ko = D.serveurs.filter(s => !s.ok), e = D.ecart;
   $('#ecart').replaceChildren(
