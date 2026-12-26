@@ -664,7 +664,7 @@ function pageAcces(z) {
 
 async function serveurChange(chemin, corps, ok) { await api(chemin, corps); await charger(); verifierAgents(); avis(ok); }
 const versionVue = () => { try { return localStorage.getItem('version_vue'); } catch { return null; } };
-const miseAJour = (v, commande) => [h('p', {}, h('a', { href: 'https://github.com/akoonet-projects/unbound-gui/releases/tag/' + v, target: '_blank', rel: 'noopener noreferrer' }, tr('Voir les nouveautés'))),
+const miseAJour = (v, commande) => [h('p', {}, h('a', { href: 'https://github.com/akoonet-projects/keabound-gui/releases/tag/' + v, target: '_blank', rel: 'noopener noreferrer' }, tr('Voir les nouveautés'))),
   h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, commande || 'git pull && ./install.sh')), h('button', { onclick: copier }, tr('Copier la commande'))];
 function pageInterface() {
   const z = h('div', {});
@@ -1349,7 +1349,7 @@ function dessiner() {
     m === rubrique ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   }
   document.body.dataset.rubrique = rubrique[0];      // donne sa couleur a la page
-  document.title = rubrique[1] + ' · Unbound-GUI';
+  document.title = rubrique[1] + ' · Keabound-GUI';
   $('#titre').replaceChildren(h('h1', {}, h('span', { class: 'tuile' }, h('span', { class: 'icone ' + rubrique[0] })), rubrique[1]), pages.length > 1 && h('div', { class: 'choix', role: 'group', 'aria-label': rubrique[1] }, pages.map(([k, t]) => h('button', { 'aria-pressed': String(k === parent(onglet)), onclick: () => aller(k) }, t))) || '');
   $('#agents').hidden = onglet !== 'accueil';
   const ko = D.serveurs.filter(s => !s.ok), e = D.ecart;

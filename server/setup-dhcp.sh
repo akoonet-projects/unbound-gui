@@ -8,7 +8,7 @@ set -euo pipefail
 umask 022
 
 # Seulement pour la commande affichee par les versions 2026.12.4 et precedentes
-BRUT=https://raw.githubusercontent.com/akoonet-projects/unbound-gui/main/server
+BRUT=https://raw.githubusercontent.com/akoonet-projects/keabound-gui/main/server
 AGENT=/usr/local/sbin/unbound-gui-dhcp-agent
 KEA=/usr/local/sbin/unbound-gui-kea
 COMPTE=unboundgui-dhcp

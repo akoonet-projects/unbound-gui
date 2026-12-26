@@ -1,4 +1,4 @@
-"""unbound-gui : gestion de plusieurs serveurs Unbound depuis une seule page."""
+"""Keabound-GUI : gestion de plusieurs serveurs Unbound depuis une seule page."""
 import base64
 import collections
 import contextlib
@@ -550,7 +550,7 @@ def ouvreur(public=False):
 
 
 def recuperer(url, public=False):
-    req = urllib.request.Request(url, headers={'User-Agent': 'unbound-gui'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'keabound-gui'})
     brut, limite = bytearray(), time.monotonic() + 120
     with ouvreur(public).open(req, timeout=30) as r:
         while morceau := r.read(1 << 20):
@@ -683,7 +683,7 @@ def maj_racine():
 
 
 # ---------- interface : langue et nouvelles versions ----------
-URL_VERSION = 'https://api.github.com/repos/akoonet-projects/unbound-gui/releases/latest'
+URL_VERSION = 'https://api.github.com/repos/akoonet-projects/keabound-gui/releases/latest'
 VERSION_VALIDE = re.compile(r'20\d\d\.\d{1,2}\.\d{1,3}')
 
 
@@ -1843,7 +1843,7 @@ def sauvegarder():
         return non
     x = sauvegarder_vers(str(c.get('code', '')))
     noter(f"{g.moi['nom']} a téléchargé une sauvegarde depuis {request.remote_addr}")
-    return jsonify(nom=f'unbound-gui-{datetime.date.today()}.sauvegarde', fichier=base64.b64encode(x).decode())
+    return jsonify(nom=f'keabound-gui-{datetime.date.today()}.sauvegarde', fichier=base64.b64encode(x).decode())
 
 
 @app.post('/api/restauration')

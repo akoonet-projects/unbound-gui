@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installe ou met a jour unbound-gui sur le serveur Docker : ./install.sh
+# Installe ou met a jour Keabound-GUI sur le serveur Docker : ./install.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -18,7 +18,7 @@ port_https() {
 }
 
 if [ ! -f .env ]; then
-  echo "Configuration de unbound-gui"
+  echo "Configuration de Keabound-GUI"
   echo
   serveurs="" premier="" n=1
   while :; do
@@ -36,6 +36,7 @@ if [ ! -f .env ]; then
   # Adresse avec laquelle ce serveur joint le premier Unbound
   source_ip=$(ip route get "$premier" 2>/dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p' | head -1 || true)
   ( umask 077; cat > .env <<X
+COMPOSE_PROJECT_NAME=unbound-gui
 SERVEURS=$serveurs
 PORT_WEB=$port
 PORT_HTTPS=$(port_https)
@@ -54,6 +55,15 @@ if ! grep -q '^PORT_HTTPS=.' .env; then     # versions precedentes
   [ -z "$(tail -c1 .env)" ] || echo >> .env
   echo "PORT_HTTPS=$(port_https)" >> .env
   echo "Port HTTPS choisi : $(sed -n 's/^PORT_HTTPS=//p' .env). Il servira quand un certificat sera installe ; il se change dans .env."
+fi
+
+# Docker nomme le volume de donnees d'apres le dossier. Ce nom est fixe ici : renommer le dossier ne fait plus perdre les donnees
+if ! grep -q '^COMPOSE_PROJECT_NAME=.' .env; then
+  projet=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' unbound-gui 2>/dev/null || true)
+  if [[ "$projet" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+    [ -z "$(tail -c1 .env)" ] || echo >> .env
+    echo "COMPOSE_PROJECT_NAME=$projet" >> .env
+  fi
 fi
 
 # --pull : derniere image Python, avec ses correctifs de securite

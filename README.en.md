@@ -1,10 +1,12 @@
 <img src="app/static/icone.svg" alt="" width="96" height="96">
 
-# unbound-gui
+# Keabound-GUI
 
 [Français](README.md) · **English**
 
-A web interface to manage several Unbound DNS servers at once: local names, domain blocking, zone forwarding, allowed networks and statistics. The interface is available in English and French.
+A web interface to manage your **Unbound** DNS and **Kea** DHCP servers: local names, domain blocking, reservations, network plan and statistics. It works with your existing servers. The interface is available in English and French.
+
+*Formerly Unbound-GUI. The container, the data volume and the agents keep the name `unbound-gui`: an existing installation has nothing to change.*
 
 ![Home](docs/screenshots/en/accueil.png)
 
@@ -93,8 +95,8 @@ You need a server with Docker (and Docker Compose), and one or more Unbound serv
 **1. On the Docker server**
 
 ```bash
-git clone https://github.com/akoonet-projects/unbound-gui.git
-cd unbound-gui
+git clone https://github.com/akoonet-projects/keabound-gui.git
+cd keabound-gui
 ./install.sh
 ```
 
@@ -339,7 +341,7 @@ A site no longer works? “Pause”, on the Home or Blocking page, suspends all 
 ## Updating
 
 ```bash
-cd unbound-gui
+cd keabound-gui     # or unbound-gui, if you installed it under that name
 git pull
 ./install.sh
 ```
@@ -392,7 +394,7 @@ Restoring does not change your DNS and DHCP servers. If one of them has lost its
 **For regular backups**, write the password in a file readable by root only, then add this command to a scheduled task on the Docker server, in the installation folder:
 
 ```bash
-docker compose exec -T unbound-gui python app.py sauvegarde < /root/backup-password > /path/unbound-gui-$(date +%F).sauvegarde
+docker compose exec -T unbound-gui python app.py sauvegarde < /root/backup-password > /path/keabound-gui-$(date +%F).sauvegarde
 ```
 
 ## Settings

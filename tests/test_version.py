@@ -11,7 +11,7 @@ def github(monkeypatch):
     r = {'reponse': '2026.12.17', 'demandes': 0}
 
     def recuperer(url, public=False):
-        assert url == 'https://api.github.com/repos/akoonet-projects/unbound-gui/releases/latest'
+        assert url == 'https://api.github.com/repos/akoonet-projects/keabound-gui/releases/latest'
         r['demandes'] += 1
         if isinstance(r['reponse'], Exception):
             raise r['reponse']

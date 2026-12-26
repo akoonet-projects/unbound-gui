@@ -1,10 +1,12 @@
 <img src="app/static/icone.svg" alt="" width="96" height="96">
 
-# unbound-gui
+# Keabound-GUI
 
 **Français** · [English](README.en.md)
 
-Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms locaux, blocage de domaines, redirections de zones, réseaux autorisés et statistiques.
+Une interface web pour gérer vos serveurs DNS **Unbound** et DHCP **Kea** : noms locaux, blocage de domaines, réservations, plan réseau et statistiques. Elle fonctionne avec vos serveurs existants.
+
+*Anciennement Unbound-GUI. Le conteneur, le volume de données et les agents gardent le nom `unbound-gui` : une installation existante n'a rien à changer.*
 
 ![Accueil](docs/screenshots/accueil.png)
 
@@ -93,8 +95,8 @@ Il faut un serveur avec Docker (et Docker Compose), et un ou plusieurs serveurs 
 **1. Sur le serveur Docker**
 
 ```bash
-git clone https://github.com/akoonet-projects/unbound-gui.git
-cd unbound-gui
+git clone https://github.com/akoonet-projects/keabound-gui.git
+cd keabound-gui
 ./install.sh
 ```
 
@@ -339,7 +341,7 @@ Un site ne marche plus ? « Mettre en pause », sur la page Accueil ou Blocage, 
 ## Mise à jour
 
 ```bash
-cd unbound-gui
+cd keabound-gui     # ou unbound-gui, si vous l'avez installé sous ce nom
 git pull
 ./install.sh
 ```
@@ -392,7 +394,7 @@ La restauration ne modifie pas vos serveurs DNS et DHCP. Si l'un d'eux a perdu s
 **Pour une sauvegarde régulière**, écrivez le mot de passe dans un fichier lisible par root seul, puis ajoutez cette commande à une tâche planifiée du serveur Docker, dans le dossier de l'installation :
 
 ```bash
-docker compose exec -T unbound-gui python app.py sauvegarde < /root/mot-de-passe-sauvegarde > /chemin/unbound-gui-$(date +%F).sauvegarde
+docker compose exec -T unbound-gui python app.py sauvegarde < /root/mot-de-passe-sauvegarde > /chemin/keabound-gui-$(date +%F).sauvegarde
 ```
 
 ## Réglages
