@@ -84,7 +84,7 @@ if [ -x /usr/sbin/dhcpd ]; then bash server/setup-dhcp.sh --uninstall; fi
 ancienne=$(apt-cache madison unbound | awk -F'|' '{ gsub(/ /, "", $2); print $2 }' | sort -u -V | head -1)
 if [ -z "${SYSTEMD:-}" ] && [ "$ancienne" != "$(dpkg-query -W -f '${Version}' unbound)" ] && apt-get install -y -q --allow-downgrades "unbound=$ancienne" >/dev/null 2>&1; then
   /usr/local/sbin/unbound-gui-agent paquets | tee /tmp/paquets
-  grep -qE "^paquet=unbound $ancienne [^ ]+ (securite|normale) libre$" /tmp/paquets
+  grep -F "paquet=unbound $ancienne " /tmp/paquets | grep -E ' (securite|normale) libre$'
   apt-mark hold unbound >/dev/null; grep -q '^paquet=unbound .* retenu$' <<<"$(/usr/local/sbin/unbound-gui-agent paquets)"
 else
   echo 'une seule version dans les depots : mise a jour en attente non testee'
