@@ -52,7 +52,7 @@ import regles as R
 import sauvegarde as S
 from regles import Refus
 
-VERSION = '2026.12.21'
+VERSION = '2026.12.22'
 DATA = Path(os.environ.get('DATA', '/data'))
 HEURE = os.environ.get('HEURE_LISTES') or '4'
 HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
