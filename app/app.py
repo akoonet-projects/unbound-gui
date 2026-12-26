@@ -226,7 +226,7 @@ ACCES = {
     'plan': (LIRE, ('plan',)), 'plan_fiche': (ECRIRE, ('plan',)), 'plan_reseau': (ECRIRE, ('plan',)), 'plan_connus': (ECRIRE, ('plan',)), 'plan_ping': (ECRIRE, ('plan',)), 'reveiller': (ECRIRE, ('plan',)),
     'noms_auto': (LIRE, ('noms', 'dhcp')), 'noms_auto_regler': (ECRIRE, ('noms', 'dhcp')),
     'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)), 'dhcp_reseau': (ADMIN, ()), 'dhcp_secours': (ADMIN, ()), 'dhcp_secours_agir': (ADMIN, ()),
-    'agents': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()), 'acces_dns': (ADMIN, ()), 'interface': (ADMIN, ()), 'interface_agir': (ADMIN, ()), 'sauvegarder': (ADMIN, ()), 'restaurer': (ADMIN, ()),
+    'agents': (ADMIN, ()), 'paquets': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()), 'acces_dns': (ADMIN, ()), 'interface': (ADMIN, ()), 'interface_agir': (ADMIN, ()), 'sauvegarder': (ADMIN, ()), 'restaurer': (ADMIN, ()),
     'utilisateurs': (ADMIN, ()), 'utilisateur': (ADMIN, ()), 'utilisateur_supprimer': (ADMIN, ()),
 }
 
@@ -1572,6 +1572,43 @@ def etat_agents():
 @app.get('/api/agents')
 def agents():
     return jsonify(**etat_agents(), commande_dhcp=commande('setup-dhcp.sh'), https=alerte_https(), version=nouvelle_version())
+
+
+PAQUET = re.compile(r'paquet=([a-z0-9][a-z0-9.+-]{1,80}) ([\w.+:~-]{1,80}) ([\w.+:~-]{1,80}) (securite|normale|-) (libre|retenu)', re.A)
+LISTES_VIEILLES = 7 * 86400
+
+
+def lire_paquets(texte, maintenant):
+    """Reponse d'un agent -> etat : ok, disponible, vieux (listes d'apt trop anciennes pour conclure) ou inconnu (sans apt)."""
+    if 'apt=oui' not in texte.splitlines():
+        return {'etat': 'inconnu', 'maj': [], 'lu': 0}
+    paquets = [m.groups() for l in texte.splitlines() if (m := PAQUET.fullmatch(l))]
+    m = re.search(r'^listes=(\d{1,12})$', texte, re.M | re.A)
+    lu = int(m[1]) if m else 0
+    maj = [{'nom': n, 'avant': a, 'apres': b, 'securite': g == 'securite', 'retenu': r == 'retenu'} for n, a, b, g, r in paquets if g != '-']
+    return {'etat': 'inconnu' if not paquets else 'disponible' if maj else 'vieux' if maintenant - lu > LISTES_VIEILLES else 'ok', 'maj': maj, 'lu': lu}
+
+
+@app.get('/api/paquets')
+def paquets():
+    """Mises a jour d'Unbound et du DHCP proposees par les depots de chaque serveur. L'interface previent, elle n'installe rien."""
+    def un(x):
+        s, compte = x
+        try:
+            return lire_paquets(ssh_vers(s, compte, 'paquets').decode('ascii', 'replace'), time.time())
+        except Rejet as e:
+            return {'etat': 'ancien' if 'Commande refusee' in str(e) else 'inconnu', 'maj': [], 'lu': 0}
+        except Injoignable:
+            return {'etat': 'injoignable', 'maj': [], 'lu': 0}
+    tous = {('serveurs', n): (s, 'unboundgui') for n, s in SERVEURS.items()}
+    tous.update({('dhcp', k): (s, 'unboundgui-dhcp') for k in ('dhcp', 'dhcp_secours') if (s := lire_json(f'{k}.json', None))})
+    r = {'serveurs': {}, 'dhcp': None, 'dhcp_secours': None}
+    for (genre, n), e in zip(tous, POOL.map(un, tous.values())):
+        if genre == 'serveurs':
+            r['serveurs'][n] = e
+        else:
+            r[n] = e
+    return jsonify(r)
 
 
 def commande_agents():

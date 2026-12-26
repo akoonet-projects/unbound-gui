@@ -57,6 +57,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Languages**: English and French. The interface follows your browser, or the language chosen by an administrator.
 - **Backup**: download an encrypted file of the interface, to start again on another machine.
 - **New versions**: the interface announces each new version, with the command to run.
+- **Server updates**: the interface reports the Unbound and DHCP updates offered by each server's repositories, with the command to run.
 - **Users**: several accounts, read-only or read and write, with a choice of pages for each.
 
 Every change goes through `unbound-checkconf`. If Unbound rejects it or fails to reload, the previous version is put back.
@@ -352,9 +353,20 @@ Your settings (`.env`) and data are kept.
 > [!WARNING]
 > **The agent has changed since version 2026.12.9.** Then run the command from Settings > Servers again on **each Unbound server**. The agent changed again in 2026.12.11, to fix a security flaw: if you are coming from a version older than that one, run the command again, even if you already did so for 2026.12.9.
 
-The agent changes again with device wake-up, then, on the DHCP server, to show the Kea version. Without the new agent, everything else keeps working.
+The agent changes again with device wake-up, then with the Kea version and server updates. Without the new agent, everything else keeps working.
 
 Since 2026.12.13, you no longer have to remember this: `install.sh` and the interface name the servers whose agent is out of date, with the command to run. The DHCP server is checked too.
+
+### Unbound and Kea
+
+The interface compares the version installed on each server with the one in its `apt` repositories. An update is shown on the Home page and in Settings > Servers; security updates are in red.
+
+![Update available](docs/screenshots/en/mise-a-jour.png)
+
+- The interface only tells you: the agent downloads and installs nothing.
+- The result depends on the server's `apt` lists, usually refreshed every day. Beyond 7 days, the interface says that it cannot tell.
+- Debian and Ubuntu fix security flaws without changing the main number: a version that looks old may be up to date.
+- Software installed without `apt` is not tracked.
 
 ## Backup and restore
 

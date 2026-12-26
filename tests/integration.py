@@ -2,6 +2,7 @@
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / 'app'))
@@ -335,6 +336,8 @@ if Path('/usr/local/sbin/unbound-gui-dhcp-agent').exists():
 agent = Path('/usr/local/sbin/unbound-gui-agent')
 code = agent.read_text()
 assert c.get('/api/agents').json['serveurs'] == {'dns1': 'ok'}, c.get('/api/agents').json
+x = c.get('/api/paquets').json['serveurs']['dns1']
+assert x['etat'] == 'ok' and time.time() - x['lu'] < 7200, x      # vrais depots, lus a l'instant
 agent.write_text(code + '# ancien\n')
 assert c.get('/api/agents').json['serveurs'] == {'dns1': 'ancien'}
 agent.write_text(code)

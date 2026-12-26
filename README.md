@@ -57,6 +57,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Langues** : français et anglais. L'interface suit la langue du navigateur, ou celle choisie par un administrateur.
 - **Sauvegarde** : télécharger un fichier chiffré de l'interface, pour repartir sur une autre machine.
 - **Nouvelles versions** : l'interface annonce chaque nouvelle version, avec la commande à lancer.
+- **Mises à jour des serveurs** : l'interface signale les mises à jour d'Unbound et du DHCP proposées par les dépôts de chaque serveur, avec la commande à lancer.
 - **Utilisateurs** : plusieurs comptes, en lecture seule ou en lecture et écriture, avec le choix des pages de chacun.
 
 Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se recharge pas, l'ancienne version est remise.
@@ -352,9 +353,20 @@ Vos réglages (`.env`) et vos données sont conservés.
 > [!WARNING]
 > **À partir de la version 2026.12.9, l'agent a changé.** Relancez ensuite la commande de Réglages > Serveurs sur **chaque serveur Unbound**. L'agent a de nouveau changé dans la 2026.12.11, pour corriger une faille : si vous venez d'une version plus ancienne que celle-ci, relancez la commande, même si vous l'aviez déjà fait pour la 2026.12.9.
 
-L'agent change de nouveau avec le réveil à distance, puis, sur le serveur DHCP, pour afficher la version de Kea. Sans la nouvelle version de l'agent, tout le reste continue de marcher.
+L'agent change de nouveau avec le réveil à distance, puis avec la version de Kea et les mises à jour des serveurs. Sans la nouvelle version de l'agent, tout le reste continue de marcher.
 
 Depuis la 2026.12.13, vous n'avez plus à vous en souvenir : `install.sh` et l'interface indiquent les serveurs dont l'agent n'est pas à jour, avec la commande à lancer. Le serveur DHCP est vérifié aussi.
+
+### Unbound et Kea
+
+L'interface compare la version installée sur chaque serveur à celle de ses dépôts `apt`. Une mise à jour s'affiche sur la page Accueil et dans Réglages > Serveurs ; celles de sécurité sont en rouge.
+
+![Mise à jour disponible](docs/screenshots/mise-a-jour.png)
+
+- L'interface prévient seulement : l'agent ne télécharge et n'installe rien.
+- Le résultat dépend des listes `apt` du serveur, en général mises à jour chaque jour. Au-delà de 7 jours, l'interface indique qu'elle ne peut pas conclure.
+- Debian et Ubuntu corrigent les failles sans changer le numéro principal : une version qui paraît ancienne peut être à jour.
+- Un logiciel installé sans `apt` n'est pas suivi.
 
 ## Sauvegarde et restauration
 

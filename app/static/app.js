@@ -439,6 +439,7 @@ function carteSecours(x) {
   const [classe, mot] = s.niveau === 'ok' && s.a_jour === false ? ['', tr('À recopier')] : NIVEAUX[s.niveau];
   return h('section', { class: 'carte' }, titre, h('p', {}, h('span', { class: 'note ' + classe }, mot), ' ', s.texte), s.erreur && h('p', { class: 'erreur' }, s.erreur),
     !s.erreur && h('dl', {}, h('dt', {}, tr('Logiciel')), h('dd', {}, versionKea(s.kea))),
+    zonePaquets(y => y.dhcp_secours),
     s.a_jour !== null && h('p', { class: 'aide' }, s.a_jour ? tr('Réseaux et réservations identiques sur les deux serveurs.') : tr('Réseaux ou réservations différents du serveur principal.')),
     admin() && s.a_jour === false && h('button', { class: 'principal', onclick: e => agirSecours('recopier', {}, tr('Le secours est à jour'), tr('Copie…'))(e.target).catch(y => avis(y.message, true)) }, tr('Recopier maintenant')),
     admin() && s.erreur_principal && s.lu_ici && h('button', { onclick: promouvoirSecours }, tr('En faire le serveur principal')), commandeDhcp(x, s.erreur));
@@ -455,6 +456,7 @@ function carteDhcp() {
       panne ? h('p', { class: 'erreur' }, panne) : h('dl', {}, h('dt', {}, tr('Logiciel')), h('dd', {}, x.type === 'kea' ? versionKea(x.kea) : tr('ISC dhcpd, en lecture seulement')),
         !kea && [h('dt', {}, tr('Réseaux')), h('dd', {}, x.reseaux.length ? x.reseaux.map(r => h('div', {}, h('span', { class: 'mono' }, r.reseau), h('span', { class: 'aide' }, r.plages.length ? tr(' : ') + r.plages.map(p => p[0] === p[1] ? p[0] : tr`${p[0]} à ${p[1]}`).join(', ') : tr(' : aucune plage')))) : tr('aucun'))],
         h('dt', {}, tr('Appareils')), h('dd', {}, nb(x.appareils.length))),
+      zonePaquets(y => y.dhcp),
       commandeDhcp(x, panne && !(x.secours && x.secours.lu_ici)));
     const second = carteSecours(x);
     z.replaceChildren(...(x.secours ? [h('div', { class: 'deux' }, principal, second)] : [principal, second || '']));
@@ -711,6 +713,21 @@ function pageInterface() {
   return z;
 }
 /* Bandeau pour l'administrateur : agents plus anciens que cette version. Verifie a part, pour ne pas retarder l'affichage. */
+/* Mises a jour des logiciels, d'apres les depots de chaque serveur. Relues avec les serveurs. */
+let paquets = null;
+const lirePaquets = () => paquets || (paquets = api('paquets').catch(() => ({ serveurs: {}, dhcp: null, dhcp_secours: null })));
+const libres = p => p ? p.maj.filter(m => !m.retenu) : [];
+function etatPaquets(p) {
+  if (!p || p.etat === 'injoignable') return '';
+  const l = libres(p), retenus = p.maj.filter(m => m.retenu), un = l[0] || retenus[0];
+  const texte = { ancien: tr('Inconnues : mettez à jour l\'agent de ce serveur.'), inconnu: tr('Inconnues : ce logiciel ne vient pas des dépôts apt du serveur.'), ok: tr`Aucune. Listes apt du ${vuLe(p.lu)}.`,
+    vieux: p.lu ? tr`Inconnues : les listes apt datent du ${vuLe(p.lu)}. Lancez « apt-get update » sur ce serveur.` : tr('Inconnues : lancez « apt-get update » sur ce serveur.') }[p.etat];
+  return [h('dt', {}, tr('Mises à jour')), h('dd', {}, texte || [h('span', { class: 'note' + (l.some(m => m.securite) ? ' bloque' : '') }, !l.length ? tr('Disponible, mais paquet bloqué par « apt-mark hold »') : l.some(m => m.securite) ? tr('Mise à jour de sécurité disponible') : tr('Mise à jour disponible')),
+    h('div', { class: 'aide' }, tr`${un.nom} : ${un.avant} → ${un.apres}`),
+    l.length > 0 && h('details', {}, h('summary', {}, tr('Commande pour mettre à jour')), h('p', { class: 'aide espace' }, tr('À lancer en root sur ce serveur. Le service s\'arrête quelques secondes : avec plusieurs serveurs, faites-les l\'un après l\'autre.')),
+      h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, 'apt-get update && apt-get install --only-upgrade ' + l.map(m => m.nom).join(' '))), h('button', { type: 'button', onclick: copier }, tr('Copier la commande')))])];
+}
+const zonePaquets = quel => { if (!admin()) return ''; const z = h('dl', { class: 'paquets' }); lirePaquets().then(x => z.replaceChildren(...[etatPaquets(quel(x))].flat().filter(Boolean))); return z; };
 async function verifierAgents() {
   if (!admin()) return $('#agents').replaceChildren();
   let x;
@@ -983,7 +1000,7 @@ function pagePlages(z) {
 
 /* ---------- accueil : ce qui va, ce qui demande une action ---------- */
 function pageAccueil() {
-  const etat = (id, titre, detail, action, genre = '') => h('div', { class: 'etat ' + genre, id }, h('span', { class: 'tuile', 'data-rubrique': { 'e-dns': 'noms', 'e-blocage': 'blocage', 'e-stats': 'activite' }[id] || 'reseau' }, h('span', { class: 'icone ' + ({ 'e-dns': 'noms', 'e-blocage': 'blocage', 'e-stats': 'activite' }[id] || 'reseau') }), h('i', { class: 'point' })), h('div', {}, h('b', {}, titre), h('div', { class: 'aide' }, detail)), action || '');
+  const etat = (id, titre, detail, action, genre = '', teinte = { 'e-dns': 'noms', 'e-blocage': 'blocage', 'e-stats': 'activite', 'e-maj': 'reglages' }[id] || 'reseau') => h('div', { class: 'etat ' + genre, id }, h('span', { class: 'tuile', 'data-rubrique': teinte }, h('span', { class: 'icone ' + teinte }), h('i', { class: 'point' })), h('div', {}, h('b', {}, titre), h('div', { class: 'aide' }, detail)), action || '');
   const bouton = (t, f) => h('button', { onclick: f }, t), noms = D.serveurs.map(x => x.nom).join(', '), ko = D.serveurs.filter(x => !x.ok).map(x => x.nom);
   const lignes = [etat('e-dns', tr('Serveurs DNS'), ko.length ? tr`Injoignable : ${ko.join(', ')}` : D.ecart ? tr('Leur contenu est différent') : tr`${noms} : tout fonctionne`, voit('serveurs') && bouton(tr('Voir'), () => aller('serveurs')), ko.length ? 'ko' : D.ecart ? 'alerte' : 'ok')];
   if (voit('dhcp')) {
@@ -992,6 +1009,14 @@ function pageAccueil() {
       : etat('e-dhcp', 'DHCP', [pl(x.appareils.length, tr('appareil'), tr('appareils')), x.alertes.length && pl(x.alertes.length, tr('point à vérifier'), tr('points à vérifier'))].filter(Boolean).join(' · '), bouton(tr('Voir'), () => aller(x.alertes.length ? 'plages' : 'dhcp')), x.alertes.length ? 'alerte' : 'ok'))).catch(e => l.replaceWith(etat('e-dhcp', 'DHCP', e.message, '', 'ko')));
   }
   if (voit('plan') && D.nouveaux) lignes.push(etat('e-nouveaux', pl(D.nouveaux, tr('nouvel appareil'), tr('nouveaux appareils')), tr('Jamais vus par votre DHCP auparavant'), bouton(tr('Vérifier'), () => { vuePlan = 'nouveaux'; aller('dhcp'); }), 'alerte'));
+  if (admin()) {
+    const l = h('div', { hidden: true }); lignes.push(l);
+    lirePaquets().then(x => {
+      const tous = [...Object.entries(x.serveurs), ['DHCP', x.dhcp], [tr('DHCP de secours'), x.dhcp_secours]].filter(([, p]) => p), a = tous.filter(([, p]) => libres(p).length), vieux = tous.filter(([, p]) => p.etat === 'vieux').map(([n]) => n), secu = a.some(([, p]) => libres(p).some(m => m.securite));
+      if (a.length) l.replaceWith(etat('e-maj', secu ? tr('Mise à jour de sécurité disponible') : tr('Mise à jour disponible'), a.map(([n, p]) => tr`${n} : ${libres(p)[0].nom} ${libres(p)[0].apres}`).join(' · '), bouton(tr('Voir'), () => aller('serveurs')), secu ? 'ko' : 'alerte'));
+      else if (vieux.length) l.replaceWith(etat('e-maj', tr('Mises à jour non vérifiées'), tr`Listes apt trop anciennes : ${vieux.join(', ')}`, bouton(tr('Voir'), () => aller('serveurs'))));
+    });
+  }
   if (voit('blacklist')) lignes.push(etat('e-blocage', D.pause ? tr('Blocage en pause') : D.nb_listes || D.bloques.length ? tr('Blocage actif') : tr('Aucun blocage'), pl(D.nb_listes + D.bloques.length, tr('domaine bloqué'), tr('domaines bloqués')), !D.nb_listes && !D.bloques.length ? bouton(tr('Choisir des listes'), () => aller('blacklist')) : peut('blacklist') && !D.pause && bouton(tr('Mettre en pause'), mettreEnPause), D.pause ? 'alerte' : D.nb_listes || D.bloques.length ? 'ok' : ''));
   if (voit('stats')) {
     const l = etat('e-stats', tr('Activité'), tr('Lecture…')); lignes.push(l);
@@ -1257,7 +1282,7 @@ const VUES = {
     return [D.mdp_env && h('div', { class: 'bandeau carte' }, tr('L\'ancien mot de passe est encore en clair dans .env, où il ne sert plus. Sur le serveur Docker, lancez ./install.sh pour le retirer.')),
       h('div', { class: 'barre' }, h('h2', {}, tr('Serveurs Unbound')), h('span', { class: 'fin' }, D.serveurs.length > 1 && peut('serveurs') && plus(tr('Serveurs Unbound'), h('button', { onclick: () => redemarrer() }, tr('Tout redémarrer'))), ' ', admin() && h('button', { class: 'principal', onclick: () => editerServeur() }, tr('Ajouter un serveur')))),
       h('div', { class: 'deux' }, D.serveurs.map((s, i) => h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', {}, s.nom), h('span', { class: 'fin' }, plus(s.nom, !s.ok && admin() && h('button', { class: 'lien', 'aria-label': tr('Relier ') + s.nom, onclick: () => relier(s) }, tr('Relier')), s.ok && peut('serveurs') && h('button', { class: 'lien', 'aria-label': tr('Redémarrer Unbound sur ') + s.nom, onclick: () => redemarrer(s) }, tr('Redémarrer')), admin() && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + s.nom, onclick: () => editerServeur(s) }, tr('Modifier')),
-        D.serveurs.length > 1 && admin() && h('button', { class: 'lien danger', 'aria-label': tr('Retirer ') + s.nom, onclick: () => retirer(s) }, tr('Retirer'))))), etats[i]))),
+        D.serveurs.length > 1 && admin() && h('button', { class: 'lien danger', 'aria-label': tr('Retirer ') + s.nom, onclick: () => retirer(s) }, tr('Retirer'))))), etats[i], zonePaquets(x => x.serveurs[s.nom])))),
       admin() && h('details', { class: 'carte' }, h('summary', {}, tr('Relier un serveur Unbound, ou mettre à jour son agent')), h('p', { class: 'aide espace' }, tr('À lancer en root sur chaque serveur Unbound, pour le relier ou mettre à jour son agent. La commande contient la clé publique de l\'interface, qui n\'est pas secrète.')), h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, D.commande)),
       h('button', { onclick: copier }, tr('Copier la commande'))), h('details', { class: 'carte' }, h('summary', {}, tr('Liste des serveurs racine (root.hints)')), carteRacine()), voit('dhcp') && [h('div', { class: 'barre' }, h('h2', {}, tr('Serveurs DHCP'))), carteDhcp()]].flat();
   },
@@ -1336,7 +1361,7 @@ function dessiner() {
   $('#vue').replaceChildren(...[lisible ? VUES[onglet]() : h('p', { class: 'vide' }, tr('Aucun serveur joignable. ') + (admin() ? tr('La page Réglages donne la commande à lancer sur chacun.') : tr('Prévenez un administrateur.')))].flat().filter(Boolean));
 }
 async function charger() {
-  D = await api('tout'); jeton = D.jeton;
+  D = await api('tout'); jeton = D.jeton; paquets = null;
   $('#connexion').hidden = true; $('#appli').hidden = false;
   dessiner();
 }
