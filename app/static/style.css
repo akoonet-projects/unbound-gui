@@ -122,3 +122,4 @@ i.ip{display:inline-block;width:18px;height:14px;padding:0;margin-right:6px;vert
 details.carte>summary{cursor:pointer;font-weight:600}button.lien.nom{padding:0;text-align:left;white-space:normal;margin-right:8px}.actions-fiche{display:flex;flex-wrap:wrap;gap:8px}.actions-fiche:empty{display:none}
 .cadre{display:inline-block;border:2px solid transparent;border-radius:7px;padding:1px 9px}.cadre.dhcp{border-color:#6538b8;background:#f3eefc}.cadre.hors{border-color:#d98a00;background:#fff6e5}i.cadre{width:22px;height:15px;padding:0;border-radius:5px}.legende{flex-wrap:wrap}.legende .fin{margin-left:auto}
 .paquets:empty{display:none}.paquets{margin-top:6px}.paquets details{margin-top:6px}.etat.ko#e-maj .aide{color:var(--doux)}
+button.note{border:0;cursor:pointer;text-decoration:underline;text-underline-offset:3px}button.note:hover{filter:brightness(.95);color:var(--encre)}

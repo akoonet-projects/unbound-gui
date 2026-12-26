@@ -47,20 +47,20 @@ let D = null, jeton = '', onglet = 'accueil', filtre = '', brouillon = null, ess
 /* Six rubriques, trois pages chacune au plus. Les cles des pages sont aussi celles des droits et des adresses (#noms). */
 const MENU = [
   ['accueil', tr('Accueil'), [['accueil', tr('Vue d\'ensemble')], ['tester', tr('Tester un nom')]]],
-  ['reseau', tr('Réseau'), [['dhcp', tr('Appareils')], ['plan', tr('Adresses')], ['plages', tr('Réseaux et plages')]]],
+  ['reseau', tr('Réseau'), [['dhcp', tr('Appareils')], ['plan', tr('Adresses')], ['plages', tr('Réseaux et plages')], ['reseaux', tr('Accès au DNS')]]],
   ['noms', tr('Noms'), [['noms', tr('Noms locaux')], ['inverse', tr('Résolution inverse')], ['zones', tr('Redirections')]]],
   ['blocage', tr('Blocage'), [['blacklist', tr('Listes')], ['domaines', tr('Mes domaines')], ['essai', tr('Tester un nom')]]],
   ['activite', tr('Activité'), [['stats', tr('Statistiques')], ['sites', tr('Sites demandés')], ['historique', tr('Historique')]]],
-  ['reglages', tr('Réglages'), [['serveurs', tr('Serveurs')], ['droits', tr('Accès')], ['interface', tr('Interface')]]]];
+  ['reglages', tr('Réglages'), [['serveurs', tr('Serveurs')], ['utilisateurs', tr('Utilisateurs')], ['interface', tr('Interface')]]]];
 const parent = k => ({ fichier: 'noms', acces: 'interface' })[k] || k;      // page a allumer dans le menu
-const ANCIENNES = { reseaux: 'droits', utilisateurs: 'droits' };      // adresses d'avant le rangement
+const ANCIENNES = { droits: () => admin() ? 'utilisateurs' : 'reseaux' };      // adresses d'avant le rangement
 const rubriqueDe = k => MENU.find(m => m[2].some(p => p[0] === parent(k)));
 /* Droits du compte connecte. Le serveur les verifie a chaque demande ; ici, on masque seulement ce qui serait refuse. */
 const admin = () => D.moi.role === 'admin';
 const voit = p => D.moi.pages.includes(p);
 const peut = (...p) => admin() || (D.moi.role === 'ecriture' && p.every(voit));
 const CONTENU = ['noms', 'inverse', 'blacklist', 'zones', 'reseaux'];
-const ouverte = k => ({ accueil: true, domaines: voit('blacklist'), essai: voit('blacklist') && voit('tester'), dhcp: voit('dhcp') || voit('plan'), plages: voit('dhcp'), droits: admin() || voit('reseaux'), interface: admin(), acces: admin(), fichier: peut('noms', 'inverse') })[k] ?? voit(k);
+const ouverte = k => ({ accueil: true, domaines: voit('blacklist'), essai: voit('blacklist') && voit('tester'), dhcp: voit('dhcp') || voit('plan'), plages: voit('dhcp'), utilisateurs: admin(), interface: admin(), acces: admin(), fichier: peut('noms', 'inverse') })[k] ?? voit(k);
 
 function h(tag, attrs = {}, ...enfants) {
   const e = document.createElement(tag);
@@ -211,8 +211,9 @@ function editerZone(z) {
   ], tr('Enregistrer'), b => agir(b, 'zone', { ancien: z && z.nom, nom: $('#z-nom').value.trim(), adresses: mots($('#z-ip').value), sans_dnssec: $('#z-sec').checked, prive: $('#z-priv').checked, secours: $('#z-sup').checked }, tr('Redirection enregistrée')));
 }
 const ACTIONS = { allow: tr('Autorisé'), refuse: tr('Refusé'), deny: tr('Ignoré') };
-function editerReseau(r) {
-  const v = r || { reseau: '', action: 'allow', nom: '' };
+/* r : regle a modifier ; sans elle, nouvelle regle, avec les valeurs proposees */
+function editerAcces(r, propose) {
+  const v = r || propose || { reseau: '', action: 'allow', nom: '' };
   const choix = { ...ACTIONS, ...(ACTIONS[v.action] ? {} : { [v.action]: v.action }) };
   boite(r ? tr('Modifier ') + r.reseau : tr('Ajouter une règle d\'accès'), [
     champ('r-net', tr('Réseau ou adresse'), v.reseau, tr('Exemples : 192.168.1.0/24, 2001:db8::/64, 192.168.1.50'), true), champ('r-nom', tr('Nom (facultatif)'), v.nom, tr('Exemple : Invités')),
@@ -713,6 +714,19 @@ function pageInterface() {
   return z;
 }
 /* Bandeau pour l'administrateur : agents plus anciens que cette version. Verifie a part, pour ne pas retarder l'affichage. */
+/* Regles d'acces au DNS en vigueur sur chaque serveur, y compris celles d'autres fichiers d'Unbound */
+let acl = null;
+const lireAcl = () => acl || (acl = api('etat'));
+const autorise = action => action.startsWith('allow');
+/* Un reseau peut-il interroger les serveurs ? -> oui, non, partie (regle plus precise a l'interieur), selon (serveurs differents) ou '' */
+function accesDns(serveurs, reseau) {
+  const long = x => x.includes('/') ? Number(x.split('/')[1]) : x.includes(':') ? 128 : 32, dans = (petit, grand) => long(petit) >= long(grand) && dansReseau(petit.split('/')[0], grand.includes('/') ? grand : `${grand}/${long(grand)}`);
+  const l = serveurs.filter(s => s.acl).map(s => {
+    const regle = s.acl.filter(([x]) => dans(reseau, x)).sort((a, b) => long(b[0]) - long(a[0]))[0], ouvert = Boolean(regle) && autorise(regle[1]);      // sans regle, Unbound refuse
+    return s.acl.some(([x, a]) => long(x) > long(reseau) && dans(x, reseau) && autorise(a) !== ouvert) ? 'partie' : ouvert ? 'oui' : 'non';
+  });
+  return !l.length ? '' : l.every(x => x === l[0]) ? l[0] : 'selon';
+}
 /* Mises a jour des logiciels, d'apres les depots de chaque serveur. Relues avec les serveurs. */
 let paquets = null;
 const lirePaquets = () => paquets || (paquets = api('paquets').catch(() => ({ serveurs: {}, dhcp: null, dhcp_secours: null })));
@@ -921,13 +935,23 @@ function pagePlanReseau(z, page) {
   const adresses = x => {
     if (!x.reseaux.length) return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('h2', {}, tr('Réseaux')), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau hors DHCP'))), h('p', { class: 'vide' }, tr('Aucun réseau. Reliez votre serveur DHCP dans Réglages, ou ajoutez vos réseaux à la main.')));
     const r = x.reseaux.find(y => y.reseau === reseauPlan) || x.reseaux[0], corps = h('tbody');
+    const DNS = { oui: [tr('Autorisé'), 'local'], non: [tr('Refusé'), 'bloque'], partie: [tr('En partie'), ''], selon: [tr('Selon le serveur'), ''] };
+    const celluleDns = y => {
+      const td = h('td'), regle = D.reseaux.find(z => z.reseau === y.reseau);
+      lireAcl().then(l => {
+        const e = accesDns(l, y.reseau); if (!e) return;
+        const nouvelle = e === 'non' && !regle && !l.some(v => (v.acl || []).some(([z]) => z === y.reseau));
+        td.dataset.tri = DNS[e][0]; td.replaceChildren(h('button', { class: 'note ' + DNS[e][1], 'aria-label': tr('Accès au DNS de ') + y.reseau + tr(' : ') + DNS[e][0], onclick: () => peut('reseaux') && (regle || nouvelle) ? editerAcces(regle, { reseau: y.reseau, action: 'allow', nom: y.nom }) : aller('reseaux') }, DNS[e][0]));
+      }).catch(() => {});
+      return td;
+    };
     const choisir = y => { reseauPlan = y.reseau; pagePlan = 0; montrer(x); }, connu = x.type && !x.erreur;      // DHCP muet : on ne sait pas qui il sert
     const maj = () => corps.replaceChildren(...x.reseaux.filter(y => garde(y.reseau, y.nom, y.site, String(y.vlan || ''))).map(y => h('tr', { class: 'choix-ligne' + (y === r ? ' choisi' : ''), onclick: e => { if (!e.target.closest('button')) choisir(y); } },
-      h('td', { class: 'entier' }, h('button', { class: 'lien mono', 'aria-pressed': String(y === r), onclick: () => choisir(y) }, y.reseau)), h('td', { 'data-tri': y.nom }, h('span', { class: 'cadre' + (connu ? y.dhcp ? ' dhcp' : ' hors' : ''), title: connu ? y.dhcp ? tr('Distribué par le DHCP') : tr('Hors DHCP') : '' }, y.nom || tr('Sans nom')), y.vlan && h('div', {}, h('span', { class: 'note public' }, 'VLAN ' + y.vlan))), h('td', {}, y.site), h('td', { 'data-tri': y.pris }, y.v === 4 ? tr`${nb(y.pris)} sur ${nb(2 ** (32 - y.reseau.split('/')[1]) - 2)}` : pl(y.pris, tr('adresse connue'), tr('adresses connues'))),
+      h('td', { class: 'entier' }, h('button', { class: 'lien mono', 'aria-pressed': String(y === r), onclick: () => choisir(y) }, y.reseau)), h('td', { 'data-tri': y.nom }, h('span', { class: 'cadre' + (connu ? y.dhcp ? ' dhcp' : ' hors' : ''), title: connu ? y.dhcp ? tr('Distribué par le DHCP') : tr('Hors DHCP') : '' }, y.nom || tr('Sans nom')), y.vlan && h('div', {}, h('span', { class: 'note public' }, 'VLAN ' + y.vlan))), h('td', {}, y.site), h('td', { 'data-tri': y.pris }, y.v === 4 ? tr`${nb(y.pris)} sur ${nb(2 ** (32 - y.reseau.split('/')[1]) - 2)}` : pl(y.pris, tr('adresse connue'), tr('adresses connues'))), voit('reseaux') && celluleDns(y),
       h('td', { class: 'actions' }, ecrire && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + y.reseau, onclick: () => editerReseau(x, y) }, tr('Modifier')), ecrire && !y.dhcp && h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + y.reseau, onclick: () => boite(tr`Supprimer ${y.reseau} ?`, h('p', {}, tr('Le réseau quitte le plan. Les fiches des appareils sont gardées.')), tr('Supprimer'), async () => { await api('plan/reseau', { ancien: y.reseau, supprimer: true }); relire(); }, true) }, tr('Supprimer'))))));
     maj();
     return [h('section', { class: 'carte' }, h('div', { class: 'barre' }, x.reseaux.length > 6 ? recherche(tr('Chercher un réseau, un site ou un VLAN'), maj) : h('h2', {}, tr('Réseaux')), h('span', { class: 'aide' }, pl(x.reseaux.length, tr('réseau'), tr('réseaux'))), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau hors DHCP'))),
-      h('div', { class: 'legende' }, h('span', { class: 'aide' }, tr('Cliquez sur un réseau pour afficher ses adresses.')), connu && h('span', { class: 'fin' }, h('i', { class: 'cadre dhcp' }), tr('Distribué par le DHCP')), connu && h('span', {}, h('i', { class: 'cadre hors' }), tr('Hors DHCP'))), h('div', { class: 'table defile' }, h('table', {}, tete('plan', [tr('Réseau'), tr('Nom'), tr('Site'), tr('Adresses prises'), '']), corps))), r.v === 4 ? grille(x, r) : liste6(x, r)];
+      h('div', { class: 'legende' }, h('span', { class: 'aide' }, tr('Cliquez sur un réseau pour afficher ses adresses.')), connu && h('span', { class: 'fin' }, h('i', { class: 'cadre dhcp' }), tr('Distribué par le DHCP')), connu && h('span', {}, h('i', { class: 'cadre hors' }), tr('Hors DHCP'))), h('div', { class: 'table defile' }, h('table', {}, tete('plan', [tr('Réseau'), tr('Nom'), tr('Site'), tr('Adresses prises'), ...(voit('reseaux') ? ['DNS'] : []), '']), corps))), r.v === 4 ? grille(x, r) : liste6(x, r)];
   };
   const entete = (r, ...fin) => h('div', { class: 'barre' }, h('div', {}, h('h2', {}, r.nom || r.reseau), h('span', { class: 'aide' }, [r.nom && r.reseau, r.site, r.passerelle && tr('Passerelle ') + r.passerelle, r.notes].filter(Boolean).join(' · '))), h('span', { class: 'fin' }, fin));
   const grille = (x, r) => {
@@ -1172,18 +1196,18 @@ const VUES = {
   },
   reseaux() {
     const ailleurs = h('div');
-    api('etat').then(l => {
+    lireAcl().then(l => {
       const connus = new Set(D.reseaux.map(r => r.reseau)), vus = new Map();
       l.forEach(e => (e.acl || []).filter(([r]) => !connus.has(r)).forEach(([r, a]) => vus.set(r + ' ' + a, [...(vus.get(r + ' ' + a) || []), e.nom])));
       if (vus.size) ailleurs.replaceChildren(h('section', { class: 'carte' }, h('h2', {}, tr('Déclarés ailleurs')), h('p', { class: 'aide' }, tr('Ces règles viennent d\'un autre fichier d\'Unbound. Elles s\'appliquent, mais ne se modifient pas ici.')),
         h('table', {}, h('tbody', {}, [...vus].map(([k, n]) => { const [r, a] = k.split(' '); return h('tr', {}, h('td', { class: 'mono' }, r), h('td', {}, ACTIONS[a] || a), h('td', {}, n.join(', '))); })))));
     }).catch(() => {});
     return [D.docker && h('div', { class: 'bandeau carte' }, tr`Le serveur Docker (${D.docker}) n'est pas autorisé : « Tester un nom » n'aura pas de réponse.`),
-      h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Réseaux autorisés')), h('span', { class: 'aide' }, tr('Qui peut interroger vos serveurs DNS. Si plusieurs règles conviennent, la plus précise l\'emporte. Sans règle, l\'accès est refusé.'))), peut('reseaux') && h('button', { class: 'principal fin', onclick: () => editerReseau() }, tr('Ajouter une règle d\'accès'))),
+      h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Accès au DNS')), h('span', { class: 'aide' }, tr('Quels réseaux peuvent interroger vos serveurs Unbound. Si plusieurs règles conviennent, la plus précise l\'emporte. Sans règle, l\'accès est refusé.'))), peut('reseaux') && h('button', { class: 'principal fin', onclick: () => editerAcces() }, tr('Ajouter une règle d\'accès'))),
       D.reseaux.length ? h('div', { class: 'table' }, h('table', { class: 'noms' }, tete('acces', [tr('Réseau'), tr('Nom'), tr('Accès'), '']), h('tbody', {}, D.reseaux.map(r => h('tr', {},
         h('td', {}, h('span', { class: 'mono' }, r.reseau), /^(0\.0\.0\.0|::)\/0$/.test(r.reseau) && h('span', { class: 'aide' }, tr('Tout le reste'))), h('td', {}, r.nom),
         h('td', {}, h('span', { class: 'note ' + (r.action.startsWith('allow') ? 'local' : 'bloque') }, ACTIONS[r.action] || r.action), r.public && h('div', {}, h('span', { class: 'note' }, tr('Réseau public : à vérifier')))),
-        h('td', { class: 'actions' }, peut('reseaux') && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + r.reseau, onclick: () => editerReseau(r) }, tr('Modifier')),
+        h('td', { class: 'actions' }, peut('reseaux') && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + r.reseau, onclick: () => editerAcces(r) }, tr('Modifier')),
           peut('reseaux') && h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + r.reseau, onclick: () => confirmer(tr`Supprimer ${r.reseau} ?`, r.action.startsWith('allow') ? tr('Les appareils de ce réseau n\'auront plus de DNS, sauf si une autre règle les autorise.') : tr('Cette règle ne s\'appliquera plus.'), tr('Supprimer'), 'reseau/supprimer', { reseau: r.reseau }, tr('Réseau supprimé')) }, tr('Supprimer')))))))) : h('p', { class: 'vide' }, tr('Aucune règle gérée ici.'))), ailleurs];
   },
   stats() {
@@ -1209,7 +1233,6 @@ const VUES = {
     return [choix, z, vueActivite()];
   },
   sites() { return vueSites(); },
-  droits() { return [admin() && VUES.utilisateurs(), voit('reseaux') && VUES.reseaux()].flat(); },
   plages() { return pagePlages(h('div', {}, h('section', { class: 'carte' }, h('p', { class: 'aide' }, tr('Lecture du serveur DHCP…'))))); },
   accueil() { return pageAccueil(); },
   essai() { return VUES.tester(); },              // la meme page, aussi dans Blocage
@@ -1301,8 +1324,8 @@ const VUES = {
   }
 };
 const ROLES = { lecture: [tr('Lecture seule'), tr('Voit les pages choisies, sans rien pouvoir modifier.')], ecriture: [tr('Lecture et écriture'), tr('Voit et modifie les pages choisies.')], admin: [tr('Administrateur'), tr('Accès complet. Gère aussi les utilisateurs, la liste des serveurs, la liaison DHCP et l\'enregistrement des sites demandés.')] };
-const PAGES = [['noms', tr('Noms locaux')], ['inverse', tr('Résolution inverse')], ['zones', tr('Redirections')], ['dhcp', 'DHCP'], ['plan', tr('Appareils et adresses')], ['blacklist', tr('Blocage')], ['tester', tr('Tester un nom')], ['stats', tr('Statistiques')], ['sites', tr('Sites demandés')], ['historique', tr('Historique')], ['reseaux', tr('Réseaux autorisés')], ['serveurs', tr('Serveurs')]];
-const AIDES = { sites: tr('Montre la navigation des utilisateurs.'), historique: tr('Liste les modifications de toutes les pages. Comparer demande aussi Noms locaux, Résolution inverse, Blocage, Redirections et Réseaux autorisés.') };
+const PAGES = [['noms', tr('Noms locaux')], ['inverse', tr('Résolution inverse')], ['zones', tr('Redirections')], ['dhcp', 'DHCP'], ['plan', tr('Appareils et adresses')], ['blacklist', tr('Blocage')], ['tester', tr('Tester un nom')], ['stats', tr('Statistiques')], ['sites', tr('Sites demandés')], ['historique', tr('Historique')], ['reseaux', tr('Accès au DNS')], ['serveurs', tr('Serveurs')]];
+const AIDES = { sites: tr('Montre la navigation des utilisateurs.'), historique: tr('Liste les modifications de toutes les pages. Comparer demande aussi Noms locaux, Résolution inverse, Blocage, Redirections et Accès au DNS.') };
 function editerUtilisateur(u) {
   const v = u || { nom: '', role: 'lecture', pages: PAGES.map(p => p[0]).filter(p => p !== 'sites') };
   const pages = h('fieldset', { hidden: v.role === 'admin' }, h('legend', {}, tr('Pages')), h('div', { class: 'grille-pages' }, PAGES.map(([k, t]) => h('label', { class: 'case' }, h('input', { type: 'checkbox', name: 'u-page', value: k, checked: v.pages.includes(k) }), h('span', {}, t, AIDES[k] && h('span', { class: 'aide' }, h('br'), AIDES[k]))))));
@@ -1335,7 +1358,7 @@ const mettreEnPause = () => boite(tr('Mettre le blocage en pause'), [h('p', {}, 
 
 function aller(k) { onglet = k; filtre = ''; history.replaceState(null, '', '#' + k); dessiner(); }
 function dessiner() {
-  onglet = ANCIENNES[onglet] || onglet;
+  if (ANCIENNES[onglet]) onglet = ANCIENNES[onglet]();
   if (!VUES[onglet] || !ouverte(onglet)) onglet = 'accueil';
   $('#compte').textContent = D.moi.nom;
   $('#etat-serveurs').replaceChildren(...D.serveurs.filter(s => D.ecart || !s.ok).map(s => h('span', { class: 'serveur' + (!s.ok ? ' ko' : D.ecart ? ' ecart' : ''), title: s.erreur }, h('b', {}, s.nom), s.ok ? tr('différent') : tr('injoignable'))));
@@ -1357,11 +1380,11 @@ function dessiner() {
     ...ko.map(s => h('div', { class: 'bandeau carte' }, h('h2', {}, tr`${s.nom} est injoignable`), h('span', {}, s.erreur + tr('. Les modifications s\'appliqueront seulement aux autres serveurs.')))),
     ...(e && onglet !== 'accueil' ? [h('div', { class: 'bandeau carte barre' }, h('b', {}, tr`${e.serveurs[0]} et ${e.serveurs[1]} n'ont pas le même contenu`), h('button', { class: 'fin', onclick: () => aller('accueil') }, tr('Choisir la version à garder')))] : e ? [h('div', { class: 'bandeau carte' }, h('h2', {}, tr`${e.serveurs[0]} et ${e.serveurs[1]} n'ont pas le même contenu`), !e.contenu ? h('span', {}, tr('Un administrateur doit choisir la version à garder.')) : [h('p', {}, tr`${peut(...CONTENU) ? tr('Choisissez la version à garder avant toute modification. ') : ''}${e.serveurs[0]} contient ${contenu(e.contenu[0])} ; ${e.serveurs[1]}, ${contenu(e.contenu[1])}. En vert, ce qui n'est que sur ${e.serveurs[1]}. En rouge, ce qui n'est que sur ${e.serveurs[0]}.`), diff(e.diff),
       peut(...CONTENU) && h('div', { class: 'barre' }, e.serveurs.map((n, i) => h('button', { onclick: () => confirmer(tr`Garder la version de ${n} ?`, tr`${n} contient ${contenu(e.contenu[i])}. Cette version remplacera celle des autres serveurs, qui reste dans l'historique.`, tr`Garder ${n}`, 'synchroniser', { source: n }, tr('Serveurs synchronisés')) }, tr`Garder la version de ${n}`)))])] : []));
-  const lisible = D.serveurs.some(s => s.ok) || ['accueil', 'serveurs', 'historique', 'dhcp', 'plan', 'plages', 'droits', 'acces', 'interface', 'stats', 'sites'].includes(onglet);
+  const lisible = D.serveurs.some(s => s.ok) || ['accueil', 'serveurs', 'historique', 'dhcp', 'plan', 'plages', 'utilisateurs', 'acces', 'interface', 'stats', 'sites'].includes(onglet);
   $('#vue').replaceChildren(...[lisible ? VUES[onglet]() : h('p', { class: 'vide' }, tr('Aucun serveur joignable. ') + (admin() ? tr('La page Réglages donne la commande à lancer sur chacun.') : tr('Prévenez un administrateur.')))].flat().filter(Boolean));
 }
 async function charger() {
-  D = await api('tout'); jeton = D.jeton; paquets = null;
+  D = await api('tout'); jeton = D.jeton; paquets = acl = null;
   $('#connexion').hidden = true; $('#appli').hidden = false;
   dessiner();
 }

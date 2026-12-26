@@ -44,7 +44,7 @@ A web interface to manage your **Unbound** DNS and **Kea** DHCP servers: local n
 - **Blocking pause**: suspend blocking for 5 minutes to 1 hour to check a site. It resumes by itself.
 - **Blocking**: block a domain by hand, pick from well-known lists (HaGeZi, OISD, StevenBlack, red.flag.domains) or give the address of another one, add exceptions. Lists are updated every night.
 - **Forwarding**: send an internal domain, or the reverse lookups of a network, to your own DNS servers.
-- **Allowed networks**: choose who may query your servers. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
+- **DNS access**: choose which networks may query your servers, and spot a forgotten VLAN. The interface refuses to lock everyone out or to open the DNS to the whole Internet.
 - **Statistics**: queries, cache, failures, DNSSEC and query types over 24 hours, 7 or 30 days, activity by hour and day of the week, with an endpoint for Prometheus or Zabbix.
 - **Requested sites** (off by default): the most requested and most blocked sites, with or without per-device detail, and a world map of the servers.
 - **Test a name**: see what each server answers and which rule blocks a name.
@@ -71,11 +71,11 @@ Every change goes through `unbound-checkconf`. If Unbound rejects it or fails to
 | Page | What you do there |
 |---|---|
 | **Home** | See whether everything works and what needs your attention, pause blocking, test a name |
-| **Network** | Devices, addresses, networks and DHCP ranges |
+| **Network** | Devices, addresses, networks and DHCP ranges, and who has access to DNS |
 | **Names** | Local and automatic names, reverse lookups, forwarding |
 | **Blocking** | Lists, your blocked domains, your exceptions and testing a name |
 | **Activity** | Statistics, requested sites, history of changes |
-| **Settings** | Servers, users and allowed networks, then the interface: HTTPS, language, version, backup |
+| **Settings** | Servers, users, then the interface: HTTPS, language, version, backup |
 
 Each user only sees the pages they have access to.
 
@@ -259,7 +259,7 @@ The Network page gathers what the interface knows about each address: DHCP, loca
 
 ![First free address](docs/screenshots/en/adresse-libre.png)
 
-- **Addresses**: one cell per address. Your DHCP networks are already there; “Add a non-DHCP network” records the others, without changing anything in Kea, with their site and VLAN, in IPv4 (/16 at most), IPv6 or both. A purple frame surrounds the name of networks served by DHCP, an orange frame the others. In IPv6, only known addresses are listed.
+- **Addresses**: one cell per address. Your DHCP networks are already there; “Add a non-DHCP network” records the others, without changing anything in Kea, with their site and VLAN, in IPv4 (/16 at most), IPv6 or both. A purple frame surrounds the name of networks served by DHCP, an orange frame the others. The DNS column says whether each network may query your Unbound servers; click it to change the rule. In IPv6, only known addresses are listed.
 - **First free address** opens the record of an available IPv4 address, with a free IPv6 address from the same place, preferably outside the DHCP ranges. You can record them, reserve them in Kea and name them in one go. IPv6 starts at `::10`, because the very first ones are often used by the router.
 - **Detect by ping** shows the IPv4 addresses that answer. Those you do not know appear in orange: click them to record them.
 - **Devices**: name, vendor, location, notes, first and last seen. The vendor comes from the public IEEE registry, included in the application. Many phones use a random MAC address, which hides it.
@@ -472,7 +472,7 @@ In Zabbix, use an HTTP agent item on `/metrics` with the header `Authorization: 
 
 ## Users and passwords
 
-The password chosen at installation belongs to the main account, `admin`. It is always an administrator and cannot be deleted. The Settings > Access page, visible to administrators, creates other accounts:
+The password chosen at installation belongs to the main account, `admin`. It is always an administrator and cannot be deleted. The Settings > Users page, visible to administrators, creates other accounts:
 
 | Permissions | What the account can do |
 |---|---|
@@ -484,7 +484,7 @@ The password chosen at installation belongs to the main account, `admin`. It is 
 
 - Permissions are checked by the server on every request: a page that is not allowed is neither displayed nor sent to the browser. A change applies at once, without waiting for a new login.
 - **Requested sites** is separate from **Statistics**, because it shows what people browse. It is not ticked by default.
-- **History** lists the changes made on every page. Comparing two versions also requires access to local names, reverse lookups, blocklist, forwarding and allowed networks; restoring requires being able to edit them.
+- **History** lists the changes made on every page. Comparing two versions also requires access to local names, reverse lookups, blocking, forwarding and DNS access; restoring requires being able to edit them.
 - Editing a local name also updates its reverse lookup, even without access to the reverse lookups page.
 - The history shows who made each change.
 
@@ -503,8 +503,8 @@ Only hashes (scrypt) are kept, in the `donnees` volume: no password is in `.env`
 | ![Local names](docs/screenshots/en/noms-locaux.png) | ![My domains](docs/screenshots/en/domaines.png) |
 | **Blocking lists** | **Test a name** |
 | ![Blocking lists](docs/screenshots/en/blacklist.png) | ![Test a name](docs/screenshots/en/tester.png) |
-| **Forwarding** | **Allowed networks** |
-| ![Forwarding](docs/screenshots/en/redirections.png) | ![Allowed networks](docs/screenshots/en/reseaux.png) |
+| **Forwarding** | **DNS access** |
+| ![Forwarding](docs/screenshots/en/redirections.png) | ![DNS access](docs/screenshots/en/reseaux.png) |
 | **Servers that differ** | **Servers** |
 | ![Difference](docs/screenshots/en/ecart.png) | ![Servers](docs/screenshots/en/serveurs.png) |
 | **Users** | **Local names, read-only** |
@@ -583,7 +583,7 @@ A banned address loses access to every container on that server. To release it: 
 | SSH key rejected | Run the step 2 command again. Check `AllowUsers` in `sshd_config` and the `IP_DOCKER` value. |
 | Connection failure | Allow SSH from the Docker server to the Unbound server, firewalls included. |
 | `unbound-control` does not answer | Add the `remote-control` block printed by the script, then restart Unbound. |
-| “NO ANSWER” or REFUSED in Test a name | Allow the Docker server's address in Settings > Access. |
+| “NO ANSWER” or REFUSED in Test a name | Allow the Docker server's address in Network > DNS access. |
 | No statistics by type | Add `extended-statistics: yes` to `unbound.conf`. |
 | Too many SSH connections in your logs | Raise `MESURE_MINUTES`: each reading opens one connection. |
 

@@ -44,7 +44,7 @@ Une interface web pour gérer vos serveurs DNS **Unbound** et DHCP **Kea** : nom
 - **Pause du blocage** : le suspendre de 5 minutes à 1 heure pour vérifier un site. Il reprend tout seul.
 - **Blocage** : bloquer un domaine à la main, choisir parmi des listes connues (HaGeZi, OISD, StevenBlack, red.flag.domains) ou donner l'adresse d'une autre, ajouter des exceptions. Les listes sont mises à jour chaque nuit.
 - **Redirections** : envoyer un domaine interne, ou la résolution inverse d'un réseau, vers vos propres serveurs DNS.
-- **Réseaux autorisés** : choisir qui peut interroger vos serveurs. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
+- **Accès au DNS** : choisir quels réseaux peuvent interroger vos serveurs, et repérer un VLAN oublié. L'interface refuse de couper l'accès à tout le monde ou d'ouvrir le DNS à tout Internet.
 - **Statistiques** : requêtes, cache, échecs, DNSSEC et types de demandes sur 24 heures, 7 ou 30 jours, activité par heure et par jour de la semaine, avec un accès pour Prometheus ou Zabbix.
 - **Sites demandés** (désactivé par défaut) : les sites les plus demandés et les plus bloqués, avec ou sans le détail par appareil, et une carte du monde des serveurs.
 - **Tester un nom** : voir ce que répond chaque serveur et quelle règle bloque un nom.
@@ -71,11 +71,11 @@ Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se
 | Page | Ce qu'on y fait |
 |---|---|
 | **Accueil** | Voir si tout fonctionne et ce qui demande votre attention, mettre le blocage en pause, tester un nom |
-| **Réseau** | Les appareils, les adresses, les réseaux et les plages DHCP |
+| **Réseau** | Les appareils, les adresses, les réseaux et les plages DHCP, et qui a accès au DNS |
 | **Noms** | Les noms locaux et automatiques, la résolution inverse, les redirections |
 | **Blocage** | Les listes, vos domaines bloqués, vos exceptions et le test d'un nom |
 | **Activité** | Les statistiques, les sites demandés, l'historique des modifications |
-| **Réglages** | Les serveurs, les utilisateurs et réseaux autorisés, puis l'interface : HTTPS, langue, version, sauvegarde |
+| **Réglages** | Les serveurs, les utilisateurs, puis l'interface : HTTPS, langue, version, sauvegarde |
 
 Chaque utilisateur ne voit que les pages auxquelles il a droit.
 
@@ -259,7 +259,7 @@ La page Réseau réunit ce que l'interface sait de chaque adresse : DHCP, noms l
 
 ![Première adresse libre](docs/screenshots/adresse-libre.png)
 
-- **Adresses** : une case par adresse. Les réseaux de votre DHCP y sont déjà ; « Ajouter un réseau hors DHCP » note les autres, sans rien changer dans Kea, avec leur site et leur VLAN, en IPv4 (/16 au plus), en IPv6 ou les deux. Un cadre violet entoure le nom des réseaux distribués par le DHCP, un cadre orange celui des autres. En IPv6, seules les adresses connues sont listées.
+- **Adresses** : une case par adresse. Les réseaux de votre DHCP y sont déjà ; « Ajouter un réseau hors DHCP » note les autres, sans rien changer dans Kea, avec leur site et leur VLAN, en IPv4 (/16 au plus), en IPv6 ou les deux. Un cadre violet entoure le nom des réseaux distribués par le DHCP, un cadre orange celui des autres. La colonne DNS dit si chaque réseau peut interroger vos serveurs Unbound ; cliquez dessus pour changer la règle. En IPv6, seules les adresses connues sont listées.
 - **Première adresse libre** ouvre la fiche d'une adresse IPv4 disponible, avec une adresse IPv6 libre du même lieu, de préférence hors des plages DHCP. Vous pouvez les noter, les réserver dans Kea et les nommer en une fois. L'IPv6 commence à `::10`, car les toutes premières servent souvent au routeur.
 - **Détecter par ping** montre les adresses IPv4 qui répondent. Celles que vous ne connaissez pas apparaissent en orange : cliquez dessus pour les noter.
 - **Appareils** : nom, fabricant, emplacement, notes, première et dernière apparition. Le fabricant vient du registre public de l'IEEE, inclus dans l'application. Beaucoup de téléphones utilisent une adresse MAC aléatoire, qui ne permet pas de le connaître.
@@ -472,7 +472,7 @@ Dans Zabbix, utilisez un agent HTTP sur `/metrics` avec l'en-tête `Authorizatio
 
 ## Utilisateurs et mots de passe
 
-Le mot de passe choisi à l'installation est celui du compte principal, `admin`. Il est toujours administrateur et ne peut pas être supprimé. La page Réglages > Accès, visible des administrateurs, sert à créer d'autres comptes :
+Le mot de passe choisi à l'installation est celui du compte principal, `admin`. Il est toujours administrateur et ne peut pas être supprimé. La page Réglages > Utilisateurs, visible des administrateurs, sert à créer d'autres comptes :
 
 | Droits | Ce que le compte peut faire |
 |---|---|
@@ -484,7 +484,7 @@ Le mot de passe choisi à l'installation est celui du compte principal, `admin`.
 
 - Les droits sont contrôlés par le serveur, à chaque demande : une page non permise n'est ni affichée, ni envoyée au navigateur. Un changement s'applique aussitôt, sans attendre une nouvelle connexion.
 - **Sites demandés** se règle à part de **Statistiques**, car cette partie montre la navigation des utilisateurs. Elle n'est pas cochée au départ.
-- **Historique** liste les modifications de toutes les pages. Comparer deux versions demande aussi l'accès à Noms locaux, Résolution inverse, Blacklist, Redirections et Réseaux autorisés ; restaurer demande de pouvoir les modifier.
+- **Historique** liste les modifications de toutes les pages. Comparer deux versions demande aussi l'accès à Noms locaux, Résolution inverse, Blocage, Redirections et Accès au DNS ; restaurer demande de pouvoir les modifier.
 - Modifier un nom local met aussi à jour sa résolution inverse, même sans accès à la page Résolution inverse.
 - L'historique indique qui a fait chaque modification.
 
@@ -503,8 +503,8 @@ Seules des empreintes (scrypt) sont gardées, dans le volume `donnees` : aucun m
 | ![Noms locaux](docs/screenshots/noms-locaux.png) | ![Mes domaines](docs/screenshots/domaines.png) |
 | **Listes de blocage** | **Tester un nom** |
 | ![Listes de blocage](docs/screenshots/blacklist.png) | ![Tester un nom](docs/screenshots/tester.png) |
-| **Redirections** | **Réseaux autorisés** |
-| ![Redirections](docs/screenshots/redirections.png) | ![Réseaux autorisés](docs/screenshots/reseaux.png) |
+| **Redirections** | **Accès au DNS** |
+| ![Redirections](docs/screenshots/redirections.png) | ![Accès au DNS](docs/screenshots/reseaux.png) |
 | **Serveurs différents** | **Serveurs** |
 | ![Écart](docs/screenshots/ecart.png) | ![Serveurs](docs/screenshots/serveurs.png) |
 | **Utilisateurs** | **Noms locaux, en lecture seule** |
@@ -583,7 +583,7 @@ L'adresse bannie perd l'accès à tous les conteneurs de ce serveur. Pour la lib
 | Clé SSH refusée | Relancez la commande de l'étape 2. Vérifiez `AllowUsers` dans `sshd_config` et la valeur de `IP_DOCKER`. |
 | Connexion impossible | Ouvrez SSH du serveur Docker vers le serveur Unbound, pare-feu compris. |
 | `unbound-control` ne répond pas | Ajoutez le bloc `remote-control` indiqué par le script, puis redémarrez Unbound. |
-| « PAS DE RÉPONSE » ou « REFUSED » dans Tester un nom | Autorisez l'adresse du serveur Docker dans Réglages > Accès. |
+| « PAS DE RÉPONSE » ou « REFUSED » dans Tester un nom | Autorisez l'adresse du serveur Docker dans Réseau > Accès au DNS. |
 | Statistiques par type absentes | Ajoutez `extended-statistics: yes` dans `unbound.conf`. |
 | Trop de connexions SSH dans vos journaux | Augmentez `MESURE_MINUTES` : chaque relevé ouvre une connexion. |
 
