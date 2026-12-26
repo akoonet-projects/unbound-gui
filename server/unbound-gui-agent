@@ -12,7 +12,7 @@
 #   racine               <- nouvelle liste des serveurs racine (root.hints)
 #   redemarrer           -> redemarre Unbound, si sa configuration est valide
 #   reveiller <mac> <reseau> [route] -> envoie le signal de reveil a un appareil
-#   paquets              -> versions installees et proposees par apt ; n'installe rien
+#   paquets              -> versions installees et proposees par apt ou apk ; n'installe rien
 #   version              -> empreinte de ce script, pour savoir s'il est a jour
 #   appliquer <sha256>   <- tar sur l'entree standard ; <sha256> = empreinte
 #                           des fichiers lus, pour ne pas ecraser une
@@ -67,6 +67,16 @@ lire() {
 # les listes sont celles de la derniere mise a jour d'apt, dont la date est donnee.
 paquets() {
   local noms etats nom ici la secu genre
+  # Alpine : apk ne distingue pas les mises a jour de securite. Le dossier compte aussi : apk garde aux listes la date du depot
+  if ! command -v apt-cache >/dev/null && command -v apk >/dev/null; then
+    echo "apk=oui"
+    echo "listes=$(stat -c %Y /var/cache/apk /var/cache/apk/APKINDEX* 2>/dev/null | sort -n | tail -1)"
+    mapfile -t noms < <(apk info 2>/dev/null | grep -E "^($1)(-.*)?$")
+    [ ${#noms[@]} -gt 0 ] || return 0
+    apk version "${noms[@]}" 2>/dev/null | awk '$2 ~ /^[<=>]$/ && match($1, /-[0-9][^-]*-r[0-9]+$/) {
+      ici = substr($1, RSTART + 1); print "paquet=" substr($1, 1, RSTART - 1), ici, ($2 == "<" ? $3 " normale" : ici " -"), "libre" }'
+    return 0
+  fi
   if ! command -v apt-cache >/dev/null || ! command -v dpkg-query >/dev/null; then echo apt=non; return 0; fi
   echo "apt=oui"
   echo "listes=$(stat -c %Y /var/lib/apt/lists /var/lib/apt/lists/partial /var/lib/apt/periodic/update-success-stamp 2>/dev/null | sort -n | tail -1)"

@@ -931,6 +931,15 @@ def systemctl(*a):
     return subprocess.run(['systemctl', *a], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90)
 
 
+def openrc():
+    return not os.path.isdir('/run/systemd/system') and os.path.exists('/run/openrc/softlevel')
+
+
+def rc_service(*a):
+    # Sans tube : le superviseur de Kea, lance ici, garderait la sortie ouverte
+    return subprocess.run(['rc-service', '--quiet', *a], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+
+
 def journal(service, *a):
     """Derniere erreur ecrite par Kea dans le journal de systemd, '' s'il n'y en a pas."""
     if not service:
@@ -960,17 +969,21 @@ def relire():
 
 
 def redemarrer():
-    if not os.path.isdir('/run/systemd/system'):
+    alpine = openrc()
+    if not alpine and not os.path.isdir('/run/systemd/system'):
         stop('Ce serveur n\'utilise pas systemd : redémarrez Kea à la main')
     verrou, kea, services = verrouiller(), versions(), {}
     for v in '46':
         if v in kea:
-            services[v] = service_de(kea[v]['pid'])
+            services[v] = service_de(kea[v]['pid']) if not alpine else f'kea-dhcp{v}' if rc_service(f'kea-dhcp{v}', 'status').returncode == 0 else ''
             if not services[v]:
-                stop(f'Kea pour IPv{v} n\'a pas été lancé par systemd : redémarrez-le à la main')
+                stop(f'Kea pour IPv{v} n\'a pas été lancé par {"OpenRC" if alpine else "systemd"} : redémarrez-le à la main')
             e = verifier(v, kea[v], kea[v]['conf'])          # avant d'arreter quoi que ce soit
             if e:
                 stop(f'Kea refuse sa configuration IPv{v} : il n\'a pas été redémarré. {e}', 3)
+        elif alpine:
+            if os.path.exists(f'/etc/runlevels/default/kea-dhcp{v}'):
+                services[v] = f'kea-dhcp{v}'
         else:                                                # arrete, mais prevu au demarrage : on le relance
             s = next((s for s in (f'kea-dhcp{v}-server.service', f'isc-kea-dhcp{v}-server.service', f'kea-dhcp{v}.service') if systemctl('is-enabled', '--quiet', s).returncode == 0), None)
             if s:
@@ -979,8 +992,11 @@ def redemarrer():
         stop('Kea n\'est pas installé sur ce serveur')
     pannes = []
     for v, s in services.items():
-        systemctl('reset-failed', s)
-        systemctl('restart', s)
+        if alpine:
+            rc_service(s, 'restart')
+        else:
+            systemctl('reset-failed', s)
+            systemctl('restart', s)
         ancien, bon = kea.get(v, {}).get('pid'), 0
         for _ in range(40):                                  # en marche, et pas seulement un instant
             time.sleep(0.25)
@@ -989,7 +1005,7 @@ def redemarrer():
             if bon >= 8:
                 break
         else:
-            pannes.append(f"Kea pour IPv{v} ne démarre pas : {journal(s, '-n', '60') or 'voyez journalctl -u ' + s}")
+            pannes.append(f"Kea pour IPv{v} ne démarre pas : {'voyez /var/log/messages' if alpine else journal(s, '-n', '60') or 'voyez journalctl -u ' + s}")
     verrou.close()
     if pannes:
         stop(' '.join(pannes), 5)

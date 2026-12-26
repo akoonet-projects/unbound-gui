@@ -664,8 +664,8 @@ function pageAcces(z) {
 
 async function serveurChange(chemin, corps, ok) { await api(chemin, corps); await charger(); verifierAgents(); avis(ok); }
 const versionVue = () => { try { return localStorage.getItem('version_vue'); } catch { return null; } };
-const miseAJour = v => [h('p', {}, h('a', { href: 'https://github.com/akoonet-projects/unbound-gui/releases/tag/' + v, target: '_blank', rel: 'noopener noreferrer' }, tr('Voir les nouveautés'))),
-  h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, 'git pull && ./install.sh')), h('button', { onclick: copier }, tr('Copier la commande'))];
+const miseAJour = (v, commande) => [h('p', {}, h('a', { href: 'https://github.com/akoonet-projects/unbound-gui/releases/tag/' + v, target: '_blank', rel: 'noopener noreferrer' }, tr('Voir les nouveautés'))),
+  h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, commande || 'git pull && ./install.sh')), h('button', { onclick: copier }, tr('Copier la commande'))];
 function pageInterface() {
   const z = h('div', {});
   const regler = async (e, corps, ok) => { const c = e.target; c.disabled = true; try { const x = await api('interface', corps); if (ok) avis(ok); montrer(x); } catch (err) { avis(err.message, true); dessiner(); } };
@@ -678,7 +678,7 @@ function pageInterface() {
     h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Version')), h('span', { class: 'aide' }, x.verifie ? tr`Dernière vérification : ${quand(x.verifie)}.` : tr('Jamais vérifiée.'))),
       h('button', { class: 'fin', onclick: e => regler(e, { verifier: true }) }, tr('Vérifier maintenant'))),
       h('p', {}, tr`Version installée : ${x.version}. `, x.nouvelle ? h('b', {}, tr`La version ${x.nouvelle} est disponible.`) : x.verifie && tr('C\'est la dernière.')),
-      x.nouvelle && [h('p', { class: 'aide' }, tr('Pour mettre à jour, lancez cette commande sur le serveur Docker, dans le dossier de l\'installation.')), miseAJour(x.nouvelle)],
+      x.nouvelle && [h('p', { class: 'aide' }, x.commande_maj ? tr('Pour mettre à jour, lancez cette commande en root sur le serveur de l\'interface. Si la version reste annoncée ensuite, elle n\'est pas encore proposée par cette installation.') : tr('Pour mettre à jour, lancez cette commande sur le serveur Docker, dans le dossier de l\'installation.')), miseAJour(x.nouvelle, x.commande_maj)],
       h('label', { class: 'case' }, h('input', { type: 'checkbox', checked: x.auto, onchange: e => regler(e, { auto: e.target.checked }, e.target.checked ? tr('Vérification quotidienne activée') : tr('Vérification quotidienne désactivée')) }),
         h('span', {}, tr('Vérifier chaque jour'), h('span', { class: 'aide' }, h('br'), tr('L\'interface demande à GitHub le numéro de la dernière version. Elle n\'installe rien toute seule.'))))),
     h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Sauvegarde')), h('span', { class: 'aide' }, x.sauvegarde ? tr`Dernière sauvegarde : ${quand(x.sauvegarde)}.` : tr('Aucune sauvegarde pour l\'instant.'))),
@@ -719,13 +719,13 @@ const lirePaquets = () => paquets || (paquets = api('paquets').catch(() => ({ se
 const libres = p => p ? p.maj.filter(m => !m.retenu) : [];
 function etatPaquets(p) {
   if (!p || p.etat === 'injoignable') return '';
-  const l = libres(p), retenus = p.maj.filter(m => m.retenu), un = l[0] || retenus[0];
-  const texte = { ancien: tr('Inconnues : mettez à jour l\'agent de ce serveur.'), inconnu: tr('Inconnues : ce logiciel ne vient pas des dépôts apt du serveur.'), ok: tr`Aucune. Listes apt du ${vuLe(p.lu)}.`,
-    vieux: p.lu ? tr`Inconnues : les listes apt datent du ${vuLe(p.lu)}. Lancez « apt-get update » sur ce serveur.` : tr('Inconnues : lancez « apt-get update » sur ce serveur.') }[p.etat];
+  const l = libres(p), retenus = p.maj.filter(m => m.retenu), un = l[0] || retenus[0], apk = p.outil === 'apk';
+  const texte = { ancien: tr('Inconnues : mettez à jour l\'agent de ce serveur.'), inconnu: tr('Inconnues : ce logiciel ne vient pas des dépôts apt du serveur.'), ok: apk ? tr`Aucune. Listes apk du ${vuLe(p.lu)}.` : tr`Aucune. Listes apt du ${vuLe(p.lu)}.`,
+    vieux: apk ? tr('Inconnues : lancez « apk update » sur ce serveur.') : p.lu ? tr`Inconnues : les listes apt datent du ${vuLe(p.lu)}. Lancez « apt-get update » sur ce serveur.` : tr('Inconnues : lancez « apt-get update » sur ce serveur.') }[p.etat];
   return [h('dt', {}, tr('Mises à jour')), h('dd', {}, texte || [h('span', { class: 'note' + (l.some(m => m.securite) ? ' bloque' : '') }, !l.length ? tr('Disponible, mais paquet bloqué par « apt-mark hold »') : l.some(m => m.securite) ? tr('Mise à jour de sécurité disponible') : tr('Mise à jour disponible')),
     h('div', { class: 'aide' }, tr`${un.nom} : ${un.avant} → ${un.apres}`),
     l.length > 0 && h('details', {}, h('summary', {}, tr('Commande pour mettre à jour')), h('p', { class: 'aide espace' }, tr('À lancer en root sur ce serveur. Le service s\'arrête quelques secondes : avec plusieurs serveurs, faites-les l\'un après l\'autre.')),
-      h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, 'apt-get update && apt-get install --only-upgrade ' + l.map(m => m.nom).join(' '))), h('button', { type: 'button', onclick: copier }, tr('Copier la commande')))])];
+      h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, (apk ? 'apk update && apk add --upgrade ' : 'apt-get update && apt-get install --only-upgrade ') + l.map(m => m.nom).join(' '))), h('button', { type: 'button', onclick: copier }, tr('Copier la commande')))])];
 }
 const zonePaquets = quel => { if (!admin()) return ''; const z = h('dl', { class: 'paquets' }); lirePaquets().then(x => z.replaceChildren(...[etatPaquets(quel(x))].flat().filter(Boolean))); return z; };
 async function verifierAgents() {
@@ -737,7 +737,7 @@ async function verifierAgents() {
   const l = Object.keys(x.serveurs).filter(n => x.serveurs[n] === 'ancien'), dhcp = [x.dhcp === 'ancien' && tr('serveur DHCP'), x.dhcp_secours === 'ancien' && tr('serveur DHCP de secours')].filter(Boolean), liste = new Intl.ListFormat(LOCALE).format(l);
   const bandeau = (titre, ou, commande) => h('div', { class: 'bandeau carte' }, h('h2', {}, titre), h('p', {}, tr`Il peut contenir des erreurs ou des failles déjà corrigées. Lancez cette commande en root ${ou}, puis cliquez sur «\u00a0Relire les serveurs\u00a0».`),
     h('pre', { tabindex: 0 }, h('span', { class: 'retour' }, commande)), h('button', { onclick: copier }, tr('Copier la commande')));
-  const v = x.version && x.version !== versionVue() && h('div', { class: 'bandeau carte' }, h('h2', {}, tr`La version ${x.version} est disponible`), h('p', {}, tr`Vous utilisez la ${D.version}. Pour mettre à jour, lancez cette commande sur le serveur Docker, dans le dossier de l'installation.`), miseAJour(x.version),
+  const v = x.version && x.version !== versionVue() && h('div', { class: 'bandeau carte' }, h('h2', {}, tr`La version ${x.version} est disponible`), h('p', {}, x.commande_maj ? tr`Vous utilisez la ${D.version}. Pour mettre à jour, lancez cette commande en root sur le serveur de l'interface. Si la version reste annoncée ensuite, elle n'est pas encore proposée par cette installation.` : tr`Vous utilisez la ${D.version}. Pour mettre à jour, lancez cette commande sur le serveur Docker, dans le dossier de l'installation.`), miseAJour(x.version, x.commande_maj),
     ' ', h('button', { onclick: e => { try { localStorage.setItem('version_vue', x.version); } catch { /* sans stockage : le bandeau reviendra */ } e.target.closest('.bandeau').remove(); } }, tr('Masquer')));
   $('#agents').replaceChildren(...(v ? [v] : []), ...(x.https ? [h('div', { class: 'bandeau carte' }, h('h2', {}, tr('Certificat HTTPS')), h('p', {}, x.https), h('button', { onclick: () => aller('acces') }, tr('Voir le certificat')))] : []), ...(l.length ? [bandeau(tr`L'agent de ${liste} n'est pas à jour`, l.length > 1 ? tr('sur chacun de ces serveurs') : tr('sur ce serveur'), D.commande)] : []),
     ...plages.map(t => h('div', { class: 'bandeau carte' }, h('h2', {}, tr('Plage DHCP')), h('p', {}, t), h('button', { onclick: () => aller('plages') }, tr('Voir l\'occupation des plages')))), ...(dhcp.length ? [bandeau(tr`L'agent du ${dhcp.join(tr(' et du '))} n'est pas à jour`, dhcp.length > 1 ? tr('sur chacun de ces serveurs') : tr('sur ce serveur'), x.commande_dhcp)] : []));

@@ -366,7 +366,8 @@ The interface compares the version installed on each server with the one in its 
 - The interface only tells you: the agent downloads and installs nothing.
 - The result depends on the server's `apt` lists, usually refreshed every day. Beyond 7 days, the interface says that it cannot tell.
 - Debian and Ubuntu fix security flaws without changing the main number: a version that looks old may be up to date.
-- Software installed without `apt` is not tracked.
+- On Alpine, `apk` does not flag security updates separately, and its lists do not refresh by themselves: plan a daily `apk update`.
+- Software installed without `apt` or `apk` is not tracked.
 
 ## Backup and restore
 
@@ -409,6 +410,7 @@ In `.env`, then `docker compose up -d` to apply them:
 | `JETON_METRIQUES` | token that enables and protects `/metrics`; empty by default |
 | `MEMOIRE` | memory limit of the container, `2g` by default; 1.5 million blocked domains need about 1 GB |
 | `HTTPS` | `oui` if access is only over HTTPS, behind your own proxy |
+| `COMMANDE_MAJ` | command shown when a new version is announced, if the interface was installed by another project; empty by default |
 
 ## Requested sites and privacy
 

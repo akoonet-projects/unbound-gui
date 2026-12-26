@@ -59,6 +59,8 @@ HEURE = int(HEURE) if HEURE.isdigit() and int(HEURE) < 24 else 4
 IP_DOCKER = os.environ.get('IP_DOCKER', '').strip()
 PORT_WEB = os.environ.get('PORT_WEB') or '8053'
 PORT_HTTPS = os.environ.get('PORT_HTTPS') or '8443'
+# Commande de mise a jour affichee, quand l'interface est installee par un autre projet (Keabound)
+COMMANDE_MAJ = os.environ.get('COMMANDE_MAJ', '').strip()
 AGENTS = Path(__file__).resolve().parent.parent / 'server'
 PORT_DNS = int(os.environ.get('PORT_DNS') or 53)
 FICHIERS = {'a': 'a-records.conf', 'manuel': 'blacklist/gestion-manuel.conf', 'listes': 'blacklist/gestion-listes.conf',
@@ -1571,7 +1573,7 @@ def etat_agents():
 
 @app.get('/api/agents')
 def agents():
-    return jsonify(**etat_agents(), commande_dhcp=commande('setup-dhcp.sh'), https=alerte_https(), version=nouvelle_version())
+    return jsonify(**etat_agents(), commande_dhcp=commande('setup-dhcp.sh'), https=alerte_https(), version=nouvelle_version(), commande_maj=COMMANDE_MAJ)
 
 
 PAQUET = re.compile(r'paquet=([a-z0-9][a-z0-9.+-]{1,80}) ([\w.+:~-]{1,80}) ([\w.+:~-]{1,80}) (securite|normale|-) (libre|retenu)', re.A)
@@ -1579,14 +1581,15 @@ LISTES_VIEILLES = 7 * 86400
 
 
 def lire_paquets(texte, maintenant):
-    """Reponse d'un agent -> etat : ok, disponible, vieux (listes d'apt trop anciennes pour conclure) ou inconnu (sans apt)."""
-    if 'apt=oui' not in texte.splitlines():
+    """Reponse d'un agent -> etat : ok, disponible, vieux (listes trop anciennes pour conclure) ou inconnu (ni apt, ni apk)."""
+    outil = next((o for o in ('apt', 'apk') if f'{o}=oui' in texte.splitlines()), '')
+    if not outil:
         return {'etat': 'inconnu', 'maj': [], 'lu': 0}
     paquets = [m.groups() for l in texte.splitlines() if (m := PAQUET.fullmatch(l))]
     m = re.search(r'^listes=(\d{1,12})$', texte, re.M | re.A)
     lu = int(m[1]) if m else 0
     maj = [{'nom': n, 'avant': a, 'apres': b, 'securite': g == 'securite', 'retenu': r == 'retenu'} for n, a, b, g, r in paquets if g != '-']
-    return {'etat': 'inconnu' if not paquets else 'disponible' if maj else 'vieux' if maintenant - lu > LISTES_VIEILLES else 'ok', 'maj': maj, 'lu': lu}
+    return {'etat': 'inconnu' if not paquets else 'disponible' if maj else 'vieux' if maintenant - lu > LISTES_VIEILLES else 'ok', 'maj': maj, 'lu': lu, 'outil': outil}
 
 
 @app.get('/api/paquets')
@@ -1805,7 +1808,7 @@ def relever_pays():
 @app.get('/api/interface')
 def interface():
     x = reglage_interface()
-    return jsonify(langue=x['langue'], auto=x['auto'], verifie=x['verifie'], version=VERSION, nouvelle=nouvelle_version(), sauvegarde=lire_json('derniere-sauvegarde.json', ''))
+    return jsonify(langue=x['langue'], auto=x['auto'], verifie=x['verifie'], version=VERSION, nouvelle=nouvelle_version(), commande_maj=COMMANDE_MAJ, sauvegarde=lire_json('derniere-sauvegarde.json', ''))
 
 
 @app.post('/api/interface')

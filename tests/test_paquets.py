@@ -82,3 +82,19 @@ def test_route(monkeypatch):
         (A.DATA / 'dhcp.json').unlink()
     assert 'serveurs' in x, x
     assert {n: p['etat'] for n, p in x['serveurs'].items()} == {'dns1': 'disponible', 'dns2': 'injoignable'} and x['dhcp']['etat'] == 'ancien' and x['dhcp_secours'] is None
+
+
+@pytest.mark.parametrize('agent', ['unbound-gui-agent', 'unbound-gui-dhcp-agent'])
+def test_agent_alpine(agent, tmp_path):
+    f = re.search(r'^paquets\(\) \{\n.*?^\}\n', (RACINE / agent).read_text(), re.M | re.S)[0]
+    (tmp_path / 'v').write_text('Installed:                                Available:\nunbound-1.25.2-r1                       < 1.25.2-r3\n'
+                                'unbound-openrc-1.25.2-r1                = 1.25.2-r1\nunbound-libs-1.25.2-r1                  ? \n')
+    p = subprocess.run(['bash', '-uc', f"""
+command() {{ [ "$2" = apk ]; }}
+stat() {{ printf '1700000000\\n1800000000\\n'; }}
+apk() {{ if [ "$1" = info ]; then printf '%s\\n' unbound unbound-openrc unbound-libs bash; else [ "$*" = 'version unbound unbound-openrc unbound-libs' ] && cat '{tmp_path}/v'; fi; }}
+{f}
+paquets unbound"""], capture_output=True, text=True)
+    assert p.stdout.splitlines() == ['apk=oui', 'listes=1800000000', 'paquet=unbound 1.25.2-r1 1.25.2-r3 normale libre', 'paquet=unbound-openrc 1.25.2-r1 1.25.2-r1 - libre'], p.stderr
+    x = A.lire_paquets(p.stdout, 1_800_000_000)
+    assert x['etat'] == 'disponible' and x['outil'] == 'apk' and [m['nom'] for m in x['maj']] == ['unbound']

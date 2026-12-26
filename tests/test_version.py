@@ -72,3 +72,10 @@ def test_langue(github):
     assert A.reglage_interface()['langue'] == 'fr'
     c.post('/api/interface', headers={'X-Jeton': j}, json={'langue': ''})
     assert '<html lang="fr">' in anonyme.get('/').text and A.reglage_interface()['auto'] is False
+
+
+def test_commande_d_une_autre_installation(github, monkeypatch):
+    c, _ = ouvrir()
+    assert c.get('/api/interface').json['commande_maj'] == c.get('/api/agents').json['commande_maj'] == ''
+    monkeypatch.setattr(A, 'COMMANDE_MAJ', 'keabound update')
+    assert c.get('/api/interface').json['commande_maj'] == c.get('/api/agents').json['commande_maj'] == 'keabound update'

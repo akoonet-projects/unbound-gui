@@ -359,14 +359,15 @@ Depuis la 2026.12.13, vous n'avez plus à vous en souvenir : `install.sh` et l'i
 
 ### Unbound et Kea
 
-L'interface compare la version installée sur chaque serveur à celle de ses dépôts `apt`. Une mise à jour s'affiche sur la page Accueil et dans Réglages > Serveurs ; celles de sécurité sont en rouge.
+L'interface compare la version installée sur chaque serveur à celle de ses dépôts `apt`, ou `apk` sous Alpine. Une mise à jour s'affiche sur la page Accueil et dans Réglages > Serveurs ; celles de sécurité sont en rouge.
 
 ![Mise à jour disponible](docs/screenshots/mise-a-jour.png)
 
 - L'interface prévient seulement : l'agent ne télécharge et n'installe rien.
 - Le résultat dépend des listes `apt` du serveur, en général mises à jour chaque jour. Au-delà de 7 jours, l'interface indique qu'elle ne peut pas conclure.
 - Debian et Ubuntu corrigent les failles sans changer le numéro principal : une version qui paraît ancienne peut être à jour.
-- Un logiciel installé sans `apt` n'est pas suivi.
+- Sous Alpine, `apk` ne signale pas les mises à jour de sécurité à part, et ses listes ne se mettent pas à jour toutes seules : prévoyez un `apk update` quotidien.
+- Un logiciel installé sans `apt` ni `apk` n'est pas suivi.
 
 ## Sauvegarde et restauration
 
@@ -409,6 +410,7 @@ Dans `.env`, puis `docker compose up -d` pour les appliquer :
 | `JETON_METRIQUES` | active `/metrics` et le protège ; vide par défaut |
 | `MEMOIRE` | mémoire au plus pour le conteneur, `2g` par défaut ; 1,5 million de domaines bloqués en demandent environ 1 Go |
 | `HTTPS` | `oui` si l'accès se fait uniquement en HTTPS, derrière votre propre proxy |
+| `COMMANDE_MAJ` | commande affichée avec l'annonce d'une nouvelle version, si l'interface est installée par un autre projet ; vide par défaut |
 
 ## Sites demandés et vie privée
 
