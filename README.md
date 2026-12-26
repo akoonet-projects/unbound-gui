@@ -171,7 +171,15 @@ La page Réseau > Réseaux et plages montre, pour chaque plage, les adresses pri
 
 ### Gérer les réservations de Kea
 
-Dans Réseau > Appareils, « Réserver » fixe l'adresse d'un appareil déjà connecté. Sa fiche permet ensuite de modifier ou de supprimer la réservation. « Ajouter une réservation » sert à un appareil pas encore connecté, et propose la première adresse IPv4 et la première adresse IPv6 libres du réseau choisi. L'adresse peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.
+Dans Réseau > Appareils, cliquez sur un appareil : sa fiche contient ses adresses actuelles et la façon dont il les reçoit.
+
+| Choix | Effet |
+|---|---|
+| Par le DHCP, elles peuvent changer | Rien n'est réservé. S'il y avait une réservation, elle est supprimée de Kea. |
+| Par le DHCP, toujours les mêmes | Crée ou modifie la réservation dans Kea. |
+| Réglées sur l'appareil lui-même | Simple note : les adresses sont gardées dans la fiche, rien ne change dans le DHCP. |
+
+« Réserver », dans la liste, ouvre la même fiche avec le deuxième choix déjà coché. « Ajouter une réservation » sert à un appareil pas encore connecté, et propose la première adresse IPv4 et la première adresse IPv6 libres du réseau choisi. L'adresse peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.
 
 ![Réservation](docs/screenshots/reservation.png)
 

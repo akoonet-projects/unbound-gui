@@ -171,7 +171,15 @@ The Network > Networks and ranges page shows, for each range, the addresses in u
 
 ### Managing Kea reservations
 
-In Network > Devices, “Reserve” fixes the address of a device that is already connected. Its record then lets you edit or delete the reservation. “Add a reservation” is for a device that is not connected yet, and offers the first free IPv4 and IPv6 addresses of the chosen network. The address may be inside a dynamic range: Kea will not give it to any other device.
+In Network > Devices, click a device: its record holds its current addresses and how it gets them.
+
+| Choice | Effect |
+|---|---|
+| By DHCP, they may change | Nothing is reserved. If there was a reservation, it is deleted from Kea. |
+| By DHCP, always the same | Creates or edits the reservation in Kea. |
+| Set on the device itself | Just a note: the addresses are kept in the record, nothing changes in DHCP. |
+
+“Reserve”, in the list, opens the same record with the second choice already selected. “Add a reservation” is for a device that is not connected yet, and offers the first free IPv4 and IPv6 addresses of the chosen network. The address may be inside a dynamic range: Kea will not give it to any other device.
 
 ![Reservation](docs/screenshots/en/reservation.png)
 
