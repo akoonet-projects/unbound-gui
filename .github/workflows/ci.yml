@@ -26,6 +26,7 @@ jobs:
           for i in $(seq 15); do curl -fs http://127.0.0.1:8053/ >/dev/null && break; sleep 1; done
           curl -fs http://127.0.0.1:8053/ | grep -q '<title>Unbound'
           docker exec essai python app.py commande | grep -q 'ssh-ed25519'
+          docker exec essai python -c 'import ping; assert ping.detecter(["127.0.0.1", "192.0.2.77"]) == {"127.0.0.1"}'
           docker exec essai python app.py agents | grep -q 'injoignable : dns1'
           docker exec essai python app.py commande | grep -q "$(curl -fs http://127.0.0.1:8053/liaison.tar | sha256sum | cut -d' ' -f1)"
           echo 'mot-de-passe-de-test' | docker exec -i essai python app.py motdepasse

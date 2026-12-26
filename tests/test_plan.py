@@ -25,7 +25,7 @@ def reseau(serveurs, monkeypatch):  # noqa: F811
     (A.DATA / 'inventaire.json').unlink(missing_ok=True)
     A.AUTO.update(erreur='', laisses=[])
     yield d, serveurs[0]
-    for f in ('dhcp.json', 'inventaire.json'):
+    for f in ('dhcp.json', 'inventaire.json', 'ping.json'):
         (A.DATA / f).unlink(missing_ok=True)
 
 
@@ -153,6 +153,84 @@ def test_reseaux_refuses(reseau, x):
 def test_fabricants():
     assert 'Raspberry Pi' in N.fabricant('b8:27:eb:00:00:01') and N.fabricant('02:11:22:33:44:55') == '' and N.aleatoire('da:a1:19:00:00:01') and not N.aleatoire('00:11:22:33:44:55')
     assert len(N.fabricants()) > 30000
+
+
+def test_fiche_a_deux_adresses(reseau):
+    c, j = ouvrir()
+    ident = post(c, j, 'plan/fiche', nom='Switch', ip='192.168.1.50', ip6='2001:DB8:1::50').json['id']
+    p = c.get('/api/plan').json
+    assert next(f for f in p['fiches'] if f['id'] == ident)['ip6'] == '2001:db8:1::50' and {a['ip'] for a in p['adresses'] if a['fiche'] == ident} == {'192.168.1.50', '2001:db8:1::50'}
+    for mauvais in ({'ip6': '2001:db8:1:0::50'}, {'ip6': '192.168.1.51'}, {'ip': '2001:db8:1::51'}):      # deja prise, ou dans le mauvais champ
+        assert post(c, j, 'plan/fiche', nom='x', **mauvais).status_code == 409, mauvais
+    # fiche d'avant, avec une seule adresse
+    assert N.ranger({'fiches': {'a': {'ip': '2001:db8::1'}, 'b': {'ip': '10.0.0.1'}}})['fiches'] == {'a': {'ip': '', 'ip6': '2001:db8::1'}, 'b': {'ip': '10.0.0.1'}}
+
+
+# ---------- adresses libres et detection ----------
+
+def test_libre():
+    n = ipaddress.ip_network
+    i = lambda x: int(ipaddress.ip_address(x))  # noqa: E731
+    assert N.libre(n('10.0.0.0/24'), {i('10.0.0.1')}, [['10.0.0.2', '10.0.0.99']]) == '10.0.0.100'
+    assert N.libre(n('10.0.0.0/30'), {i('10.0.0.1')}, [['10.0.0.1', '10.0.0.2']]) == '10.0.0.2'      # tout est dans la plage
+    assert N.libre(n('10.0.0.0/30'), {i('10.0.0.1'), i('10.0.0.2')}, []) == ''
+    assert N.libre(n('2001:db8::/64'), {i('2001:db8::10')}, [['2001:db8::11', '2001:db8::ffff']]) == '2001:db8::1:0'
+    assert N.libre(n('2001:db8::/64'), set(), [['2001:db8::', '2001:db8::ffff:ffff:ffff:ffff']]) == '2001:db8::10'
+    assert N.libre(n('::/96'), set(), []) == '::10'
+
+
+def test_adresses_proposees(reseau):
+    d, _ = reseau
+    c, _ = ouvrir()
+    assert c.get('/api/plan').json['libres'] == [{'nom': 'Maison', 'vlan': None, 'dhcp': True, 'reseau': '192.168.1.0/24', 'ip': '192.168.1.2', 'reseau6': '2001:db8:1::/64', 'ip6': '2001:db8:1::10'}]
+    # plusieurs reseaux : le nom, le VLAN, puis les appareils relient l'IPv4 a l'IPv6
+    d['reseaux'] += [{'v': '4', 'reseau': '10.9.0.0/24', 'nom': '', 'vlan': 9, 'plages': []}, {'v': '6', 'reseau': '2001:db8:9::/64', 'nom': '', 'vlan': 9, 'plages': []}, {'v': '6', 'reseau': '2001:db8:7::/64', 'nom': 'Seul', 'plages': []}]
+    l = {x['reseau'] or x['reseau6']: x['reseau6'] for x in c.get('/api/plan').json['libres']}
+    assert l == {'192.168.1.0/24': '2001:db8:1::/64', '10.9.0.0/24': '2001:db8:9::/64', '2001:db8:7::/64': '2001:db8:7::/64'}
+
+
+def test_detection(reseau, monkeypatch):
+    c, j = ouvrir()
+    demandes = []
+    monkeypatch.setattr(A.ping, 'detecter', lambda ips: demandes.append(ips) or {'192.168.1.2', '192.168.1.20'} & set(ips))
+    assert post(c, j, 'plan/ping', reseau='192.168.1.0/24').json == {'vus': 2} and len(demandes[0]) == 254 and '192.168.1.255' not in demandes[0]
+    p = c.get('/api/plan').json
+    a = {x['ip']: x for x in p['adresses']}
+    assert a['192.168.1.2']['ping'] and not a['192.168.1.2']['fiche'] and a['192.168.1.20']['ping'] and not a['192.168.1.21']['ping']
+    assert p['reseaux'][0]['ping'] and p['libres'][0]['ip'] == '192.168.1.3'      # une adresse qui repond n'est plus proposee
+    for x in ({}, {'reseau': '10.0.0.0/24'}, {'reseau': '2001:db8:1::/64'}, {'reseau': ['x']}):       # jamais hors du plan
+        assert post(c, j, 'plan/ping', **x).status_code == 409, x
+    # grand reseau : une page a la fois, l'autre est gardee
+    post(c, j, 'plan/reseau', reseau='10.20.0.0/16')
+    monkeypatch.setattr(A.ping, 'detecter', lambda ips: demandes.append(ips) or {ips[5]})
+    for debut in ('10.20.0.0', '10.20.4.0', '10.20.4.0'):
+        assert post(c, j, 'plan/ping', reseau='10.20.0.0/16', debut=debut).status_code == 200
+    assert len(demandes[1]) == 255 and len(demandes[2]) == 256 and A.lire_json('ping.json', {})['10.20.0.0/16']['vus'] == ['10.20.0.6', '10.20.4.5']
+    for debut in ('10.21.0.0', '10.20.4.1', '', '::1'):
+        assert post(c, j, 'plan/ping', reseau='10.20.0.0/16', debut=debut).status_code == 409, debut
+    post(c, j, 'plan/reseau', ancien='10.20.0.0/16', supprimer=True)
+    post(c, j, 'plan/ping', reseau='192.168.1.0/24')
+    assert list(A.lire_json('ping.json', {})) == ['192.168.1.0/24']
+
+    def refuse(ips):
+        raise PermissionError(13, 'non')
+    monkeypatch.setattr(A.ping, 'detecter', refuse)
+    assert 'ping_group_range' in post(c, j, 'plan/ping', reseau='192.168.1.0/24').json['erreur']
+    monkeypatch.setattr(A.ping, 'detecter', lambda ips: set())
+    assert post(c, j, 'plan/ping', reseau='192.168.1.0/24').status_code == 200      # le verrou est rendu
+
+
+# ---------- resolution inverse ----------
+
+def test_inverse_en_une_fois(serveurs):  # noqa: F811
+    c, j = ouvrir()
+    lignes = lambda: {(p['ip'], p['nom']) for p in c.get('/api/tout').json['ptr'] if p['nom'] == 'switch' or p['nom'] == 'coeur'}  # noqa: E731
+    assert post(c, j, 'ptr', nom='switch', ips=['10.0.0.2', '2001:db8::2']).status_code == 200
+    assert lignes() == {('10.0.0.2', 'switch'), ('2001:db8::2', 'switch')}
+    assert post(c, j, 'ptr', nom='coeur', ips=['10.0.0.2', '2001:db8::3', '2001:db8:0::3'], ancien={'nom': 'SWITCH', 'ips': ['2001:db8::2', '10.0.0.2']}).status_code == 200 and lignes() == {('10.0.0.2', 'coeur'), ('2001:db8::3', 'coeur')}
+    assert post(c, j, 'ptr', ancien={'nom': 'coeur', 'ips': [i for i, _ in lignes()]}).status_code == 200 and not lignes()
+    for x in ({}, {'nom': 'x'}, {'nom': 'x', 'ips': '1.1.1.1'}, {'nom': 'x', 'ips': [1]}, {'nom': 'x', 'ips': ['1.1.1']}, {'nom': 'x" #', 'ips': ['1.1.1.1']}, {'ancien': 'x'}, {'ancien': {'ips': ['1.1.1.1']}}, {'ancien': {'nom': 'x', 'ips': 'x'}}, {'ancien': {'nom': 'absent', 'ips': ['9.9.9.9']}}):
+        assert post(c, j, 'ptr', **x).status_code == 409, x
 
 
 # ---------- reveil ----------

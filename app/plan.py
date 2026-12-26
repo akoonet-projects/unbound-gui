@@ -142,10 +142,18 @@ def observer(inv, reservations, baux, maintenant):
         if any(f.get(k) != v for k, v in vu.items()):
             f.update(vu)
             change = True
-    for m in [m for m, f in fiches.items() if f.get('fin', maintenant) < maintenant - OUBLI and not any(f.get(k) for k in ('nom', 'lieu', 'notes', 'ip')) and m not in reserves]:
+    for m in [m for m, f in fiches.items() if f.get('fin', maintenant) < maintenant - OUBLI and not any(f.get(k) for k in ('nom', 'lieu', 'notes', 'ip', 'ip6')) and m not in reserves]:
         del fiches[m]
         change = True
     return change
+
+
+def ranger(inv):
+    """Avant la 2026.12.20, une fiche n'avait qu'une adresse, IPv4 ou IPv6."""
+    for f in inv['fiches'].values():
+        if ':' in f.get('ip', ''):
+            f.update(ip='', ip6=f.get('ip6') or f['ip'])
+    return inv
 
 
 def texte_court(x, n, titre):
@@ -158,21 +166,22 @@ def texte_court(x, n, titre):
 def definir_fiche(inv, ident, c, neuf):
     """ident : fiche a changer, ou vide. Une fiche avec une adresse MAC porte cette adresse comme identifiant."""
     fiches, mac = inv['fiches'], mac_valide(c['mac']) if str(c.get('mac') or '').strip() else ''
-    ip = R.ip_valide(c['ip']) if str(c.get('ip') or '').strip() else ''
-    if not mac and not ip:
+    ip, ip6 = (R.ip_valide(c[k], v) if str(c.get(k) or '').strip() else '' for k, v in (('ip', 4), ('ip6', 6)))
+    if not mac and not ip and not ip6:
         raise Refus('Indiquez une adresse MAC ou une adresse IP')
     f = dict(fiches.get(ident) or {})
     if ident and not f:
         raise Refus('Cette fiche n\'existe plus')
-    autre = next((k for k, x in fiches.items() if k != ident and ip and x.get('ip') and R.meme_ip(x['ip'], ip)), None)
-    if autre and autre != mac:
-        raise Refus(f"{ip} est déjà sur la fiche de {fiches[autre].get('nom') or autre}")
+    pris = next(((k, i) for k, x in fiches.items() if k not in (ident, mac) for i in (ip, ip6) if i and any(x.get(c) and R.meme_ip(x[c], i) for c in ('ip', 'ip6'))), None)
+    if pris:
+        autre, i = pris
+        raise Refus(f"{i} est déjà sur la fiche de {fiches[autre].get('nom') or autre}")
     cible = mac or (ident if ident and ':' not in ident else neuf)
     if cible != ident and cible in fiches:      # adresse MAC deja vue par le DHCP : les deux fiches n'en font qu'une
-        f = {**fiches[cible], **{k: v for k, v in f.items() if k in ('nom', 'lieu', 'notes', 'ip')}}
+        f = {**fiches[cible], **{k: v for k, v in f.items() if k in ('nom', 'lieu', 'notes', 'ip', 'ip6')}}
     if cible not in fiches and len(fiches) >= FICHES_MAX:
         raise Refus('Trop de fiches : supprimez-en')
-    f.update(mac=mac, ip=ip, nom=texte_court(c.get('nom'), 80, 'Nom'), lieu=texte_court(c.get('lieu'), 80, 'Emplacement'), notes=texte_court(c.get('notes'), 1000, 'Notes'), connu=True)
+    f.update(mac=mac, ip=ip, ip6=ip6, nom=texte_court(c.get('nom'), 80, 'Nom'), lieu=texte_court(c.get('lieu'), 80, 'Emplacement'), notes=texte_court(c.get('notes'), 1000, 'Notes'), connu=True)
     if ident and ident != cible:
         del fiches[ident]
     fiches[cible] = f
@@ -207,9 +216,52 @@ def definir_reseau(inv, ancien, c, du_dhcp):
 
 # ---------- le plan ----------
 
-def etablir(inv, dhcp, noms, dns):
+def libre(n, pris, plages):
+    """Premiere adresse libre d'un reseau, de preference hors des plages du DHCP.
+    En IPv6 on part de ::10 : les toutes premieres servent souvent au routeur, que rien ne nous signale."""
+    debut, fin = int(n.network_address), int(n.broadcast_address)
+    if n.version == 4 and n.prefixlen < 31:
+        debut, fin = debut + 1, fin - 1
+    elif n.version == 6 and n.prefixlen <= 120:
+        debut += 16
+    for l in ([(int(R.adresse(a)), int(R.adresse(b))) for a, b in plages], []):
+        i = debut
+        while i <= fin:
+            saut = next((b for a, b in l if a <= i <= b), None)
+            if saut is None and i not in pris:
+                return str(ipaddress.ip_address(i) if n.version == 4 else ipaddress.IPv6Address(i))
+            i = (i if saut is None else saut) + 1
+    return ''
+
+
+def jumeau(r, six, quatre, votes):
+    """Reseau IPv6 du meme lieu : meme nom, meme VLAN, memes appareils, ou le seul de chaque sorte."""
+    for k in ('nom', 'vlan'):
+        if r.get(k) and (x := next((y for y in six if y.get(k) == r[k]), None)):
+            return x['reseau']
+    l = [y for y in six if not any(y.get(k) and any(z.get(k) == y[k] for z in quatre) for k in ('nom', 'vlan'))]
+    vu = max(l, key=lambda y: votes.get((r['reseau'], y['reseau']), 0), default=None)
+    if vu and (votes.get((r['reseau'], vu['reseau'])) or len(six) == len(quatre) == 1):
+        return vu['reseau']
+    return ''
+
+
+def libres(reseaux):
+    """Une ligne par lieu : ce que l'interface propose quand on ajoute un appareil ou une reservation."""
+    par, pris = {r['reseau']: r for r in reseaux}, {r['jumeau'] for r in reseaux}
+    return [{'nom': r['nom'], 'vlan': r['vlan'], 'dhcp': r['dhcp'], 'reseau': r['reseau'] if r['v'] == 4 else '', 'ip': r['libre'] if r['v'] == 4 else '',
+             'reseau6': r['jumeau'] or (r['reseau'] if r['v'] == 6 else ''), 'ip6': par[r['jumeau']]['libre'] if r['jumeau'] else r['libre'] if r['v'] == 6 else ''} for r in reseaux if r['reseau'] not in pris]
+
+
+def noter_ping(memoire, reseau, premier, dernier, vus, quand, gardes):
+    """Remplace ce qui etait connu entre premier et dernier. gardes : reseaux qui existent encore."""
+    avant = [i for i in (memoire.get(reseau) or {}).get('vus', []) if not premier <= R.adresse(i) <= dernier]
+    return {**{k: x for k, x in memoire.items() if k in gardes}, reseau: {'date': int(quand), 'vus': sorted([*avant, *vus], key=R.adresse)}}
+
+
+def etablir(inv, dhcp, noms, dns, ping=None):
     """Reunit tout ce que l'on sait de chaque adresse.
-    dhcp : {'reseaux', 'reservations', 'baux'} ; noms : {nom: [adresses]} ; dns : {adresse: nom du serveur}
+    dhcp : {'reseaux', 'reservations', 'baux'} ; noms : {nom: [adresses]} ; dns : {adresse: nom du serveur} ; ping : {reseau: {'date', 'vus'}}
     -> {'reseaux': [...], 'adresses': [...]}"""
     reseaux = {}
     for r in dhcp['reseaux']:
@@ -221,7 +273,7 @@ def etablir(inv, dhcp, noms, dns):
     adresses = {}
 
     def adr(ip):
-        return adresses.setdefault(R.adresse(ip), {'ip': str(R.adresse(ip)), 'nom': '', 'mac': '', 'reserve': False, 'fin': 0, 'noms': [], 'fiche': '', 'conflit': '', 'role': ''})
+        return adresses.setdefault(R.adresse(ip), {'ip': str(R.adresse(ip)), 'nom': '', 'mac': '', 'reserve': False, 'fin': 0, 'noms': [], 'fiche': '', 'conflit': '', 'role': '', 'ping': False})
     for x in dhcp['reservations']:
         adr(x['ip']).update(nom=x['nom'], mac=x['mac'], reserve=True)
     for b in dhcp['baux']:
@@ -230,8 +282,8 @@ def etablir(inv, dhcp, noms, dns):
             a['conflit'] = f"Réservée à {a['nom'] or a['mac']}, mais utilisée par {b['nom'] or b['mac']}"
         a.update(fin=b['fin'] if b['fin'] is not None else -1, nom=a['nom'] or b['nom'], mac=a['mac'] or b['mac'])
     for k, f in inv['fiches'].items():
-        if f.get('ip'):
-            a = adr(f['ip'])
+        for i in filter(None, (f.get('ip'), f.get('ip6'))):
+            a = adr(i)
             if f['mac'] and a['mac'] and f['mac'] != a['mac'] and not a['conflit']:
                 a['conflit'] = f"Notée pour {f.get('nom') or f['mac']}, mais utilisée par {a['nom'] or a['mac']}"
             a.update(fiche=k, nom=f.get('nom') or a['nom'], mac=a['mac'] or f['mac'])
@@ -248,7 +300,11 @@ def etablir(inv, dhcp, noms, dns):
             adr(r['passerelle'])['role'] = 'passerelle'
     for i in dns:
         adr(i)['role'] = 'dns'
-    listes = [(ipaddress.ip_network(n), {'reseau': n, 'v': ipaddress.ip_network(n).version, 'site': '', 'notes': '', 'vlan': None, **x, 'pris': 0}) for n, x in reseaux.items()]
+    ping = {n: x for n, x in (ping or {}).items() if n in reseaux}
+    for x in ping.values():
+        for i in x['vus']:
+            adr(i)['ping'] = True
+    listes = [(ipaddress.ip_network(n), {'reseau': n, 'v': ipaddress.ip_network(n).version, 'site': '', 'notes': '', 'vlan': None, **x, 'pris': 0, 'ping': (ping.get(n) or {}).get('date', 0), 'jumeau': ''}) for n, x in reseaux.items()]
     listes.sort(key=lambda x: (x[0].version, x[0].network_address))
     garde = []
     for i in sorted(adresses, key=lambda i: (i.version, i)):
@@ -257,10 +313,22 @@ def etablir(inv, dhcp, noms, dns):
             r['pris'] += 1
             adresses[i]['reseau'] = r['reseau']
             garde.append(adresses[i])
+    par_mac, votes = {}, {}
+    for a in garde:
+        if a['mac']:
+            par_mac.setdefault(a['mac'], [set(), set()])[':' in a['ip']].add(a['reseau'])
+    for q, s in par_mac.values():
+        for x in q:
+            for y in s:
+                votes[x, y] = votes.get((x, y), 0) + 1
+    quatre, six = ([r for _, r in listes if r['v'] == v] for v in (4, 6))
+    for n, r in listes:
+        r['libre'] = libre(n, {int(i) for i in adresses if i.version == n.version}, [p for p in r['plages'] if (':' in p[0]) == (n.version == 6)])
+        r['jumeau'] = jumeau(r, six, quatre, votes) if r['v'] == 4 else ''
     return {'reseaux': [r for _, r in listes], 'adresses': garde}
 
 
 def presenter(ident, f):
     m = f.get('mac', '')
-    return {'id': ident, 'mac': m, 'nom': f.get('nom', ''), 'nom_vu': f.get('nom_vu', ''), 'ip': f.get('ip', ''), 'vu': f.get('vu', ''), 'lieu': f.get('lieu', ''), 'notes': f.get('notes', ''),
+    return {'id': ident, 'mac': m, 'nom': f.get('nom', ''), 'nom_vu': f.get('nom_vu', ''), 'ip': f.get('ip', ''), 'ip6': f.get('ip6', ''), 'vu': f.get('vu', ''), 'lieu': f.get('lieu', ''), 'notes': f.get('notes', ''),
             'debut': f.get('debut', 0), 'fin': f.get('fin', 0), 'connu': f.get('connu', True), 'fabricant': fabricant(m), 'aleatoire': aleatoire(m)}

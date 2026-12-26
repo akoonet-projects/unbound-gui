@@ -45,6 +45,7 @@ import acces as W
 import dhcp as H
 import listes as L
 import pays as P
+import ping
 import plan as N
 import racine as Z
 import regles as R
@@ -222,7 +223,7 @@ ACCES = {
     'serveur': (ADMIN, ()), 'serveur_supprimer': (ADMIN, ()), 'modele': (ADMIN, ()), 'journal': (ADMIN, ()), 'dhcp_regler': (ADMIN, ()),
     'stats': (LIRE, ('stats',)), 'activite': (LIRE, ('stats',)),
     'sites': (LIRE, ('sites',)), 'sites_appareils': (LIRE, ('sites',)), 'sites_domaine': (LIRE, ('sites',)), 'sites_listes': (LIRE, ('sites',)),
-    'plan': (LIRE, ('plan',)), 'plan_fiche': (ECRIRE, ('plan',)), 'plan_reseau': (ECRIRE, ('plan',)), 'plan_connus': (ECRIRE, ('plan',)), 'reveiller': (ECRIRE, ('plan',)),
+    'plan': (LIRE, ('plan',)), 'plan_fiche': (ECRIRE, ('plan',)), 'plan_reseau': (ECRIRE, ('plan',)), 'plan_connus': (ECRIRE, ('plan',)), 'plan_ping': (ECRIRE, ('plan',)), 'reveiller': (ECRIRE, ('plan',)),
     'noms_auto': (LIRE, ('noms', 'dhcp')), 'noms_auto_regler': (ECRIRE, ('noms', 'dhcp')),
     'dhcp': (LIRE, ('dhcp',)), 'dhcp_reservation': (ECRIRE, ('dhcp',)), 'dhcp_reseau': (ADMIN, ()), 'dhcp_secours': (ADMIN, ()), 'dhcp_secours_agir': (ADMIN, ()),
     'agents': (ADMIN, ()), 'acces': (ADMIN, ()), 'acces_agir': (ADMIN, ()), 'acces_dns': (ADMIN, ()), 'interface': (ADMIN, ()), 'interface_agir': (ADMIN, ()), 'sauvegarder': (ADMIN, ()), 'restaurer': (ADMIN, ()),
@@ -923,7 +924,7 @@ def statique(nom):
     return page() if nom == 'index.html' else send_from_directory('static', nom)
 
 
-LISTES = {'a', 'aaaa', 'adresses', 'ajouter', 'retirer', 'pages'}      # champs qui contiennent une liste de textes
+LISTES = {'ips', 'a', 'aaaa', 'adresses', 'ajouter', 'retirer', 'pages'}      # champs qui contiennent une liste de textes
 OBJETS = {'valeurs', 'ancien', 'neuf', 'droits', 'domaines'}                                  # texte, ou objet simple
 
 
@@ -1186,14 +1187,18 @@ def nom_supprimer():
 
 @app.post('/api/ptr')
 def ptr():
+    """ips : toutes les adresses du nom, IPv4 et IPv6 ; ancien : {nom, ips} qu'elles remplacent. Sans ips : suppression."""
     c = corps()
-    a = c.get('ancien')
-    if not a and not c.get('ip'):
-        raise Refus('Adresse IP manquante')
-    if a and not (isinstance(a, dict) and isinstance(a.get('ip'), str) and isinstance(a.get('nom'), str)):
+    ancien, ips = c.get('ancien') or {}, c.get('ips') or []
+    if not isinstance(ancien, dict) or ancien and not (isinstance(ancien.get('nom'), str) and isinstance(ancien.get('ips'), list)):
         raise Refus('Demande invalide')
-    action = f"Résolution inverse {c.get('ip')} → {c.get('nom')}" if c.get('ip') else f"Suppression de la résolution inverse {a['ip']}"
-    return modifier(action, lambda x: {'a': N.sur_manuel(x['a'], lambda t: R.definir_ptr(t, a, c.get('ip'), c.get('nom')))})
+    retires = ancien.get('ips') or []
+    if not ips and not retires:
+        raise Refus('Adresse IP manquante')
+    if len(ips) + len(retires) > 100:
+        raise Refus('Demande invalide')
+    action = f"Résolution inverse {', '.join(ips)} → {c.get('nom')}" if ips else f"Suppression de la résolution inverse {', '.join(retires)}"
+    return modifier(action, lambda x: {'a': N.sur_manuel(x['a'], lambda t: R.definir_inverse(t, [{'ip': i, 'nom': ancien['nom']} for i in retires], c.get('nom'), ips))})
 
 
 @app.post('/api/zone')
@@ -2239,7 +2244,7 @@ def interpreter_dhcp(texte):
 def dhcp():
     """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
     s, s2 = lire_json('dhcp.json', None), lire_json('dhcp_secours.json', None)
-    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': [], 'interfaces': [], 'reglable': False, 'dns_geres': [], 'relais': [], 'secours': None, 'occupation': []}
+    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': [], 'interfaces': [], 'reglable': False, 'dns_geres': [], 'relais': [], 'secours': None, 'occupation': [], 'libres': []}
     if not s:
         return jsonify(r)
     try:
@@ -2263,6 +2268,9 @@ def dhcp():
         noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok and 'noms' in g.moi['pages'] else {}
         geres = adresses_dns()
         r['alertes'], r['dns_geres'] = [p['texte'] for p in r['occupation'] if p['texte']] + H.alertes(c, noms, geres, baux, r['type'] == 'kea'), list(geres)
+        if any(r['droits'].values()):
+            d = {'reseaux': r['reseaux'], 'reservations': c['reservations'], 'baux': baux}
+            r['libres'] = [x for x in N.libres(N.etablir(inventaire(), d, noms, geres, lire_json('ping.json', {}))['reseaux']) if x['dhcp']]
         x = r['secours']
         if x and x['lie']:
             r['alertes'][:0] = [x['texte']] * (x['niveau'] in ('alerte', 'erreur')) + ['Le serveur DHCP de secours n\'a pas les derniers changements.' + (' Ouvrez Réglages, puis « Recopier maintenant ».' if g.moi['role'] == 'admin' else ' Prévenez un administrateur.')] * (x['a_jour'] is False)
@@ -2430,12 +2438,13 @@ def dhcp_reservation():
 
 # ---------- plan d'adressage, fiches des appareils et noms automatiques ----------
 VERROU_PLAN = threading.RLock()
+VERROU_PING = threading.Lock()            # une detection a la fois
 AUTO = {'erreur': '', 'laisses': []}      # dernier passage
 REVEIL_AUTO = threading.Event()
 
 
 def inventaire():
-    return {**copy.deepcopy(N.VIDE), **lire_json('inventaire.json', {})}
+    return N.ranger({**copy.deepcopy(N.VIDE), **lire_json('inventaire.json', {})})
 
 
 def lire_plan_dhcp():
@@ -2518,9 +2527,9 @@ def plan():
     noter_appareils(d)
     inv, ok = inventaire(), [x['f'] for x in lire_tous().values() if x['ok']]
     noms = {n['nom']: n['a'] + n['aaaa'] for n in R.analyser(ok[0]['a'])['noms']} if ok and 'noms' in g.moi['pages'] else {}
-    r = N.etablir(inv, d, noms, adresses_dns())
+    r = N.etablir(inv, d, noms, adresses_dns(), lire_json('ping.json', {}))
     reserver = permis(g.moi, ECRIRE, ('dhcp',))
-    return jsonify(**r, fiches=[N.presenter(k, f) for k, f in inv['fiches'].items()], erreur=d['erreur'], type=d['type'], droits=d['droits'] if reserver else {},
+    return jsonify(**r, libres=N.libres(r['reseaux']), fiches=[N.presenter(k, f) for k, f in inv['fiches'].items()], erreur=d['erreur'], type=d['type'], droits=d['droits'] if reserver else {},
                    domaines={k: x for k, x in inv['domaines'].items() if x})
 
 
@@ -2564,6 +2573,36 @@ def plan_reseau():
             N.definir_reseau(inv, ancien, c, {str(ipaddress.ip_network(r['reseau'])) for r in d['reseaux']})
         ecrire_json('inventaire.json', inv)
     return jsonify(ok=True)
+
+
+@app.post('/api/plan/ping')
+def plan_ping():
+    """Un reseau du plan, en entier jusqu'a 1024 adresses ; au-dela, les 256 affichees, a partir de « debut »."""
+    c, d = corps(), lire_plan_dhcp()
+    connus = {*inventaire()['reseaux'], *(str(ipaddress.ip_network(r['reseau'])) for r in d['reseaux'])}
+    if str(c.get('reseau')) not in connus or ':' in c['reseau']:
+        raise Refus('Choisissez un réseau IPv4 du plan')
+    n = ipaddress.IPv4Network(c['reseau'])
+    premier, dernier = n[0], n[-1]
+    if n.num_addresses > 1024:
+        premier = R.adresse(R.ip_valide(c.get('debut'), 4))
+        if premier not in n or int(premier) % 256:
+            raise Refus('Demande invalide')
+        dernier = premier + 255
+    if not VERROU_PING.acquire(blocking=False):
+        raise Refus('Une détection est déjà en cours')
+    try:
+        ips = [str(ipaddress.IPv4Address(i)) for i in range(int(premier), int(dernier) + 1) if n.prefixlen > 30 or i not in (int(n[0]), int(n[-1]))]
+        vus = ping.detecter(ips)
+    except PermissionError:
+        raise Refus('Votre serveur Docker n\'autorise pas le ping. Ajoutez au service, dans docker-compose.yml : sysctls: { net.ipv4.ping_group_range: "0 2147483647" }') from None
+    except OSError as e:
+        raise Refus(f'Ping impossible : {e.strerror}') from None
+    finally:
+        VERROU_PING.release()
+    with VERROU_PLAN:
+        ecrire_json('ping.json', N.noter_ping(lire_json('ping.json', {}), str(n), premier, dernier, vus, time.time(), connus | set(() if not d['erreur'] else lire_json('ping.json', {}))))
+    return jsonify(vus=len(vus))
 
 
 @app.post('/api/plan/reveiller')

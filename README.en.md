@@ -37,7 +37,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 ## Features
 
 - **Local names**: search, add, edit and delete entries in `a-records.conf`, grouped by domain. Your comments are kept and likely typos are flagged.
-- **Reverse lookups**: find a name from an IP address.
+- **Reverse lookups**: find a name from its IPv4 and IPv6 addresses.
 - **DHCP** (optional): connect your DHCP server, Kea or ISC dhcpd, to see the devices on the network, name them in the statistics and spot address conflicts. With Kea, you also manage reservations, IPv4 and IPv6 ranges, VLANs and a backup server.
 - **Blocking pause**: suspend blocking for 5 minutes to 1 hour to check a site. It resumes by itself.
 - **Blocking**: block a domain by hand, pick from well-known lists (HaGeZi, OISD, StevenBlack, red.flag.domains) or give the address of another one, add exceptions. Lists are updated every night.
@@ -51,7 +51,7 @@ A web interface to manage several Unbound DNS servers at once: local names, doma
 - **Restart**: restart Unbound on one server, or on all of them one after the other, once the configuration has been checked. Reload or restart the DHCP server.
 - **History**: see who changed what, compare and restore an earlier version.
 - **HTTPS**: give the interface a name, with a Let's Encrypt certificate renewed automatically, or your own.
-- **Devices and addresses**: every address of your networks, device records, newcomers and wake-up.
+- **Devices and addresses**: every address of your networks, device records, newcomers, detection by ping and wake-up.
 - **Automatic names**: each DHCP reservation creates its local name, in a separate list.
 - **Languages**: English and French. The interface follows your browser, or the language chosen by an administrator.
 - **Backup**: download an encrypted file of the interface, to start again on another machine.
@@ -69,7 +69,7 @@ Every change goes through `unbound-checkconf`. If Unbound rejects it or fails to
 | **Home** | See whether everything works and what needs your attention, pause blocking, test a name |
 | **Network** | Devices, addresses, networks and DHCP ranges |
 | **Names** | Local and automatic names, reverse lookups, forwarding |
-| **Blocking** | Lists, your blocked domains and your exceptions |
+| **Blocking** | Lists, your blocked domains, your exceptions and testing a name |
 | **Activity** | Statistics, requested sites, history of changes |
 | **Settings** | Servers, users and allowed networks, then the interface: HTTPS, language, version, backup |
 
@@ -166,7 +166,7 @@ The Network > Networks and ranges page shows, for each range, the addresses in u
 
 ### Managing Kea reservations
 
-In Network > Devices, click a device, then “Reserve” to fix its address. Its record then lets you edit or delete the reservation. “Add a reservation” is in the “More” menu. The address may be inside a dynamic range: Kea will not give it to any other device.
+In Network > Devices, “Reserve” fixes the address of a device that is already connected. Its record then lets you edit or delete the reservation. “Add a reservation” is for a device that is not connected yet, and offers the first free IPv4 and IPv6 addresses of the chosen network. The address may be inside a dynamic range: Kea will not give it to any other device.
 
 ![Reservation](docs/screenshots/en/reservation.png)
 
@@ -250,14 +250,19 @@ The Network page gathers what the interface knows about each address: DHCP, loca
 
 ![Address plan](docs/screenshots/en/plan.png)
 
+![First free address](docs/screenshots/en/adresse-libre.png)
+
 - **Addresses**: one cell per address. Your DHCP networks are already there; add the others by hand, with their site and VLAN (IPv4, /16 at most). In IPv6, only known addresses are listed.
-- **First free address** opens the record of an available address, preferably outside the DHCP ranges. You can record it, reserve it in Kea and name it in one go.
+- **First free address** opens the record of an available IPv4 address, with a free IPv6 address from the same place, preferably outside the DHCP ranges. You can record them, reserve them in Kea and name them in one go. IPv6 starts at `::10`, because the very first ones are often used by the router.
+- **Detect by ping** shows the IPv4 addresses that answer. Those you do not know appear in orange: click them to record them.
 - **Devices**: name, vendor, location, notes, first and last seen. The vendor comes from the public IEEE registry, included in the application. Many phones use a random MAC address, which hides it.
 - **New devices**: MAC addresses that your DHCP had never seen. Their number is shown in the menu and on the Home page. On the first reading, every device present is considered known.
 
 ![New devices](docs/screenshots/en/plan-nouveaux.png)
 
-The interface reads DHCP every 5 minutes. It does not see a device with a static address: record it by hand. A device without a name, location or notes is forgotten 180 days after it was last seen. At work, tell users about this tracking.
+The interface reads DHCP every 5 minutes. A device whose address is set on the device itself is not in it: find it by ping, or record it with “Device with a static IP”.
+
+Pings are sent by the Docker server, only when you ask. A device that is off, or that blocks ping, is not detected; a firewall between two networks may also stop it. Beyond 1024 addresses, only the 256 shown are tested. A device without a name, location or notes is forgotten 180 days after it was last seen. At work, tell users about this tracking.
 
 ### Waking a device
 
@@ -484,6 +489,8 @@ Only hashes (scrypt) are kept, in the `donnees` volume: no password is in `.env`
 | ![Difference](docs/screenshots/en/ecart.png) | ![Servers](docs/screenshots/en/serveurs.png) |
 | **Users** | **Local names, read-only** |
 | ![Users](docs/screenshots/en/utilisateurs.png) | ![Read-only](docs/screenshots/en/lecture-seule.png) |
+
+![Reverse lookups](docs/screenshots/en/inverse.png)
 
 ## What is installed on the Unbound servers
 

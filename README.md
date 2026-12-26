@@ -37,7 +37,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 ## Fonctions
 
 - **Noms locaux** : chercher, ajouter, modifier et supprimer les entrées de `a-records.conf`, regroupées par domaine. Vos commentaires sont conservés et les fautes de frappe probables sont signalées.
-- **Résolution inverse** : retrouver un nom à partir d'une adresse IP.
+- **Résolution inverse** : retrouver un nom à partir de ses adresses IPv4 et IPv6.
 - **DHCP** (facultatif) : relier votre serveur DHCP, Kea ou ISC dhcpd, pour voir les appareils du réseau, les nommer dans les statistiques et repérer les conflits d'adresses. Avec Kea, vous gérez aussi les réservations, les plages IPv4 et IPv6, les VLAN et un serveur de secours.
 - **Pause du blocage** : le suspendre de 5 minutes à 1 heure pour vérifier un site. Il reprend tout seul.
 - **Blocage** : bloquer un domaine à la main, choisir parmi des listes connues (HaGeZi, OISD, StevenBlack, red.flag.domains) ou donner l'adresse d'une autre, ajouter des exceptions. Les listes sont mises à jour chaque nuit.
@@ -51,7 +51,7 @@ Une interface web pour gérer plusieurs serveurs DNS Unbound à la fois : noms l
 - **Redémarrage** : redémarrer Unbound sur un serveur, ou sur tous l'un après l'autre, après vérification de la configuration. Recharger ou redémarrer le serveur DHCP.
 - **Historique** : savoir qui a modifié quoi, comparer et restaurer une version précédente.
 - **HTTPS** : donner un nom à l'interface, avec un certificat de Let's Encrypt renouvelé tout seul, ou le vôtre.
-- **Appareils et adresses** : toutes les adresses de vos réseaux, les fiches des appareils, les nouveaux venus et le réveil à distance.
+- **Appareils et adresses** : toutes les adresses de vos réseaux, les fiches des appareils, les nouveaux venus, la détection par ping et le réveil à distance.
 - **Noms automatiques** : chaque réservation DHCP crée son nom local, dans une liste à part.
 - **Langues** : français et anglais. L'interface suit la langue du navigateur, ou celle choisie par un administrateur.
 - **Sauvegarde** : télécharger un fichier chiffré de l'interface, pour repartir sur une autre machine.
@@ -69,7 +69,7 @@ Chaque modification passe par `unbound-checkconf`. Si Unbound la refuse ou ne se
 | **Accueil** | Voir si tout fonctionne et ce qui demande votre attention, mettre le blocage en pause, tester un nom |
 | **Réseau** | Les appareils, les adresses, les réseaux et les plages DHCP |
 | **Noms** | Les noms locaux et automatiques, la résolution inverse, les redirections |
-| **Blocage** | Les listes, vos domaines bloqués et vos exceptions |
+| **Blocage** | Les listes, vos domaines bloqués, vos exceptions et le test d'un nom |
 | **Activité** | Les statistiques, les sites demandés, l'historique des modifications |
 | **Réglages** | Les serveurs, les utilisateurs et réseaux autorisés, puis l'interface : HTTPS, langue, version, sauvegarde |
 
@@ -166,7 +166,7 @@ La page Réseau > Réseaux et plages montre, pour chaque plage, les adresses pri
 
 ### Gérer les réservations de Kea
 
-Dans Réseau > Appareils, cliquez sur un appareil, puis sur « Réserver » pour fixer son adresse. Sa fiche permet ensuite de modifier ou de supprimer la réservation. « Ajouter une réservation » est dans le menu « Plus ». L'adresse peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.
+Dans Réseau > Appareils, « Réserver » fixe l'adresse d'un appareil déjà connecté. Sa fiche permet ensuite de modifier ou de supprimer la réservation. « Ajouter une réservation » sert à un appareil pas encore connecté, et propose la première adresse IPv4 et la première adresse IPv6 libres du réseau choisi. L'adresse peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.
 
 ![Réservation](docs/screenshots/reservation.png)
 
@@ -250,14 +250,19 @@ La page Réseau réunit ce que l'interface sait de chaque adresse : DHCP, noms l
 
 ![Plan d'adressage](docs/screenshots/plan.png)
 
+![Première adresse libre](docs/screenshots/adresse-libre.png)
+
 - **Adresses** : une case par adresse. Les réseaux de votre DHCP y sont déjà ; ajoutez les autres à la main, avec leur site et leur VLAN (IPv4, /16 au plus). En IPv6, seules les adresses connues sont listées.
-- **Première adresse libre** ouvre la fiche d'une adresse disponible, de préférence hors des plages DHCP. Vous pouvez la noter, la réserver dans Kea et la nommer en une fois.
+- **Première adresse libre** ouvre la fiche d'une adresse IPv4 disponible, avec une adresse IPv6 libre du même lieu, de préférence hors des plages DHCP. Vous pouvez les noter, les réserver dans Kea et les nommer en une fois. L'IPv6 commence à `::10`, car les toutes premières servent souvent au routeur.
+- **Détecter par ping** montre les adresses IPv4 qui répondent. Celles que vous ne connaissez pas apparaissent en orange : cliquez dessus pour les noter.
 - **Appareils** : nom, fabricant, emplacement, notes, première et dernière apparition. Le fabricant vient du registre public de l'IEEE, inclus dans l'application. Beaucoup de téléphones utilisent une adresse MAC aléatoire, qui ne permet pas de le connaître.
 - **Nouveaux appareils** : les adresses MAC que votre DHCP n'avait jamais vues. Leur nombre s'affiche dans le menu et sur la page Accueil. À la première lecture, tous les appareils présents sont considérés comme connus.
 
 ![Nouveaux appareils](docs/screenshots/plan-nouveaux.png)
 
-L'interface lit le DHCP toutes les 5 minutes. Elle ne voit pas un appareil à adresse fixe : notez-le à la main. Un appareil sans nom, lieu ni notes est oublié 180 jours après sa dernière apparition. En entreprise, informez les utilisateurs de ce suivi.
+L'interface lit le DHCP toutes les 5 minutes. Un appareil dont l'adresse est réglée sur l'appareil lui-même n'y figure pas : trouvez-le par ping, ou notez-le avec « Appareil avec IP fixe ».
+
+Le ping part du serveur Docker, seulement quand vous le demandez. Un appareil éteint, ou qui bloque le ping, n'est pas détecté ; un pare-feu entre deux réseaux peut aussi l'arrêter. Au-delà de 1024 adresses, seules les 256 affichées sont testées. Un appareil sans nom, lieu ni notes est oublié 180 jours après sa dernière apparition. En entreprise, informez les utilisateurs de ce suivi.
 
 ### Réveiller un appareil
 
@@ -484,6 +489,8 @@ Seules des empreintes (scrypt) sont gardées, dans le volume `donnees` : aucun m
 | ![Écart](docs/screenshots/ecart.png) | ![Serveurs](docs/screenshots/serveurs.png) |
 | **Utilisateurs** | **Noms locaux, en lecture seule** |
 | ![Utilisateurs](docs/screenshots/utilisateurs.png) | ![Lecture seule](docs/screenshots/lecture-seule.png) |
+
+![Résolution inverse](docs/screenshots/inverse.png)
 
 ## Ce qui est installé sur les serveurs Unbound
 

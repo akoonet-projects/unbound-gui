@@ -238,6 +238,19 @@ def definir_ptr(texte, ancien, ip, nom):
     return _finir(sortie)
 
 
+def definir_inverse(texte, anciens, nom, ips):
+    """Toutes les adresses d'un nom, IPv4 et IPv6, en une fois. anciens : lignes {ip, nom} a remplacer. Sans ips : suppression."""
+    neufs = {adresse(i): i for i in map(ip_valide, ips)}
+    nom = nom_valide(nom, point=False) if neufs else ''
+    for a in anciens:
+        i = neufs.pop(adresse(a['ip']), None) if est_ip(a['ip']) else None
+        if i is None or cle(nom) != cle(a['nom']):
+            texte = definir_ptr(texte, a, i, nom)
+    for i in neufs.values():
+        texte = definir_ptr(texte, None, i, nom)
+    return texte
+
+
 def controler_fichier(texte):
     texte = texte.replace('\r', '')
     if m := re.search(r'[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]', texte):     # Unbound et Python n'y coupent pas les lignes pareil

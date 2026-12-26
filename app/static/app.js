@@ -49,7 +49,7 @@ const MENU = [
   ['accueil', tr('Accueil'), [['accueil', tr('Vue d\'ensemble')], ['tester', tr('Tester un nom')]]],
   ['reseau', tr('Réseau'), [['dhcp', tr('Appareils')], ['plan', tr('Adresses')], ['plages', tr('Réseaux et plages')]]],
   ['noms', tr('Noms'), [['noms', tr('Noms locaux')], ['inverse', tr('Résolution inverse')], ['zones', tr('Redirections')]]],
-  ['blocage', tr('Blocage'), [['blacklist', tr('Listes')], ['domaines', tr('Mes domaines')]]],
+  ['blocage', tr('Blocage'), [['blacklist', tr('Listes')], ['domaines', tr('Mes domaines')], ['essai', tr('Tester un nom')]]],
   ['activite', tr('Activité'), [['stats', tr('Statistiques')], ['sites', tr('Sites demandés')], ['historique', tr('Historique')]]],
   ['reglages', tr('Réglages'), [['serveurs', tr('Serveurs')], ['droits', tr('Accès')], ['interface', tr('Interface')]]]];
 const parent = k => ({ fichier: 'noms', acces: 'interface' })[k] || k;      // page a allumer dans le menu
@@ -60,7 +60,7 @@ const admin = () => D.moi.role === 'admin';
 const voit = p => D.moi.pages.includes(p);
 const peut = (...p) => admin() || (D.moi.role === 'ecriture' && p.every(voit));
 const CONTENU = ['noms', 'inverse', 'blacklist', 'zones', 'reseaux'];
-const ouverte = k => ({ accueil: true, domaines: voit('blacklist'), dhcp: voit('dhcp') || voit('plan'), plages: voit('dhcp'), droits: admin() || voit('reseaux'), interface: admin(), acces: admin(), fichier: peut('noms', 'inverse') })[k] ?? voit(k);
+const ouverte = k => ({ accueil: true, domaines: voit('blacklist'), essai: voit('blacklist') && voit('tester'), dhcp: voit('dhcp') || voit('plan'), plages: voit('dhcp'), droits: admin() || voit('reseaux'), interface: admin(), acces: admin(), fichier: peut('noms', 'inverse') })[k] ?? voit(k);
 
 function h(tag, attrs = {}, ...enfants) {
   const e = document.createElement(tag);
@@ -148,11 +148,14 @@ function editerNom(n, domaine, appareil) {
 function confirmer(titre, texte, valider, chemin, corps, ok) {
   boite(titre, h('p', {}, texte), valider, b => agir(b, chemin, corps, ok), true);
 }
+/* p : { nom, ips } ; les adresses IPv4 et IPv6 d'un nom se saisissent ensemble */
 function editerPtr(p) {
-  boite(p ? tr('Modifier la résolution inverse') : tr('Ajouter une résolution inverse'), [champ('p-ip', tr('Adresse IP'), p && p.ip, null, true), champ('p-nom', tr('Nom renvoyé'), p && p.nom, tr('Exemple : nas'), true)],
+  const de = v => p ? p.ips.filter(i => i.includes(':') === (v === 6)).join(' ') : '';
+  boite(p ? tr('Modifier la résolution inverse') : tr('Ajouter une résolution inverse'), [champ('p-nom', tr('Nom renvoyé'), p && p.nom, tr('Exemple : nas'), true), champ('p-ip', tr('Adresse IPv4'), de(4), null, true), champ('p-ip6', tr('Adresse IPv6'), de(6), tr('Pour plusieurs adresses, séparez-les par un espace.'), true)],
     tr('Enregistrer'), b => {
-      if (!$('#p-ip').value.trim()) throw new Error(tr('Indiquez une adresse IP'));
-      return agir(b, 'ptr', { ancien: p, ip: $('#p-ip').value.trim(), nom: $('#p-nom').value.trim() }, tr('Résolution inverse enregistrée'));
+      const ips = [...mots($('#p-ip').value), ...mots($('#p-ip6').value)];
+      if (!ips.length) throw new Error(tr('Indiquez une adresse IP'));
+      return agir(b, 'ptr', { ancien: p && { nom: p.nom, ips: p.ips }, ips, nom: $('#p-nom').value.trim() }, tr('Résolution inverse enregistrée'));
     });
 }
 
@@ -503,10 +506,16 @@ function editerReseauDhcp(x, g) {
   $('#boite').classList.add('large');
 }
 /* Pages de la page Réglages */
+/* Premieres adresses libres, reseau par reseau (calculees par le serveur) */
+const versGrand = ip => { const [a, b = ''] = ip.split('::'), g = a ? a.split(':') : [], d = b ? b.split(':') : []; return [...g, ...Array(ip.includes('::') ? 8 - g.length - d.length : 0).fill('0'), ...d].reduce((n, x) => n * 65536n + BigInt('0x' + x), 0n); };
+const dansReseau = (ip, r) => { if (!ip || !r || ip.includes(':') !== r.includes(':')) return false; const [d, l] = r.split('/'); return ip.includes(':') ? versGrand(ip) >> BigInt(128 - l) === versGrand(d) >> BigInt(128 - l) : Math.floor(versNb(ip) / 2 ** (32 - l)) === Math.floor(versNb(d) / 2 ** (32 - l)); };
+const lieuDe = (l, ip) => l.find(x => dansReseau(ip, x.reseau) || dansReseau(ip, x.reseau6));
+const proposer = (id, ip) => ip ? h('div', { class: 'aide' }, tr('Première libre : '), h('button', { type: 'button', class: 'lien mono', onclick: () => { $('#' + id).value = ip; } }, ip)) : '';
+const choisirLieu = (l, id4, id6, choisi) => l.length > 0 && (l.length > 1 || !choisi) && [h('label', { for: 'l-lieu' }, tr('Réseau')), h('select', { id: 'l-lieu', onchange: e => { const x = l[e.target.value]; for (const [id, ip] of [[id4, x && x.ip], [id6, x && x.ip6]]) if ($('#' + id)) $('#' + id).value = ip || ''; } }, !choisi && h('option', { value: '' }, tr('Choisir un réseau')), l.map((x, i) => h('option', { value: String(i) }, [x.nom, x.reseau || x.reseau6].filter(Boolean).join(' · ')))), h('div', { class: 'aide' }, tr('Remplit les premières adresses libres.'))];
 /* a : appareil de la liste ; sans lui, nouvelle reservation */
 function editerReservation(a) {
   const d = baux.droits, r6 = a ? a.ip6.filter(x => x.reserve) : [], v6 = r6[0] || (a && a.ip6[0]) || {}, r4 = a && a.ip && a.reserve ? a.ip : '', modif = r4 || r6.length;
-  const v = a || { nom: '', mac: '', ip: '' };
+  const v = a || { nom: '', mac: '', ip: '' }, lieu = a ? lieuDe(baux.libres, a.ip) || lieuDe(baux.libres, v6.ip) : baux.libres[0];
   const envoyer = async () => {
     const val = id => $(id) ? $(id).value.trim() : '';
     await api('dhcp/reservation', { droits: d, ancien: modif ? { ip: d['4'] ? r4 : '', ip6: d['6'] ? r6.slice(0, 1).map(x => x.ip) : [] } : null, neuf: { nom: val('#r-nom'), mac: val('#r-mac'), ip: val('#r-ip'), ip6: val('#r-ip6'), duid: val('#r-duid') } }).then(suite(tr('Réservation enregistrée dans Kea')));
@@ -514,8 +523,9 @@ function editerReservation(a) {
   };
   boite(modif ? tr('Modifier la réservation') : a ? tr('Réserver une adresse') : tr('Ajouter une réservation'), [
     champ('r-nom', tr('Nom'), modif ? v.nom : etiquette(v.nom), tr('Facultatif. Lettres sans accent, chiffres et tirets.')), champ('r-mac', tr('Adresse MAC'), v.mac, tr('Exemple : 00:11:22:33:44:55'), true),
-    d['4'] ? champ('r-ip', tr('Adresse IPv4'), v.ip, tr('Elle peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.'), true) : null,
-    d['6'] ? [champ('r-ip6', tr('Adresse IPv6'), modif && !r6.length ? '' : v6.ip, tr('Facultatif.'), true), champ('r-duid', tr('Identifiant IPv6 (DUID)'), v6.duid, tr('Facultatif. S\'il est vide, l\'adresse MAC est utilisée ; certains appareils ne la transmettent pas en IPv6.'), true)] : null,
+    !a && choisirLieu(baux.libres, 'r-ip', 'r-ip6', true),
+    d['4'] ? [champ('r-ip', tr('Adresse IPv4'), a ? v.ip : lieu && lieu.ip, tr('Elle peut se trouver dans une plage dynamique : Kea ne la donnera à aucun autre appareil.'), true), a && proposer('r-ip', lieu && lieu.ip)] : null,
+    d['6'] ? [champ('r-ip6', tr('Adresse IPv6'), !a ? lieu && lieu.ip6 : modif && !r6.length ? '' : v6.ip, tr('Facultatif. Videz ce champ si l\'appareil n\'utilise pas DHCPv6.'), true), a && proposer('r-ip6', lieu && lieu.ip6), champ('r-duid', tr('Identifiant IPv6 (DUID)'), v6.duid, tr('Facultatif. S\'il est vide, l\'adresse MAC est utilisée ; certains appareils ne la transmettent pas en IPv6.'), true)] : null,
     h('p', { class: 'aide espace' }, tr('Si l\'adresse change, l\'appareil la prendra au renouvellement de son bail, ou en se reconnectant au réseau.'))
   ], tr('Enregistrer'), async b => { b.disabled = true; try { await envoyer(); } finally { b.disabled = false; } });
 }
@@ -801,10 +811,10 @@ async function reglerAuto(b) {
 let vuePlan = 'tous', reseauPlan = '', pagePlan = 0;
 const versNb = ip => ip.split('.').reduce((a, x) => a * 256 + Number(x), 0), versIp = n => [24, 16, 8, 0].map(d => Math.floor(n / 2 ** d) % 256).join('.');
 const vuLe = t => t ? new Date(t * 1000).toLocaleDateString(LOCALE, { dateStyle: 'medium' }) : '';
-const ETATS_PLAN = { conflit: tr('Conflit'), passerelle: tr('Passerelle ou DNS'), reserve: tr('Réservée'), bail: tr('Bail en cours'), fixe: tr('Notée ou nommée'), plage: tr('Libre, dans une plage DHCP'), libre: tr('Libre') };
-const etatDe = a => a.conflit ? 'conflit' : a.role ? 'passerelle' : a.reserve ? 'reserve' : a.fin ? 'bail' : 'fixe';
+const ETATS_PLAN = { conflit: tr('Conflit'), passerelle: tr('Passerelle ou DNS'), reserve: tr('Réservée'), bail: tr('Bail en cours'), fixe: tr('Notée ou nommée'), inconnue: tr('Répond au ping, inconnue'), plage: tr('Libre, dans une plage DHCP'), libre: tr('Libre') };
+const etatDe = a => a.conflit ? 'conflit' : a.role ? 'passerelle' : a.reserve ? 'reserve' : a.fin ? 'bail' : a.fiche || a.noms.length ? 'fixe' : 'inconnue';
 const reveil = async (mac, reseau, b) => { b.disabled = true; try { const x = await api('plan/reveiller', { mac, reseau }); avis(x.direct ? tr`Signal de réveil envoyé par ${x.par.join(', ')}` : tr`Aucun de vos serveurs n'a de carte dans ce réseau. ${x.par[0]} a envoyé le signal à travers le routeur, qui peut le refuser.`, !x.direct); } catch (e) { avis(e.message, true); } finally { b.disabled = false; } };
-const reseauDe = (x, ip) => ip && !ip.includes(':') && x.reseaux.find(r => { if (r.v !== 4) return false; const [d, l] = r.reseau.split('/'); return Math.floor(versNb(ip) / 2 ** (32 - l)) === Math.floor(versNb(d) / 2 ** (32 - l)); });
+const reseauDe = (x, ip) => ip && x.reseaux.find(r => dansReseau(ip, r.reseau));
 function pagePlanReseau(z, page) {
   const relire = () => Promise.all([api('plan'), voit('dhcp') && !baux ? lireBaux().catch(() => null) : null]).then(([x]) => montrer(x)).catch(e => z.replaceChildren(h('section', { class: 'carte' }, h('p', { class: 'erreur' }, e.message))));
   const ecrire = peut('plan');
@@ -812,32 +822,41 @@ function pagePlanReseau(z, page) {
 
   /* fiche d'une adresse ou d'un appareil : tout se fait au meme endroit */
   const ouvrir = (x, a, f) => {
-    f = f || x.fiches.find(y => y.id === a.fiche) || null; const vue = f; if (f && !f.id) f = null; a = a || x.adresses.find(y => y.ip === (vue.ip || vue.vu)) || { ip: vue.ip, mac: vue.mac, noms: [], nom: vue.nom };
-    const r = reseauDe(x, a.ip), mac = (f && f.mac) || a.mac, kea = x.type === 'kea' && r && r.dhcp && x.droits['4'], domaine = r && x.domaines[r.reseau], bail = baux && baux.appareils.find(y => mac ? y.mac === mac : y.ip === a.ip), fixe = bail && (bail.reserve || bail.ip6.some(y => y.reserve)), regle = baux && Object.values(baux.droits).some(Boolean);
-    const infos = [[tr('Adresse MAC'), mac], [tr('Fabricant'), f && (f.fabricant || (f.aleatoire && tr('Adresse aléatoire, choisie par l\'appareil')))], [tr('Nom annoncé'), f && f.nom_vu], [tr('Noms locaux'), a.noms.join(', ')], [tr('Adresse IPv6'), bail && bail.ip6.map(y => y.ip).join(', ')], [tr('Bail'), a.fin === -1 ? tr('sans fin') : a.fin ? tr('jusqu\'au ') + quand(a.fin * 1000) : ''],
-      [tr('Première apparition'), f && vuLe(f.debut)], [tr('Dernière apparition'), f && vuLe(f.fin)]].filter(([, v]) => v);
-    const nom = (f && f.nom) || a.nom || '';
-    const contenu = [a.conflit && h('p', { class: 'erreur' }, a.conflit), infos.length > 0 && h('dl', {}, infos.map(([k, v]) => [h('dt', {}, k), h('dd', { class: k === tr('Adresse MAC') ? 'mono' : '' }, v)])),
+    f = f || x.fiches.find(y => y.id === a.fiche) || null; const vue = f; if (f && !f.id) f = null; a = a || x.adresses.find(y => [vue.ip, vue.ip6, vue.vu].includes(y.ip)) || { ip: vue.ip || vue.ip6, mac: vue.mac, noms: [], nom: vue.nom };
+    const six = a.ip.includes(':'), r = reseauDe(x, a.ip), mac = (f && f.mac) || a.mac, kea = x.type === 'kea' && r && r.dhcp && x.droits[r.v], domaine = r && x.domaines[r.reseau], bail = baux && baux.appareils.find(y => mac ? y.mac === mac : y.ip === a.ip), fixe = bail && (bail.reserve || bail.ip6.some(y => y.reserve)), regle = baux && Object.values(baux.droits).some(Boolean);
+    const duDhcp = Boolean(a.fin || a.reserve), libre = !f && !duDhcp && !a.mac && !a.noms.length && !a.role, lieu = lieuDe(x.libres, a.ip), nom = (f && f.nom) || a.nom || '';
+    const infos = [[tr('Adresse MAC'), mac], [tr('Fabricant'), f && (f.fabricant || (f.aleatoire && tr('Adresse aléatoire, choisie par l\'appareil')))], [tr('Nom annoncé'), f && f.nom_vu], [tr('Noms locaux'), a.noms.join(', ')], [tr('Adresse IPv6'), duDhcp && !six && ipv6De(x, mac).join(', ')], [tr('Bail'), a.fin === -1 ? tr('sans fin') : a.fin ? tr('jusqu\'au ') + quand(a.fin * 1000) : ''],
+      [tr('Première apparition'), f && vuLe(f.debut)], [tr('Dernière apparition'), f && vuLe(f.fin)], ['Ping', a.ping && tr('répond')]].filter(([, v]) => v);
+    const contenu = [a.conflit && h('p', { class: 'erreur' }, a.conflit), !duDhcp && ecrire && h('p', { class: 'aide' }, tr('Pour un appareil dont l\'adresse est réglée sur l\'appareil lui-même. Cette fiche ne change rien dans le DHCP.')), infos.length > 0 && h('dl', {}, infos.map(([k, v]) => [h('dt', {}, k), h('dd', { class: k === tr('Adresse MAC') ? 'mono' : '' }, v)])),
       h('p', { class: 'espace actions-fiche' }, bail && regle && h('button', { type: 'button', onclick: () => { $('#boite').close(); editerReservation(bail); } }, fixe ? tr('Modifier la réservation') : tr('Réserver')), bail && regle && fixe && h('button', { type: 'button', class: 'danger', onclick: () => { $('#boite').close(); supprimerReservation(bail); } }, tr('Supprimer la réservation')),
-        mac && r && ecrire && h('button', { type: 'button', onclick: e => reveil(mac, r.reseau, e.target) }, tr('Réveiller')))];
-    if (!ecrire) { boite([nom, a.ip].filter(Boolean).join(' · '), contenu, tr('Fermer'), () => {}); return; }
-    boite([nom, a.ip].filter(Boolean).join(' · ') || mac, [...contenu, champ('n-nom', tr('Nom'), nom), champ('n-lieu', tr('Emplacement'), f && f.lieu, tr('Exemple : Lyon, baie 2')), champ('n-mac', tr('Adresse MAC'), mac, tr('Exemple : 00:11:22:33:44:55'), true), champ('n-ip', tr('Adresse IP fixe'), (f && f.ip) || (a.fin || a.reserve ? '' : a.ip), tr('Seulement si elle est réglée sur l\'appareil lui-même. Le DHCP indique déjà les autres.'), true),
+        mac && r && r.v === 4 && ecrire && h('button', { type: 'button', onclick: e => reveil(mac, r.reseau, e.target) }, tr('Réveiller')))];
+    const titre = [nom, a.ip].filter(Boolean).join(' · ') || mac || tr('Appareil avec IP fixe');
+    if (!ecrire) { boite(titre, contenu, tr('Fermer'), () => {}); return; }
+    /* une case libre propose les deux adresses ; ailleurs, l'autre adresse est seulement suggeree */
+    const fixe4 = (f && f.ip) || (duDhcp || six ? '' : a.ip) || (libre && six && !a.ping && lieu ? lieu.ip : ''), fixe6 = (f && f.ip6) || (duDhcp || !six ? '' : a.ip) || (libre && a.ip && !six && !a.ping && lieu ? lieu.ip6 : '');
+    boite(titre, [...contenu, champ('n-nom', tr('Nom'), nom), !a.ip && !f && choisirLieu(x.libres, 'n-ip', 'n-ip6', false),
+      champ('n-ip', duDhcp ? tr('Adresse IPv4 fixe') : tr('Adresse IPv4'), fixe4, duDhcp && tr('Seulement si elle est réglée sur l\'appareil lui-même. Le DHCP indique déjà les autres.'), true), !duDhcp && !fixe4 && proposer('n-ip', lieu && lieu.ip),
+      champ('n-ip6', duDhcp ? tr('Adresse IPv6 fixe') : tr('Adresse IPv6'), fixe6, libre && a.ip && !six && fixe6 && tr('Videz ce champ si l\'appareil n\'a pas d\'IPv6 fixe.'), true), !duDhcp && !fixe6 && proposer('n-ip6', lieu && lieu.ip6),
+      champ('n-mac', tr('Adresse MAC'), mac, tr('Exemple : 00:11:22:33:44:55'), true), champ('n-lieu', tr('Emplacement'), f && f.lieu, tr('Exemple : Lyon, baie 2')),
       h('label', { for: 'n-notes' }, tr('Notes')), h('textarea', { id: 'n-notes', rows: 3, maxlength: 1000, value: (f && f.notes) || '' }),
-      a.ip && !a.reserve && kea && !(bail && regle) && caseC('n-res', tr('Réserver cette adresse dans le DHCP'), false, domaine ? tr`Son nom sera créé dans ${domaine}.` : tr('L\'appareil doit avoir une adresse MAC.')),
+      a.ip && !a.reserve && kea && !(bail && regle) && caseC('n-res', tr('Réserver plutôt cette adresse dans le DHCP'), false, tr('Le DHCP la donnera à l\'appareil, qui doit avoir une adresse MAC. ') + (domaine ? tr`Son nom sera créé dans ${domaine}.` : '')),
       a.ip && !a.noms.length && !domaine && peut('noms') && caseC('n-dns', tr('Créer un nom local'), false, h('input', { type: 'text', id: 'n-fqdn', class: 'mono', 'aria-label': tr('Nom complet'), value: nom ? etiquette(nom) + '.' + domaineCourant() : '' })),
       f && h('p', { class: 'espace' }, h('button', { type: 'button', class: 'lien danger', onclick: async () => { try { await api('plan/fiche', { id: f.id, supprimer: true }); $('#boite').close(); avis(tr('Fiche supprimée')); relire(); } catch (e) { avis(e.message, true); } } }, tr('Supprimer cette fiche')))], tr('Enregistrer'), async b => {
       const v = i => $('#n-' + i) ? $('#n-' + i).value.trim() : '', res = $('#n-res') && $('#n-res').checked, dns = $('#n-dns') && $('#n-dns').checked, court = etiquette(v('nom'));
       if (res && !v('mac')) throw new Error(tr('Indiquez l\'adresse MAC pour réserver l\'adresse'));
       if (res && !court) throw new Error(tr('Indiquez un nom pour réserver l\'adresse'));
+      /* une adresse reservee est connue du DHCP : la fiche ne la garde pas */
+      const dhcp4 = res && x.droits['4'] ? v('ip') : '', dhcp6 = res && x.droits['6'] ? v('ip6') : '';
       b.disabled = true;
       try {
-        if (res) await api('dhcp/reservation', { droits: x.droits, ancien: null, neuf: { nom: court, mac: v('mac'), ip: a.ip, ip6: '', duid: '' } });
-        await api('plan/fiche', { id: f ? f.id : '', nom: v('nom'), lieu: v('lieu'), mac: v('mac'), ip: res && v('ip') === a.ip ? '' : v('ip'), notes: v('notes') });
-        if (dns) await api('nom', { ancien: null, nom: v('fqdn') || `${court}.${domaineCourant()}`, a: a.ip.includes(':') ? [] : [a.ip], aaaa: a.ip.includes(':') ? [a.ip] : [], sous_domaines: false, inverse: true });
+        if (res) await api('dhcp/reservation', { droits: x.droits, ancien: null, neuf: { nom: court, mac: v('mac'), ip: dhcp4, ip6: dhcp6, duid: '' } });
+        await api('plan/fiche', { id: f ? f.id : '', nom: v('nom'), lieu: v('lieu'), mac: v('mac'), ip: dhcp4 ? '' : v('ip'), ip6: dhcp6 ? '' : v('ip6'), notes: v('notes') });
+        if (dns) await api('nom', { ancien: null, nom: v('fqdn') || `${court}.${domaineCourant()}`, a: [v('ip') || (six ? '' : a.ip)].filter(Boolean), aaaa: [v('ip6') || (six ? a.ip : '')].filter(Boolean), sous_domaines: false, inverse: true });
         baux = null; avis(tr('Enregistré')); if (dns) await charger(); else relire();
       } finally { b.disabled = false; }
     });
   };
+  const ipv6De = (x, mac, f) => [...new Set([f && f.ip6, ...x.adresses.filter(y => mac && y.mac === mac && y.ip.includes(':')).map(y => y.ip), ...((baux && mac && (baux.appareils.find(y => y.mac === mac) || {}).ip6) || []).map(y => y.ip)].filter(Boolean))];
 
   const adresses = x => {
     if (!x.reseaux.length) return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('h2', {}, tr('Réseaux')), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau'))), h('p', { class: 'vide' }, tr('Aucun réseau. Reliez votre serveur DHCP dans Réglages, ou ajoutez vos réseaux à la main.')));
@@ -855,16 +874,18 @@ function pagePlanReseau(z, page) {
     const plages = r.plages.filter(p => !p[0].includes(':')).map(p => p.map(versNb)), dansPlage = n => plages.some(([a, b]) => n >= a && n <= b), hors = n => l < 31 && (n === debut || n === debut + taille - 1);
     pagePlan = Math.min(pagePlan, Math.ceil(taille / 256) - 1);
     const de = debut + pagePlan * 256, n = Math.min(256, taille), vide = i => ({ ip: versIp(i), nom: '', mac: '', noms: [], fiche: '' });
-    const premiere = () => { for (const permis of [i => !dansPlage(i), () => true]) for (let i = debut; i < debut + taille; i++) if (!hors(i) && !par.has(i) && permis(i)) return i; return null; };
-    return h('section', { class: 'carte' }, entete(r, ecrire && h('button', { onclick: () => { const i = premiere(); if (i === null) return avis(tr('Ce réseau n\'a plus d\'adresse libre'), true); pagePlan = Math.floor((i - debut) / 256); montrer(x); ouvrir(x, vide(i)); } }, tr('Première adresse libre'))),
+    const inconnues = x.adresses.filter(a => a.reseau === r.reseau && etatDe(a) === 'inconnue').length;
+    const detecter = async b => { b.disabled = true; b.textContent = tr('Détection…'); try { const v = await api('plan/ping', { reseau: r.reseau, debut: versIp(de) }); avis(pl(v.vus, tr('adresse répond'), tr('adresses répondent'))); relire(); } catch (e) { avis(e.message, true); b.disabled = false; b.textContent = tr('Détecter par ping'); } };
+    return h('section', { class: 'carte' }, entete(r, ecrire && h('button', { onclick: e => detecter(e.target) }, tr('Détecter par ping')), ecrire && h('button', { onclick: () => { if (!r.libre) return avis(tr('Ce réseau n\'a plus d\'adresse libre'), true); const i = versNb(r.libre); pagePlan = Math.floor((i - debut) / 256); montrer(x); ouvrir(x, vide(i)); } }, tr('Première adresse libre'))),
+      r.ping > 0 && h('p', { class: 'aide' }, tr`Dernière détection : ${quand(r.ping * 1000)}. ` + (inconnues ? tr`${pl(inconnues, tr('adresse inconnue répond'), tr('adresses inconnues répondent'))} : cliquez dessus pour les noter.` : tr('Toutes les adresses qui répondent sont connues.')) + ' ' + tr('Un appareil éteint, ou qui bloque le ping, n\'est pas détecté.')),
       taille > 256 && h('div', { class: 'barre' }, h('label', { for: 'g-page', class: 'ligne' }, tr('Adresses')), h('select', { id: 'g-page', class: 'court', onchange: e => { pagePlan = Number(e.target.value); montrer(x); } }, Array.from({ length: taille / 256 }, (_, i) => { const a = debut + i * 256; let c = 0; for (const k of par.keys()) if (k >= a && k < a + 256) c++; return h('option', { value: i, selected: i === pagePlan }, tr`${versIp(a)} à ${versIp(a + 255)}` + (c ? ` (${c})` : '')); }))),
       h('div', { class: 'grille-ip' }, Array.from({ length: n }, (_, k) => { const i = de + k, a = par.get(i), e = a ? etatDe(a) : hors(i) ? 'hors' : dansPlage(i) ? 'plage' : 'libre', t = hors(i) ? tr('Adresse du réseau ou de diffusion') : ETATS_PLAN[e];
-        const detail = [versIp(i), a && (a.nom || a.noms[0] || a.mac), t].filter(Boolean).join(' · '); return h('button', { class: 'ip ' + e, title: detail, 'aria-label': detail, disabled: hors(i) && !a, onclick: () => ouvrir(x, a || vide(i)) }, String(i % 256)); })),
-      h('div', { class: 'legende' }, Object.entries(ETATS_PLAN).map(([k, t]) => h('span', {}, h('i', { class: 'ip ' + k }), t))), occupees(x, x.adresses.filter(a => { const i = a.ip.includes(':') ? -1 : versNb(a.ip); return i >= de && i < de + n; })));
+        const detail = [versIp(i), a && (a.nom || a.noms[0] || a.mac), t, a && a.ping && e !== 'inconnue' && tr('répond au ping')].filter(Boolean).join(' · '); return h('button', { class: 'ip ' + e + (a && a.ping ? ' repond' : ''), title: detail, 'aria-label': detail, disabled: hors(i) && !a, onclick: () => ouvrir(x, a || vide(i)) }, String(i % 256)); })),
+      h('div', { class: 'legende' }, Object.entries(ETATS_PLAN).filter(([k]) => k !== 'inconnue' || r.ping).map(([k, t]) => h('span', {}, h('i', { class: 'ip ' + k }), t)), r.ping > 0 && h('span', {}, h('i', { class: 'ip repond' }), tr('Point vert : répond au ping'))), occupees(x, x.adresses.filter(a => { const i = a.ip.includes(':') ? -1 : versNb(a.ip); return i >= de && i < de + n; })));
   };
   const occupees = (x, l) => l.length ? h('details', { class: 'espace' }, h('summary', {}, tr('Voir la liste')), tableAdresses(x, l)) : '';
   const tableAdresses = (x, l) => h('div', { class: 'table' }, h('table', {}, h('thead', {}, h('tr', {}, [tr('Adresse'), tr('Nom'), tr('État'), ''].map(t => h('th', {}, t)))), h('tbody', {}, l.map(a => h('tr', {}, h('td', { class: 'mono' }, a.ip), h('td', {}, a.nom || a.noms.join(', '), a.conflit && h('div', { class: 'erreur' }, a.conflit)), h('td', {}, ETATS_PLAN[etatDe(a)]), h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': tr('Ouvrir ') + a.ip, onclick: () => ouvrir(x, a) }, tr('Ouvrir'))))))));
-  const liste6 = (x, r) => { const l = x.adresses.filter(a => a.ip.includes(':') && x.reseaux.filter(y => y.v === 6).find(y => a.reseau === y.reseau) === r); return h('section', { class: 'carte' }, entete(r), l.length ? tableAdresses(x, l) : h('p', { class: 'vide' }, tr('Aucune adresse connue dans ce réseau.'))); };
+  const liste6 = (x, r) => { const l = x.adresses.filter(a => a.reseau === r.reseau); return h('section', { class: 'carte' }, entete(r, ecrire && r.libre && h('button', { onclick: () => ouvrir(x, { ip: r.libre, nom: '', mac: '', noms: [], fiche: '' }) }, tr('Première adresse libre'))), l.length ? tableAdresses(x, l) : h('p', { class: 'vide' }, tr('Aucune adresse connue dans ce réseau.'))); };
   const editerReseau = (x, r) => boite(r ? tr('Modifier ') + r.reseau : tr('Ajouter un réseau'), [!r && h('p', { class: 'aide' }, tr('Pour les réseaux que votre DHCP ne sert pas : autre site, serveurs, équipements.')),
     r && r.dhcp ? h('p', { class: 'aide' }, tr('Ce réseau vient du DHCP. Son adresse et ses plages se changent dans « Réseaux et plages ».')) : champ('t-res', tr('Réseau'), r && r.reseau, tr('Exemple : 192.168.20.0/24'), true),
     champ('t-nom', tr('Nom'), r && r.nom), champ('t-site', tr('Site'), r && r.site, tr('Exemple : Lyon')), champ('t-vlan', tr('Numéro de VLAN'), r && r.vlan ? String(r.vlan) : ''), champ('t-pas', tr('Passerelle'), r && r.passerelle, null, true), champ('t-notes', tr('Notes'), r && r.notes)], tr('Enregistrer'), async () => {
@@ -874,24 +895,25 @@ function pagePlanReseau(z, page) {
 
   /* une ligne par appareil : fiches, et reservations d'appareils jamais vus */
   const appareils = x => {
-    const connues = new Set(x.fiches.map(f => f.mac).filter(Boolean)), l = [...x.fiches.map(f => ({ ...f, a: x.adresses.find(a => f.mac ? a.mac === f.mac : a.ip === f.ip) })),
-      ...x.adresses.filter(a => a.reserve && !a.ip.includes(':') && !connues.has(a.mac)).map(a => ({ id: '', mac: a.mac, nom: a.nom, nom_vu: '', ip: '', vu: a.ip, lieu: '', notes: '', fin: 0, debut: 0, connu: true, fabricant: '', a }))];
+    const connues = new Set(x.fiches.map(f => f.mac).filter(Boolean)), l = [...x.fiches.map(f => ({ ...f, a: x.adresses.find(a => f.mac ? a.mac === f.mac : a.ip === f.ip || a.ip === f.ip6) })),
+      ...x.adresses.filter(a => a.reserve && !a.ip.includes(':') && !connues.has(a.mac)).map(a => ({ id: '', mac: a.mac, nom: a.nom, nom_vu: '', ip: '', vu: a.ip, ip6: '', lieu: '', notes: '', fin: 0, debut: 0, connu: true, fabricant: '', a }))];
     const filtres = { tous: () => true, nouveaux: f => !f.connu, reserves: f => f.a && f.a.reserve, conflits: f => f.a && f.a.conflit }, combien = k => l.filter(filtres[k]).length;
     if (!combien(vuePlan)) vuePlan = 'tous';
     const connus = async ids => { try { await api('plan/connus', { ajouter: ids }); await charger(); } catch (e) { avis(e.message, true); } };
     const corps = h('tbody'), vide = t => corps.append(h('tr', {}, h('td', { colspan: 5, class: 'vide' }, t)));
-    const ligne = f => { const ip = f.ip || f.vu, r = reseauDe(x, ip), nom = f.nom || f.nom_vu || f.mac || ip; return h('tr', {},
+    const regle = baux && Object.values(baux.droits).some(Boolean), v6 = f => ipv6De(x, f.mac, f);
+    const ligne = f => { const six = v6(f), ip = f.ip || (f.vu.includes(':') ? '' : f.vu), r = reseauDe(x, ip || six[0]), nom = f.nom || f.nom_vu || f.mac || ip || six[0], bail = regle && f.mac && baux.appareils.find(y => y.mac === f.mac); return h('tr', {},
       h('td', {}, h('button', { class: 'lien nom', onclick: () => ouvrir(x, f.a || null, f) }, nom), !f.connu && h('span', { class: 'note' }, tr('Nouveau')), f.lieu && h('div', { class: 'aide' }, f.lieu)),
-      h('td', {}, h('span', { class: 'mono' }, ip), h('span', { class: 'aide' }, [r && (r.nom || r.reseau), f.a && (f.a.reserve ? tr('réservée') : f.a.fin ? tr('bail en cours') : '')].filter(Boolean).join(' · ')), f.a && f.a.conflit && h('div', { class: 'erreur' }, f.a.conflit)),
+      h('td', {}, ip && h('span', { class: 'mono' }, ip), six.map(i => h('span', { class: 'mono' }, i)), h('span', { class: 'aide entier' }, [r && (r.nom || r.reseau), f.a && (f.a.reserve ? tr('réservée') : f.a.fin ? tr('bail en cours') : '')].filter(Boolean).join(' · ')), f.a && f.a.conflit && h('div', { class: 'erreur' }, f.a.conflit)),
       h('td', { class: 'entier' }, h('span', { class: 'mono' }, f.mac), h('span', { class: 'aide' }, f.fabricant || (f.aleatoire ? tr('Adresse aléatoire') : ''))), h('td', { class: 'entier' }, f.fin ? vuLe(f.fin) : ''),
-      h('td', { class: 'actions' }, !f.connu && ecrire && h('button', { class: 'lien', 'aria-label': tr('Reconnaître ') + nom, onclick: () => connus([f.id]) }, tr('Reconnaître')))); };
-    const maj = () => { const t = f => f.nom || f.nom_vu || '~', m = l.filter(f => filtres[vuePlan](f) && garde(f.nom, f.nom_vu, f.mac, f.ip, f.vu, f.fabricant, f.lieu, f.notes)).sort((a, b) => a.connu - b.connu || t(a).localeCompare(t(b))); corps.replaceChildren(...m.slice(0, 500).map(ligne)); if (!m.length) vide(l.length ? tr('Aucun appareil ne correspond à cette recherche.') : tr('Aucun appareil.')); if (m.length > 500) vide(tr('Seuls les 500 premiers sont affichés : précisez la recherche.')); };
+      h('td', { class: 'actions' }, !f.connu && ecrire && h('button', { class: 'lien', 'aria-label': tr('Reconnaître ') + nom, onclick: () => connus([f.id]) }, tr('Reconnaître')), bail && !bail.reserve && !bail.ip6.some(y => y.reserve) && h('button', { class: 'lien', 'aria-label': tr('Réserver une adresse pour ') + nom, onclick: () => editerReservation(bail) }, tr('Réserver')))); };
+    const maj = () => { const t = f => f.nom || f.nom_vu || '~', m = l.filter(f => filtres[vuePlan](f) && garde(f.nom, f.nom_vu, f.mac, f.ip, f.vu, ...v6(f), f.fabricant, f.lieu, f.notes)).sort((a, b) => a.connu - b.connu || t(a).localeCompare(t(b))); corps.replaceChildren(...m.slice(0, 500).map(ligne)); if (!m.length) vide(l.length ? tr('Aucun appareil ne correspond à cette recherche.') : tr('Aucun appareil.')); if (m.length > 500) vide(tr('Seuls les 500 premiers sont affichés : précisez la recherche.')); };
     maj();
     const nouveaux = l.filter(f => !f.connu);
     return [admin() && !x.type && !x.erreur && h('section', { class: 'carte' }, h('p', {}, tr('En reliant votre serveur DHCP, vous verrez ici les appareils connectés et leurs réservations. Ils porteront aussi leur nom dans les statistiques.')), relierDhcpBouton()),
-      h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche(tr('Chercher un nom, une adresse, un fabricant ou un lieu'), maj), h('span', { class: 'fin' }, plus(tr('Appareils'), baux && Object.values(baux.droits).some(Boolean) && h('button', { onclick: () => editerReservation() }, tr('Ajouter une réservation')), ecrire && nouveaux.length > 1 && h('button', { onclick: () => connus(nouveaux.map(f => f.id)) }, tr('Tout reconnaître'))),
-        ecrire && h('button', { class: 'principal', onclick: () => ouvrir(x, { ip: '', mac: '', nom: '', noms: [], fiche: '' }) }, tr('Ajouter un appareil')))),
-        h('div', { class: 'choix', role: 'group', 'aria-label': tr('Filtrer') }, [['tous', tr('Tous')], ['nouveaux', tr('Nouveaux')], ['reserves', tr('Réservés')], ['conflits', tr('Conflits')]].filter(([k]) => k === 'tous' || combien(k)).map(([k, t]) => h('button', { 'aria-pressed': String(vuePlan === k), onclick: () => { vuePlan = k; montrer(x); } }, `${t} (${nb(combien(k))})`))),
+      h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche(tr('Chercher un nom, une adresse, un fabricant ou un lieu'), maj), h('span', { class: 'fin' }, regle && h('button', { class: 'principal', onclick: () => editerReservation() }, tr('Ajouter une réservation')),
+        ecrire && h('button', { onclick: () => ouvrir(x, { ip: '', mac: '', nom: '', noms: [], fiche: '' }) }, tr('Appareil avec IP fixe')))),
+        h('div', { class: 'choix', role: 'group', 'aria-label': tr('Filtrer') }, [['tous', tr('Tous')], ['nouveaux', tr('Nouveaux')], ['reserves', tr('Réservés')], ['conflits', tr('Conflits')]].filter(([k]) => k === 'tous' || combien(k)).map(([k, t]) => h('button', { 'aria-pressed': String(vuePlan === k), onclick: () => { vuePlan = k; montrer(x); } }, `${t} (${nb(combien(k))})`)), vuePlan === 'nouveaux' && ecrire && nouveaux.length > 1 && h('button', { class: 'lien', onclick: () => connus(nouveaux.map(f => f.id)) }, tr('Tout reconnaître'))),
         h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Appareil'), tr('Adresse IP'), tr('Adresse MAC'), tr('Dernière apparition'), ''].map(t => h('th', {}, t)))), corps)),
         h('details', { class: 'espace aide' }, h('summary', {}, tr('Comment lire cette liste')), h('p', { class: 'espace' }, tr('« Nouveau » : votre DHCP n\'avait encore jamais vu cette adresse MAC. Un téléphone peut revenir avec une autre adresse aléatoire, et paraître nouveau. Un appareil sans nom, lieu ni notes est oublié 180 jours après sa dernière apparition.'))))];
   };
@@ -936,7 +958,7 @@ function chercherPartout() {
   if (q.length < 2) return z.replaceChildren();
   const a = (...t) => t.join(' ').toLowerCase().includes(q), r = [], ajouter = (titre, detail, page, f) => r.push(h('button', { type: 'button', onclick: () => { $('#chercher').value = ''; z.replaceChildren(); aller(page); if (f !== undefined) { filtre = f; dessiner(); } } }, h('b', {}, titre), h('span', { class: 'aide' }, detail)));
   if (voit('noms')) for (const n of D.noms) if (r.length < 6 && a(n.nom, ...n.a, ...n.aaaa)) ajouter(n.nom, tr('Nom local') + ' · ' + [...n.a, ...n.aaaa].join(', '), 'noms', n.nom);
-  if (annuaire) { let k = 0; for (const f of [...annuaire.fiches, ...annuaire.adresses.filter(y => y.reserve && !annuaire.fiches.some(z => z.mac === y.mac))]) if (k < 5 && a(f.nom, f.nom_vu, f.mac, f.ip, f.vu, f.lieu, f.notes)) { k++; ajouter(f.nom || f.nom_vu || f.mac, tr('Appareil') + ' · ' + (f.ip || f.vu), 'dhcp', f.mac || f.ip); } }
+  if (annuaire) { let k = 0; for (const f of [...annuaire.fiches, ...annuaire.adresses.filter(y => y.reserve && !annuaire.fiches.some(z => z.mac === y.mac))]) if (k < 5 && a(f.nom, f.nom_vu, f.mac, f.ip, f.ip6, f.vu, f.lieu, f.notes)) { k++; ajouter(f.nom || f.nom_vu || f.mac, tr('Appareil') + ' · ' + (f.ip || f.vu), 'dhcp', f.mac || f.ip); } }
   if (voit('blacklist')) for (const d of [...D.bloques, ...D.exceptions]) if (r.length < 14 && a(d)) ajouter(d, D.bloques.includes(d) ? tr('Bloqué à la main') : tr('Exception'), 'domaines');
   if (voit('zones')) for (const y of D.zones) if (r.length < 14 && a(y.nom, y.reseau || '')) ajouter(y.reseau || y.nom, tr('Redirection'), 'zones');
   if (voit('tester') && /^[\w.:-]+$/.test(q)) r.push(h('button', { type: 'button', onclick: () => { $('#chercher').value = ''; z.replaceChildren(); essai = q; aller('tester'); } }, h('b', {}, tr`Tester « ${q} »`), h('span', { class: 'aide' }, tr('Demander la réponse à chaque serveur'))));
@@ -975,18 +997,19 @@ const VUES = {
       h('div', { class: 'table' }, table)), carteNomsAuto(autos)];
   },
   inverse() {
-    const ptr = D.ptr.filter(p => !p.auto);
-    const corps = h('tbody');
+    const ptr = D.ptr.filter(p => !p.auto), groupes = new Map();
+    for (const p of ptr) { const k = p.nom.toLowerCase(), g = groupes.get(k) || { nom: p.nom, ips: [], alertes: [] }; g.ips.push(p.ip); if (p.alerte) g.alertes.push(`${p.ip} : ${p.alerte}`); groupes.set(k, g); }
+    const corps = h('tbody'), adressesDe = (g, six) => h('td', {}, g.ips.filter(i => i.includes(':') === six).map(i => h('span', { class: 'mono' }, i)));
     const maj = () => {
-      const l = ptr.filter(p => garde(p.ip, p.nom));
-      corps.replaceChildren(...l.map(p => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, p.ip)), h('td', {}, h('span', { class: 'mono' }, p.nom), p.alerte && h('span', { class: 'note' }, tr('À vérifier : ') + p.alerte)),
-        h('td', { class: 'actions' }, peut('inverse') && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + p.ip, onclick: () => editerPtr({ ip: p.ip, nom: p.nom }) }, tr('Modifier')),
-          peut('inverse') && h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + p.ip, onclick: () => confirmer(tr`Supprimer ${p.ip} → ${p.nom} ?`, tr('Cette adresse ne renverra plus ce nom.'), tr('Supprimer'), 'ptr', { ancien: { ip: p.ip, nom: p.nom } }, tr('Résolution inverse supprimée')) }, tr('Supprimer'))))));
-      if (!l.length) corps.append(h('tr', {}, h('td', { colspan: 3, class: 'vide' }, tr('Aucune ligne à afficher.'))));
+      const l = [...groupes.values()].filter(g => garde(g.nom, ...g.ips)).sort((a, b) => a.nom.localeCompare(b.nom));
+      corps.replaceChildren(...l.map(g => h('tr', {}, h('td', {}, h('span', { class: 'mono' }, g.nom), g.alertes.map(a => h('div', {}, h('span', { class: 'note' }, tr('À vérifier : ') + a)))), adressesDe(g, false), adressesDe(g, true),
+        h('td', { class: 'actions' }, peut('inverse') && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + g.nom, onclick: () => editerPtr(g) }, tr('Modifier')),
+          peut('inverse') && h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + g.nom, onclick: () => confirmer(tr`Supprimer la résolution inverse de ${g.nom} ?`, g.ips.length > 1 ? tr`Ces adresses ne renverront plus ce nom : ${g.ips.join(', ')}.` : tr('Cette adresse ne renverra plus ce nom.'), tr('Supprimer'), 'ptr', { ancien: { nom: g.nom, ips: g.ips } }, tr('Résolution inverse supprimée')) }, tr('Supprimer'))))));
+      if (!l.length) corps.append(h('tr', {}, h('td', { colspan: 4, class: 'vide' }, tr('Aucune ligne à afficher.'))));
     };
     maj();
     return h('section', { class: 'carte' }, h('div', { class: 'barre' }, recherche(tr('Chercher une adresse ou un nom'), maj), peut('inverse') && h('button', { class: 'principal fin', onclick: () => editerPtr() }, tr('Ajouter'))),
-      h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Adresse IP'), tr('Nom renvoyé'), ''].map(t => h('th', {}, t)))), corps)));
+      h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Nom renvoyé'), 'IPv4', 'IPv6', ''].map(t => h('th', {}, t)))), corps)));
   },
   dhcp() {
     if (voit('plan')) return pagePlanReseau(h('div', {}, h('section', { class: 'carte' }, h('p', { class: 'aide' }, tr('Lecture du réseau…')))), 'appareils');
@@ -1113,6 +1136,7 @@ const VUES = {
   droits() { return [admin() && VUES.utilisateurs(), voit('reseaux') && VUES.reseaux()].flat(); },
   plages() { return pagePlages(h('div', {}, h('section', { class: 'carte' }, h('p', { class: 'aide' }, tr('Lecture du serveur DHCP…'))))); },
   accueil() { return pageAccueil(); },
+  essai() { return VUES.tester(); },              // la meme page, aussi dans Blocage
   tester() {
     const z = h('input', { type: 'text', class: 'mono', value: essai, placeholder: tr('Nom ou adresse IP'), 'aria-label': tr('Nom ou adresse IP'), autocomplete: 'off', spellcheck: 'false' });
     const res = h('div');
