@@ -200,6 +200,7 @@ const EN = {
   "Choisissez la version à garder avant toute modification. ": "Choose the version to keep before making any change. ",
   "Choisissez le fichier du certificat": "Choose the certificate file",
   "Choisissez un fichier": "Choose a file",
+  "Cliquez sur un réseau pour afficher ses adresses.": "Click a network to show its addresses.",
   "Clé privée (PEM, KEY)": "Private key (PEM, KEY)",
   "Code du fournisseur": "Provider code",
   "Commande copiée": "Command copied",
@@ -324,6 +325,7 @@ const EN = {
   "Gratuit et renouvelé tout seul. Pour prouver que {0} est à vous, l'interface crée un enregistrement temporaire dans votre DNS public. Rien n'est ouvert vers Internet.": "Free and renewed automatically. To prove that {0} is yours, the interface creates a temporary record in your public DNS. Nothing is opened to the Internet.",
   "HTTPS=oui est réglé dans .env : l'interface est déjà derrière un proxy HTTPS. Vous n'avez alors pas besoin de cette page.": "HTTPS=oui is set in .env: the interface is already behind an HTTPS proxy. You do not need this page.",
   "Historique": "History",
+  "Hors DHCP": "Not in DHCP",
   "ISC dhcpd, en lecture seulement": "ISC dhcpd, read only",
   "Identifiant IPv6 (DUID)": "IPv6 identifier (DUID)",
   "Ignoré": "Ignored",
@@ -762,6 +764,7 @@ const EN = {
   "Variables": "Variables",
   "Version": "Version",
   "Version du ": "Version of ",
+  "Version inconnue : mettez à jour l'agent avec la commande ci-dessous.": "Unknown version: update the agent with the command below.",
   "Version installée : {0}. ": "Installed version: {0}. ",
   "Version restaurée": "Version restored",
   "Vide : ceux du réglage général de Kea.": "Empty: those of Kea's general settings.",
@@ -933,8 +936,7 @@ const EN = {
   "Échecs de {0} par appareil": "Failures of {0} by device",
   "Échecs non relevés sur {0} : mettez son agent à jour avec la commande de la page Réglages.": "Failures not collected on {0}: update its agent with the command on the Settings page.",
   "Éditer le fichier": "Edit the file",
-  "État": "Status",
-  "à jour": "up to date"
+  "État": "Status"
 };
 
 /* Messages du serveur (app/*.py) et des agents (server/) */

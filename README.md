@@ -154,6 +154,7 @@ Vous obtenez :
 
 - la liste des réservations et des baux en cours, avec un bouton pour créer un nom local ;
 - le nom des appareils dans les statistiques ;
+- la version de Kea, dans Réglages > Serveurs ;
 - des alertes : adresse réservée mais aussi donnée dans une plage dynamique, nom local vers une adresse dynamique, serveur DNS annoncé par le DHCP mais non géré ici, ou l'inverse.
 
 La liste des appareils est lue à chaque affichage et n'est pas enregistrée par l'interface. Les secrets de la configuration DHCP sont masqués avant l'envoi. Les adresses IPv6 d'un appareil sont rattachées à son adresse IPv4 grâce à son adresse MAC, quand son identifiant DHCPv6 la contient. Les appareils qui choisissent seuls leur adresse IPv6 (SLAAC) n'y figurent pas.
@@ -350,7 +351,7 @@ Vos réglages (`.env`) et vos données sont conservés.
 > [!WARNING]
 > **À partir de la version 2026.12.9, l'agent a changé.** Relancez ensuite la commande de Réglages > Serveurs sur **chaque serveur Unbound**. L'agent a de nouveau changé dans la 2026.12.11, pour corriger une faille : si vous venez d'une version plus ancienne que celle-ci, relancez la commande, même si vous l'aviez déjà fait pour la 2026.12.9.
 
-L'agent change de nouveau avec le réveil à distance. Sans la nouvelle version de l'agent, tout le reste continue de marcher.
+L'agent change de nouveau avec le réveil à distance, puis, sur le serveur DHCP, pour afficher la version de Kea. Sans la nouvelle version de l'agent, tout le reste continue de marcher.
 
 Depuis la 2026.12.13, vous n'avez plus à vous en souvenir : `install.sh` et l'interface indiquent les serveurs dont l'agent n'est pas à jour, avec la commande à lancer. Le serveur DHCP est vérifié aussi.
 

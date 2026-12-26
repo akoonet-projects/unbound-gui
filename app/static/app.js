@@ -389,6 +389,7 @@ function relancerDhcp(x, secours, redemarrer) {
 const boutonsDhcp = (x, secours, marche) => peut('serveurs') && [
   marche && h('button', { class: 'lien', 'aria-label': tr('Recharger le serveur DHCP') + (secours ? tr(' de secours') : ''), onclick: () => relancerDhcp(x, secours, false) }, tr('Recharger')),
   h('button', { class: 'lien', 'aria-label': tr('Redémarrer le serveur DHCP') + (secours ? tr(' de secours') : ''), onclick: () => relancerDhcp(x, secours, true) }, tr('Redémarrer'))];
+const versionKea = v => v ? 'Kea ' + v : ['Kea', h('div', { class: 'aide' }, tr('Version inconnue : mettez à jour l\'agent avec la commande ci-dessous.'))];
 function carteSecours(x) {
   const s = x.secours, titre = s && h('div', { class: 'barre serre' }, h('h2', { class: 'mono' }, s.hote), h('span', { class: 'note public' }, tr('Secours')), h('span', { class: 'fin' }, plus(s.hote, boutonsDhcp(x, true, !s.erreur), admin() && h('button', { class: 'lien danger', 'aria-label': tr('Retirer le serveur de secours'), onclick: () => retirerSecours(s) }, tr('Retirer')))));
   if (!s) return x.reglable && h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Serveur de secours')), h('span', { class: 'aide' }, tr('Un second serveur Kea prend le relais si celui-ci s\'arrête.'))), h('button', { class: 'fin', onclick: ajouterSecours }, tr('Ajouter un serveur de secours'))));
@@ -396,6 +397,7 @@ function carteSecours(x) {
     admin() && !s.erreur && h('button', { class: 'principal', onclick: activerSecours }, tr('Activer le secours')), commandeDhcp(x, s.erreur));
   const [classe, mot] = s.niveau === 'ok' && s.a_jour === false ? ['', tr('À recopier')] : NIVEAUX[s.niveau];
   return h('section', { class: 'carte' }, titre, h('p', {}, h('span', { class: 'note ' + classe }, mot), ' ', s.texte), s.erreur && h('p', { class: 'erreur' }, s.erreur),
+    !s.erreur && h('dl', {}, h('dt', {}, tr('Logiciel')), h('dd', {}, versionKea(s.kea))),
     s.a_jour !== null && h('p', { class: 'aide' }, s.a_jour ? tr('Réseaux et réservations identiques sur les deux serveurs.') : tr('Réseaux ou réservations différents du serveur principal.')),
     admin() && s.a_jour === false && h('button', { class: 'principal', onclick: e => agirSecours('recopier', {}, tr('Le secours est à jour'), tr('Copie…'))(e.target).catch(y => avis(y.message, true)) }, tr('Recopier maintenant')),
     admin() && s.erreur_principal && s.lu_ici && h('button', { onclick: promouvoirSecours }, tr('En faire le serveur principal')), commandeDhcp(x, s.erreur));
@@ -409,7 +411,7 @@ function carteDhcp() {
     if (!x.serveur) return z.replaceChildren(h('section', { class: 'carte' }, h('p', {}, admin() ? tr('Aucun serveur DHCP relié. En reliant le vôtre, vous verrez les appareils du réseau et leurs réservations dans Réseau.') : tr('Aucun serveur DHCP relié.')), admin() && relierDhcpBouton()));
     const principal = h('section', { class: 'carte' }, h('div', { class: 'barre serre' }, h('h2', { class: 'mono' }, x.serveur.hote), x.secours && h('span', { class: 'note public' }, tr('Principal')),
       h('span', { class: 'fin' }, plus(x.serveur.hote, boutonsDhcp(x, false, kea && !panne), admin() && !x.secours && h('button', { class: 'lien', 'aria-label': tr('Modifier le serveur DHCP'), onclick: () => relierDhcp(x.serveur) }, tr('Modifier')), admin() && !x.secours && h('button', { class: 'lien danger', 'aria-label': tr('Retirer le serveur DHCP'), onclick: retirer }, tr('Retirer'))))),
-      panne ? h('p', { class: 'erreur' }, panne) : h('dl', {}, h('dt', {}, tr('Logiciel')), h('dd', {}, x.type === 'kea' ? 'Kea' : tr('ISC dhcpd, en lecture seulement')),
+      panne ? h('p', { class: 'erreur' }, panne) : h('dl', {}, h('dt', {}, tr('Logiciel')), h('dd', {}, x.type === 'kea' ? versionKea(x.kea) : tr('ISC dhcpd, en lecture seulement')),
         !kea && [h('dt', {}, tr('Réseaux')), h('dd', {}, x.reseaux.length ? x.reseaux.map(r => h('div', {}, h('span', { class: 'mono' }, r.reseau), h('span', { class: 'aide' }, r.plages.length ? tr(' : ') + r.plages.map(p => p[0] === p[1] ? p[0] : tr`${p[0]} à ${p[1]}`).join(', ') : tr(' : aucune plage')))) : tr('aucun'))],
         h('dt', {}, tr('Appareils')), h('dd', {}, nb(x.appareils.length))),
       commandeDhcp(x, panne && !(x.secours && x.secours.lu_ici)));
@@ -861,12 +863,13 @@ function pagePlanReseau(z, page) {
   const adresses = x => {
     if (!x.reseaux.length) return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('h2', {}, tr('Réseaux')), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau hors DHCP'))), h('p', { class: 'vide' }, tr('Aucun réseau. Reliez votre serveur DHCP dans Réglages, ou ajoutez vos réseaux à la main.')));
     const r = x.reseaux.find(y => y.reseau === reseauPlan) || x.reseaux[0], corps = h('tbody');
-    const maj = () => corps.replaceChildren(...x.reseaux.filter(y => garde(y.reseau, y.nom, y.site, String(y.vlan || ''))).map(y => h('tr', { class: y === r ? 'choisi' : '' },
-      h('td', { class: 'entier' }, h('button', { class: 'lien mono', 'aria-pressed': String(y === r), onclick: () => { reseauPlan = y.reseau; pagePlan = 0; montrer(x); } }, y.reseau)), h('td', {}, y.nom, y.vlan ? h('div', {}, h('span', { class: 'note public' }, 'VLAN ' + y.vlan)) : ''), h('td', {}, y.site), h('td', {}, y.v === 4 ? tr`${nb(y.pris)} sur ${nb(2 ** (32 - y.reseau.split('/')[1]) - 2)}` : pl(y.pris, tr('adresse connue'), tr('adresses connues'))),
+    const choisir = y => { reseauPlan = y.reseau; pagePlan = 0; montrer(x); }, horsDhcp = y => x.type && !x.erreur && !y.dhcp;      // DHCP muet : on ne sait pas
+    const maj = () => corps.replaceChildren(...x.reseaux.filter(y => garde(y.reseau, y.nom, y.site, String(y.vlan || ''))).map(y => h('tr', { class: 'choix-ligne' + (y === r ? ' choisi' : ''), onclick: e => { if (!e.target.closest('button')) choisir(y); } },
+      h('td', { class: 'entier' }, h('button', { class: 'lien mono', 'aria-pressed': String(y === r), onclick: () => choisir(y) }, y.reseau)), h('td', {}, y.nom, (y.vlan || horsDhcp(y)) && h('div', { class: 'notes' }, y.vlan && h('span', { class: 'note public' }, 'VLAN ' + y.vlan), horsDhcp(y) && h('span', { class: 'note neutre' }, tr('Hors DHCP')))), h('td', {}, y.site), h('td', {}, y.v === 4 ? tr`${nb(y.pris)} sur ${nb(2 ** (32 - y.reseau.split('/')[1]) - 2)}` : pl(y.pris, tr('adresse connue'), tr('adresses connues'))),
       h('td', { class: 'actions' }, ecrire && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + y.reseau, onclick: () => editerReseau(x, y) }, tr('Modifier')), ecrire && !y.dhcp && h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + y.reseau, onclick: () => boite(tr`Supprimer ${y.reseau} ?`, h('p', {}, tr('Le réseau quitte le plan. Les fiches des appareils sont gardées.')), tr('Supprimer'), async () => { await api('plan/reseau', { ancien: y.reseau, supprimer: true }); relire(); }, true) }, tr('Supprimer'))))));
     maj();
     return [h('section', { class: 'carte' }, h('div', { class: 'barre' }, x.reseaux.length > 6 ? recherche(tr('Chercher un réseau, un site ou un VLAN'), maj) : h('h2', {}, tr('Réseaux')), h('span', { class: 'aide' }, pl(x.reseaux.length, tr('réseau'), tr('réseaux'))), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau hors DHCP'))),
-      h('div', { class: 'table defile' }, h('table', {}, h('thead', {}, h('tr', {}, [tr('Réseau'), tr('Nom'), tr('Site'), tr('Adresses prises'), ''].map(t => h('th', {}, t)))), corps))), r.v === 4 ? grille(x, r) : liste6(x, r)];
+      h('p', { class: 'aide' }, tr('Cliquez sur un réseau pour afficher ses adresses.')), h('div', { class: 'table defile' }, h('table', {}, h('thead', {}, h('tr', {}, [tr('Réseau'), tr('Nom'), tr('Site'), tr('Adresses prises'), ''].map(t => h('th', {}, t)))), corps))), r.v === 4 ? grille(x, r) : liste6(x, r)];
   };
   const entete = (r, ...fin) => h('div', { class: 'barre' }, h('div', {}, h('h2', {}, r.nom || r.reseau), h('span', { class: 'aide' }, [r.nom && r.reseau, r.site, r.passerelle && tr('Passerelle ') + r.passerelle, r.notes].filter(Boolean).join(' · '))), h('span', { class: 'fin' }, fin));
   const grille = (x, r) => {
@@ -1270,7 +1273,7 @@ function dessiner() {
   if (!VUES[onglet] || !ouverte(onglet)) onglet = 'accueil';
   $('#compte').textContent = D.moi.nom;
   document.body.dataset.onglet = onglet;      // donne sa couleur a la rubrique
-  $('#etat-serveurs').replaceChildren(...D.serveurs.map(s => h('span', { class: 'serveur' + (!s.ok ? ' ko' : D.ecart ? ' ecart' : ''), title: s.erreur }, h('b', {}, s.nom), s.ok ? (D.ecart ? tr('différent') : tr('à jour')) : tr('injoignable'))));
+  $('#etat-serveurs').replaceChildren(...D.serveurs.filter(s => D.ecart || !s.ok).map(s => h('span', { class: 'serveur' + (!s.ok ? ' ko' : D.ecart ? ' ecart' : ''), title: s.erreur }, h('b', {}, s.nom), s.ok ? tr('différent') : tr('injoignable'))));
   bandeauPause();
   // Menu construit une seule fois, pour ne pas perdre le focus du clavier
   if (!$('#onglets').childElementCount) $('#onglets').append(...MENU.map(([k, t, pages]) => h('button', { 'data-rubrique': k, onclick: () => aller(pages.find(p => ouverte(p[0]))[0]) }, h('span', { class: 'icone ' + k }), h('span', {}, t), h('span', { class: 'compte' }))));

@@ -109,6 +109,7 @@ debut = time.monotonic()
 post('dhcp/secours/activer')
 print(f'Secours actif en {time.monotonic() - debut:.0f} s')
 x = lire()
+assert x['kea'] == x['secours']['kea'] and x['kea'].startswith(('2.', '3.')), x
 assert x['secours']['niveau'] == 'ok' and x['secours']['a_jour'] and x['secours']['lie'] and x['reglable'], x['secours']
 assert '// Configuration ecrite a la main' in conf('pri') and '"lan0"' in conf('sec') and '192.168.1.50' in conf('sec') and '// Kea tout juste installe' in conf('sec')
 for v in VERSIONS:

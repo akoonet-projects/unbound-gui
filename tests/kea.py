@@ -20,9 +20,12 @@ def post(chemin, attendu=200, **corps):
     return r.json
 
 
+VERSION = subprocess.run(['kea-dhcp4', '-v'], capture_output=True, text=True).stdout.split()[0]
+
+
 def lire():
     x = c.get('/api/dhcp').json
-    assert not x['erreur'] and x['type'] == 'kea' and len(x['droits']) == 2 and all(x['droits'].values()), x
+    assert not x['erreur'] and x['type'] == 'kea' and len(x['droits']) == 2 and all(x['droits'].values()) and x['kea'] == VERSION, x
     return x
 
 

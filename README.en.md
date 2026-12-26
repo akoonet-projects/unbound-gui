@@ -154,6 +154,7 @@ You get:
 
 - the list of reservations and current leases, with a button to create a local name;
 - device names in the statistics;
+- the Kea version, in Settings > Servers;
 - warnings: a reserved address that is also inside a dynamic range, a local name pointing to a dynamic address, a DNS server announced by DHCP but not managed here, or the reverse.
 
 The device list is read each time it is shown and is not stored by the interface. Secrets in the DHCP configuration are masked before being sent. A device's IPv6 addresses are attached to its IPv4 address through its MAC address, when its DHCPv6 identifier contains it. Devices that pick their own IPv6 address (SLAAC) are not listed.
@@ -350,7 +351,7 @@ Your settings (`.env`) and data are kept.
 > [!WARNING]
 > **The agent has changed since version 2026.12.9.** Then run the command from Settings > Servers again on **each Unbound server**. The agent changed again in 2026.12.11, to fix a security flaw: if you are coming from a version older than that one, run the command again, even if you already did so for 2026.12.9.
 
-The agent changes again with device wake-up. Without the new agent, everything else keeps working.
+The agent changes again with device wake-up, then, on the DHCP server, to show the Kea version. Without the new agent, everything else keeps working.
 
 Since 2026.12.13, you no longer have to remember this: `install.sh` and the interface name the servers whose agent is out of date, with the command to run. The DHCP server is checked too.
 

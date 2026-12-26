@@ -19,7 +19,7 @@ textarea{font-family:var(--mono);font-size:13px;line-height:1.55;resize:vertical
 label{display:block;font-weight:600;margin:14px 0 4px}label.case{font-weight:400;display:flex;gap:9px;align-items:flex-start}label.case input{margin-top:5px;accent-color:var(--accent)}
 a{color:var(--accent)}.aide{color:var(--doux);font-size:14px}.erreur{color:var(--ko);margin-top:10px}.mono{font-family:var(--mono);font-size:13.5px}
 header{display:flex;align-items:center;gap:10px 14px;padding:14px 28px;background:#0f6c7f;color:#fff;flex-wrap:wrap}
-h1{display:flex;align-items:center;gap:10px}
+h1{display:flex;align-items:center;gap:10px}header h1{white-space:nowrap}#etat-serveurs:empty{display:none}
 header button{background:#ffffff1f;border-color:#ffffff80;color:#fff}header button:hover{background:#fff;border-color:#fff;color:#0f6c7f}
 #etat-serveurs{display:flex;gap:8px;flex:0 1 auto;flex-wrap:wrap;margin-left:10px}
 .serveur{display:inline-flex;align-items:center;gap:7px;border-radius:7px;padding:4px 11px;background:var(--ok-pale);color:var(--ok);font-size:14px}
@@ -77,7 +77,7 @@ td.actions button+button,.serre .fin button+button{margin-left:10px}td.actions{p
 .groupe th{color:var(--encre)}.groupe .aide{font-weight:400;margin:0 8px}tbody:has(.groupe)+tbody .groupe th,tbody:has(.groupe)+tbody .groupe td{border-top:1px solid var(--trait)}
 .pli{border:0;background:none;padding:2px 4px;font-weight:600;font-size:15px}.pli::before{content:"";display:inline-block;width:0;height:0;border:5px solid transparent;border-left-color:currentColor;border-right:0;margin-right:9px}.pli[aria-expanded=true]::before{transform:rotate(90deg)}
 @media(max-width:760px){.groupe th{display:block;padding:7px 6px}.noms tr.groupe{padding:0 0 6px;background:var(--accent-pale)}}
-ul{margin:6px 0 0;padding-left:20px}li{margin:4px 0}p.note{display:block;padding:8px 12px}
+ul{margin:6px 0 0;padding-left:20px}li{margin:4px 0}.note.neutre{background:#e6edef;color:var(--doux);white-space:nowrap}p.note{display:block;padding:8px 12px}
 .carte>button.principal{margin-top:4px}
 .pays{margin-top:22px}.barres.large>div{grid-template-columns:170px 1fr;padding:6px 0}.barres .exemples{grid-column:2;overflow-wrap:anywhere;margin-top:-6px}.pays .barres+.aide{margin-top:12px}@media(max-width:760px){.barres.large>div{grid-template-columns:1fr}.barres .exemples{grid-column:1}}
 .entier{white-space:nowrap}
@@ -101,7 +101,7 @@ dialog.large{width:min(860px,calc(100vw - 32px))}.colonnes.serrees{gap:0 22px}.c
 .ip.reserve{background:#6d3fc0;border-color:#6d3fc0;color:#fff}.ip.bail{background:#d9c8f7;border-color:#b99bea;color:#3f1f7d}.ip.fixe{background:#cfe9ef;border-color:#8cc4d1;color:#0b4a57}.ip.passerelle{background:#14282f;border-color:#14282f;color:#fff}
 .ip.conflit{background:var(--ko);border-color:var(--ko);color:#fff}.ip.plage{border-style:dashed;border-color:#b99bea}.ip.hors{border-color:transparent;background:#f3f6f7;color:#a9b6bb}button.ip:not(:disabled):hover{outline:2px solid var(--accent)}
 .ip.inconnue{background:#ffe3b0;border-color:#d98a00;color:#6b4300}.ip.repond{position:relative}.ip.repond::after{content:'';position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:#1f9d55;box-shadow:0 0 0 1.5px #fff}
-i.ip{display:inline-block;width:18px;height:14px;padding:0;margin-right:6px;vertical-align:-2px}.legende:has(i.ip){margin-top:14px;flex-wrap:wrap}.defile{max-height:330px;overflow:auto}tr.choisi{background:var(--accent-pale)}tr.choisi button.lien.mono{font-weight:600}.entier .aide{display:block}
+i.ip{display:inline-block;width:18px;height:14px;padding:0;margin-right:6px;vertical-align:-2px}.legende:has(i.ip){margin-top:14px;flex-wrap:wrap}.defile{max-height:330px;overflow:auto}tr.choix-ligne{cursor:pointer}tr.choix-ligne:hover{background:var(--fond)}tr.choix-ligne.choisi{background:var(--accent-pale)}.notes{display:flex;flex-wrap:wrap;gap:4px}tr.choisi button.lien.mono{font-weight:600}.entier .aide{display:block}
 .entier button.mono{white-space:nowrap}
 .icone.accueil{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 11 12 4l8 7'/%3E%3Cpath d='M6 10v10h12V10'/%3E%3C/svg%3E")}
 .icone.reseau{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='5' rx='1'/%3E%3Crect x='3' y='16' width='6' height='5' rx='1'/%3E%3Crect x='15' y='16' width='6' height='5' rx='1'/%3E%3Cpath d='M12 8v4M6 16v-4h12v4'/%3E%3C/svg%3E")}

@@ -2217,6 +2217,7 @@ def lire_les_deux(s, s2, r):
     etat, erreur2 = second.result()
     x = r['secours'] = {**s2, 'erreur': erreur2, 'niveau': 'attente', 'texte': '', 'a_jour': None, 'lu_ici': False, 'erreur_principal': erreur}
     autre = json.loads(etat) if etat else None
+    x['kea'] = version_kea(autre)
     if s2['lie']:
         x.update(H.liaison(json.loads(texte) if texte.startswith('{') else None, autre))
         if erreur and autre:
@@ -2225,6 +2226,12 @@ def lire_les_deux(s, s2, r):
     if not texte:
         raise Injoignable(erreur)
     return texte, autre
+
+
+def version_kea(x):
+    """Vide si l'agent, plus ancien, ne la donne pas."""
+    v = (x or {}).get('kea')
+    return v if isinstance(v, str) and re.fullmatch(r'[0-9.]{1,20}', v) else ''
 
 
 def interpreter_dhcp(texte):
@@ -2244,7 +2251,7 @@ def interpreter_dhcp(texte):
 def dhcp():
     """Lu a chaque demande : ni les baux ni la configuration ne sont enregistres ici."""
     s, s2 = lire_json('dhcp.json', None), lire_json('dhcp_secours.json', None)
-    r = {'serveur': s, 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': [], 'interfaces': [], 'reglable': False, 'dns_geres': [], 'relais': [], 'secours': None, 'occupation': [], 'libres': []}
+    r = {'serveur': s, 'kea': '', 'commande': commande('setup-dhcp.sh') if g.moi['role'] == 'admin' else '', 'erreur': '', 'appareils': [], 'alertes': [], 'type': '', 'notes': [], 'droits': {}, 'reseaux': [], 'interfaces': [], 'reglable': False, 'dns_geres': [], 'relais': [], 'secours': None, 'occupation': [], 'libres': []}
     if not s:
         return jsonify(r)
     try:
@@ -2255,6 +2262,7 @@ def dhcp():
         r['appareils'] = H.appareils(c, baux)
         r['occupation'] = H.occupation(c, baux, [v for v, d in brut['versions'].items() if d.get('note')] if r['type'] == 'kea' else ())
         if r['type'] == 'kea':
+            r['kea'] = '' if r['secours'] and r['secours']['lu_ici'] else version_kea(brut)
             r['reseaux'], r['interfaces'] = H.reseaux_kea(brut), brut.get('interfaces', [])
             notes = inventaire()['reseaux']
             for x in r['reseaux']:
