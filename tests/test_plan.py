@@ -150,6 +150,44 @@ def test_reseaux_refuses(reseau, x):
     assert post(c, j, 'plan/reseau', **x).status_code == 409
 
 
+def test_lieu_en_ipv4_et_ipv6(reseau):
+    c, j = ouvrir()
+    lieu = {'nom': 'Serveurs', 'site': 'Lyon', 'reseau': '10.5.0.0/24', 'passerelle': '10.5.0.1', 'reseau6': '2001:db8:5::/64', 'passerelle6': '2001:db8:5::1'}
+    assert post(c, j, 'plan/reseau', **lieu).status_code == 200
+    def lus():
+        return {x['reseau']: x for x in c.get('/api/plan').json['reseaux'] if x['nom'] == 'Serveurs'}
+    x = lus()
+    assert x['10.5.0.0/24']['jumeau'] == '2001:db8:5::/64' and x['2001:db8:5::/64']['passerelle'] == '2001:db8:5::1' and x['2001:db8:5::/64']['site'] == 'Lyon'
+    # tout ou rien, dans la bonne case, et un nom pour les reunir
+    for mauvais in ({'reseau': '10.6.0.0/24', 'reseau6': '2001:db8:5::/48', 'nom': 'x'}, {'reseau': '2001:db8:6::/64'}, {'reseau6': '10.6.0.0/24'}, {'nom': 'x'}, {'reseau': '10.6.0.0/24', 'reseau6': '2001:db8:6::/64'},
+                    {'reseau6': '2001:db8:6::/64', 'passerelle6': '2001:db8:7::1'}, {'reseau6': '2001:db8:6::/64', 'passerelle6': '10.0.0.1'}):
+        assert post(c, j, 'plan/reseau', **mauvais).status_code == 409, mauvais
+    assert set(c.get('/api/plan').json['reseaux'][i]['reseau'] for i in range(4)) == {'10.5.0.0/24', '192.168.1.0/24', '2001:db8:1::/64', '2001:db8:5::/64'}
+    # passerelle locale du routeur, puis retrait de la seule partie IPv4
+    anciens = {'ancien': '10.5.0.0/24', 'ancien6': '2001:db8:5::/64'}
+    assert post(c, j, 'plan/reseau', **{**lieu, **anciens, 'reseau': '', 'passerelle6': 'FE80::1'}).status_code == 200
+    assert list(lus()) == ['2001:db8:5::/64'] and lus()['2001:db8:5::/64']['passerelle'] == 'fe80::1'
+
+
+def test_passerelle_ipv6_du_dhcp(reseau, monkeypatch):
+    c, j = ouvrir()
+    recus = []
+    monkeypatch.setattr(A, 'agent_dhcp', lambda s, cmd, donnees=None, qui='': recus.append(donnees['changements']))
+    droits, neuf = {'4': 'a' * 64, '6': 'b' * 64}, {'reseau6': '2001:db8:1::/64', 'plages6': '2001:db8:1::100 - 2001:db8:1::1ff', 'passerelle6': '2001:db8:1::1', 'par_relais': True}
+    def notes():
+        return A.inventaire()['reseaux']
+    for mauvaise in ('2001:db8:1::150', '2001:db8:2::1', '10.0.0.1'):
+        assert post(c, j, 'dhcp/reseau', droits=droits, neuf={**neuf, 'passerelle6': mauvaise}).status_code == 409, mauvaise
+    assert not recus and not notes()                            # rien n'est parti vers Kea
+    assert post(c, j, 'dhcp/reseau', droits=droits, neuf=neuf).status_code == 200
+    assert recus[0][0]['neuf']['passerelle'] == '' and notes()['2001:db8:1::/64']['passerelle'] == '2001:db8:1::1'
+    a = {x['ip']: x for x in c.get('/api/plan').json['adresses']}
+    assert a['2001:db8:1::1']['role'] == 'passerelle'
+    ancien = {'6': '2001:db8:1::/64'}
+    assert post(c, j, 'dhcp/reseau', droits=droits, ancien=ancien, neuf={**neuf, 'passerelle6': 'fe80::1'}).status_code == 200 and notes()['2001:db8:1::/64']['passerelle'] == 'fe80::1'
+    assert post(c, j, 'dhcp/reseau', droits=droits, ancien=ancien).status_code == 200 and not notes()      # supprime de Kea : ne reste pas dans le plan
+
+
 def test_fabricants():
     assert 'Raspberry Pi' in N.fabricant('b8:27:eb:00:00:01') and N.fabricant('02:11:22:33:44:55') == '' and N.aleatoire('da:a1:19:00:00:01') and not N.aleatoire('00:11:22:33:44:55')
     assert len(N.fabricants()) > 30000

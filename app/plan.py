@@ -188,6 +188,17 @@ def definir_fiche(inv, ident, c, neuf):
     return cible
 
 
+def passerelle_valide(x, reseau):
+    """En IPv6, un routeur s'annonce le plus souvent par son adresse locale (fe80::...), hors du reseau."""
+    if not (x := str(x or '').strip()):
+        return ''
+    n = ipaddress.ip_network(reseau)
+    x = R.ip_valide(x, n.version)
+    if not dans(x, reseau) and not (n.version == 6 and R.adresse(x).is_link_local):
+        raise Refus(f'La passerelle {x} n\'est pas une adresse de {reseau}')
+    return x
+
+
 def definir_reseau(inv, ancien, c, du_dhcp):
     """Complete un reseau du DHCP, ou en ajoute un que le DHCP ne connait pas."""
     try:
@@ -204,14 +215,43 @@ def definir_reseau(inv, ancien, c, du_dhcp):
     recouvre = next((x for x in {*l, *du_dhcp} - {ancien} if ipaddress.ip_network(x).overlaps(n)), None)
     if recouvre and ancien != reseau:
         raise Refus(f'{reseau} recouvre le réseau {recouvre}, déjà dans la liste')
-    vlan, passerelle = str(c.get('vlan') or '').strip(), str(c.get('passerelle') or '').strip()
+    vlan, passerelle = str(c.get('vlan') or '').strip(), passerelle_valide(c.get('passerelle'), reseau)
     if vlan and not (vlan.isdigit() and 1 <= int(vlan) <= 4094):
         raise Refus('Numéro de VLAN : indiquez un nombre de 1 à 4094')
-    if passerelle and not dans(passerelle := R.ip_valide(passerelle), reseau):
-        raise Refus(f'La passerelle {passerelle} n\'est pas une adresse de {reseau}')
     l.pop(ancien, None)
     l[reseau] = {'nom': texte_court(c.get('nom'), 40, 'Nom'), 'site': texte_court(c.get('site'), 40, 'Site'), 'vlan': int(vlan) if vlan else None,
                  'passerelle': passerelle, 'notes': texte_court(c.get('notes'), 1000, 'Notes')}
+
+
+def definir_lieu(inv, c, du_dhcp):
+    """Un lieu : un reseau IPv4, un reseau IPv6 ou les deux, sous le meme nom. Un reseau vide est retire du plan."""
+    demandes = []
+    for v, s in ((4, ''), (6, '6')):
+        ancien, neuf = (str(c.get(k + s) or '').strip() for k in ('ancien', 'reseau'))
+        if neuf and (':' in neuf) != (v == 6):
+            raise Refus(f'« {neuf[:60]} » n\'est pas un réseau IPv{v}')
+        demandes.append((ancien, neuf, {**c, 'reseau': neuf, 'passerelle': c.get('passerelle' + s)}))
+    if not any(neuf for _, neuf, _ in demandes):
+        raise Refus('Indiquez un réseau IPv4 ou IPv6')
+    if all(neuf for _, neuf, _ in demandes) and not str(c.get('nom') or '').strip() and not str(c.get('vlan') or '').strip():
+        raise Refus('Donnez un nom ou un numéro de VLAN : il réunit l\'IPv4 et l\'IPv6')
+    for ancien, neuf, x in demandes:
+        if neuf:
+            definir_reseau(inv, ancien, x, du_dhcp)
+        elif ancien:
+            inv['reseaux'].pop(ancien, None)
+
+
+def suivre_dhcp(inv, changements, routeur6):
+    """Un reseau vient de changer dans Kea. routeur6 : passerelle IPv6, que DHCPv6 ne sait pas transmettre ; seul le plan la garde."""
+    l = inv['reseaux']
+    for c in changements:
+        neuf = (c['neuf'] or {}).get('reseau')
+        x = l.pop(c['ancien'], None) if c['ancien'] else None
+        if c['version'] == '6' and neuf and (routeur6 or x):
+            x = {**(x or {'nom': '', 'site': '', 'vlan': None, 'notes': ''}), 'passerelle': routeur6}
+        if x and (neuf or any(x.get(k) for k in ('nom', 'site', 'notes'))):
+            l[neuf or c['ancien']] = x
 
 
 # ---------- le plan ----------

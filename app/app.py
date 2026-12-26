@@ -2256,6 +2256,9 @@ def dhcp():
         r['occupation'] = H.occupation(c, baux, [v for v, d in brut['versions'].items() if d.get('note')] if r['type'] == 'kea' else ())
         if r['type'] == 'kea':
             r['reseaux'], r['interfaces'] = H.reseaux_kea(brut), brut.get('interfaces', [])
+            notes = inventaire()['reseaux']
+            for x in r['reseaux']:
+                x['routeur'] = (notes.get(x['reseau']) or {}).get('passerelle', '') if x['v'] == '6' else ''
             r['relais'] = H.adresses_relais(brut)
             if autre:                     # un relais doit transmettre aux deux serveurs
                 r['relais'] += [a for a in H.adresses_relais(autre) if a not in r['relais']]
@@ -2396,7 +2399,23 @@ def reseau_demande(x):
 
 @app.post('/api/dhcp/reseau')
 def dhcp_reseau():
-    return changer_dhcp('reseaux', reseau_demande)
+    """La passerelle IPv6 ne va pas dans Kea : elle est notee dans le plan."""
+    changements, routeur = [], []
+
+    def demande(x):
+        changements.extend(reseau_demande(x))
+        six = next((c['neuf'] for c in changements if c['version'] == '6' and c['neuf']), None)
+        r = N.passerelle_valide((x.get('neuf') or {}).get('passerelle6'), six['reseau']) if six else ''
+        if r and any(R.adresse(a) <= R.adresse(r) <= R.adresse(b) for a, b in six['plages']):
+            raise Refus(f'La passerelle {r} est dans une plage à distribuer')
+        routeur.append(r)
+        return changements
+    reponse = changer_dhcp('reseaux', demande)
+    with VERROU_PLAN:
+        inv = inventaire()
+        N.suivre_dhcp(inv, changements, routeur[0])
+        ecrire_json('inventaire.json', inv)
+    return reponse
 
 
 def changer_dhcp(commande_agent, demande):
@@ -2570,7 +2589,7 @@ def plan_reseau():
             if not inv['reseaux'].pop(ancien, None):
                 raise Refus(f'{ancien} n\'existe plus')
         else:
-            N.definir_reseau(inv, ancien, c, {str(ipaddress.ip_network(r['reseau'])) for r in d['reseaux']})
+            N.definir_lieu(inv, c, {str(ipaddress.ip_network(r['reseau'])) for r in d['reseaux']})
         ecrire_json('inventaire.json', inv)
     return jsonify(ok=True)
 

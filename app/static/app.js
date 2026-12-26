@@ -173,7 +173,7 @@ const ACTIONS = { allow: tr('Autorisé'), refuse: tr('Refusé'), deny: tr('Ignor
 function editerReseau(r) {
   const v = r || { reseau: '', action: 'allow', nom: '' };
   const choix = { ...ACTIONS, ...(ACTIONS[v.action] ? {} : { [v.action]: v.action }) };
-  boite(r ? tr('Modifier ') + r.reseau : tr('Ajouter un réseau'), [
+  boite(r ? tr('Modifier ') + r.reseau : tr('Ajouter une règle d\'accès'), [
     champ('r-net', tr('Réseau ou adresse'), v.reseau, tr('Exemples : 192.168.1.0/24, 2001:db8::/64, 192.168.1.50'), true), champ('r-nom', tr('Nom (facultatif)'), v.nom, tr('Exemple : Invités')),
     h('label', { for: 'r-act' }, tr('Accès')), h('select', { id: 'r-act' }, Object.entries(choix).map(([k, t]) => h('option', { value: k, selected: k === v.action }, t))),
     h('div', { class: 'aide' }, tr('Refusé : l\'appareil reçoit une réponse de refus. Ignoré : il n\'en reçoit aucune.'))
@@ -451,7 +451,7 @@ function carteReseaux(x) {
   };
   const lignes = (g, f) => partout(g, (s, v) => h('div', { class: 'famille' }, f(s, v)));
   const heritee = (s, k) => s.propre[k] && s.propre[k].length ? s.propre[k].join(', ') : s.herite[k] && s.herite[k].length ? s.herite[k].join(', ') : '';
-  return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Réseaux et plages')), h('span', { class: 'aide' }, tr('Un réseau par VLAN, en IPv4, en IPv6 ou les deux.'))), x.reglable && h('button', { class: 'principal fin', onclick: () => editerReseauDhcp(x) }, tr('Ajouter un réseau'))),
+  return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Réseaux et plages')), h('span', { class: 'aide' }, tr('Un réseau par VLAN, en IPv4, en IPv6 ou les deux.'))), x.reglable && h('button', { class: 'principal fin', onclick: () => editerReseauDhcp(x) }, tr('Ajouter un réseau DHCP'))),
     !x.reglable && admin() && h('p', { class: 'note' }, x.interfaces.length ? x.secours && x.secours.lu_ici ? tr('Lu sur le serveur de secours. Les changements se font sur le serveur principal, quand il sera revenu.') : tr('La configuration de Kea ne peut pas être modifiée d\'ici.') : tr('Pour ajouter ou modifier des réseaux, mettez à jour l\'agent avec la commande ci-dessus.')),
     ['4', '6'].filter(v => !(v in x.droits)).map(v => h('p', { class: 'aide' }, tr`Kea n'est pas en marche en IPv${v} sur ce serveur.`)),
     h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Réseau'), tr('Adresses'), tr('Plages distribuées'), tr('Passerelle et DNS'), tr('Bail'), ''].map(t => h('th', {}, t)))),
@@ -459,7 +459,7 @@ function carteReseaux(x) {
         h('td', {}, h('b', {}, s.nom || h('span', { class: 'aide' }, tr('Sans nom'))), s.vlan && h('div', {}, h('span', { class: 'note public' }, 'VLAN ' + s.vlan)), h('div', { class: 'aide' }, s.carte ? tr('Carte ') + s.carte : s.relais.length ? tr('Relais ') + s.relais.join(', ') : s.par_relais ? tr('Par un relais') : '')),
         h('td', {}, lignes(g, s => h('span', { class: 'mono' }, s.reseau))),
         h('td', {}, lignes(g, s => s.plages.length ? s.plages.map(p => h('span', { class: 'mono' }, plageTexte(p))) : h('span', { class: 'aide' }, tr('aucune')))),
-        h('td', {}, lignes(g, (s, v) => [v === '4' && h('div', { class: 'aide' }, heritee(s, 'passerelle') ? tr('Passerelle ') + heritee(s, 'passerelle') : tr('Pas de passerelle')), h('div', { class: 'aide' }, heritee(s, 'dns') ? 'DNS ' + heritee(s, 'dns') : tr('Pas de DNS'))])),
+        h('td', {}, lignes(g, (s, v) => [v === '4' && h('div', { class: 'aide' }, heritee(s, 'passerelle') ? tr('Passerelle ') + heritee(s, 'passerelle') : tr('Pas de passerelle')), v === '6' && s.routeur && h('div', { class: 'aide' }, tr('Passerelle ') + s.routeur), h('div', { class: 'aide' }, heritee(s, 'dns') ? 'DNS ' + heritee(s, 'dns') : tr('Pas de DNS'))])),
         h('td', {}, lignes(g, s => h('span', { class: 'entier' }, duree(s.propre.duree || s.herite.duree)))),
         h('td', { class: 'actions' }, x.reglable && [h('button', { class: 'lien', 'aria-label': tr('Modifier ') + titre(g), onclick: () => editerReseauDhcp(x, g) }, tr('Modifier')), ' ', h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + titre(g), onclick: () => supprimer(g) }, tr('Supprimer'))])); }) : h('tr', {}, h('td', { colspan: 6, class: 'vide' }, tr('Aucun réseau.')))))));
 }
@@ -476,7 +476,7 @@ function editerReseauDhcp(x, g) {
       const du = d ? d.propre.duree : v === '4' ? 86400 : null;
       const nets = zone('reseau', tr('Réseau'), d && d.reseau, null, ex[0]); if (d) nets[1].readOnly = true;
       z.replaceChildren(...[...nets, h('label', { for: id('plages') }, tr('Plages à distribuer')), h('textarea', { id: id('plages'), rows: 2, placeholder: ex[1], spellcheck: 'false', value: d ? d.plages.map(p => p.join(' - ')).join('\n') : '' }), h('div', { class: 'aide' }, tr('Une par ligne. Aucune : seuls les appareils réservés reçoivent une adresse.')),
-        v === '4' && zone('passerelle', tr('Passerelle'), d && d.propre.passerelle.join(', '), null, her.passerelle.join(', ') || ex[2]), zone('dns', tr('Serveurs DNS'), d ? d.propre.dns.join(', ') : gv, d && !d.propre.dns.length && her.dns.length ? tr('Vide : ceux du réglage général de Kea.') : null, her.dns.join(', ')),
+        v === '4' && zone('passerelle', tr('Passerelle'), d && d.propre.passerelle.join(', '), null, her.passerelle.join(', ') || ex[2]), v === '6' && zone('passerelle', tr('Passerelle'), d && d.routeur, tr('Notée dans le plan seulement. En IPv6, le DHCP ne transmet pas la passerelle : c\'est votre routeur qui l\'annonce aux appareils.'), '2001:db8:20::1'), zone('dns', tr('Serveurs DNS'), d ? d.propre.dns.join(', ') : gv, d && !d.propre.dns.length && her.dns.length ? tr('Vide : ceux du réglage général de Kea.') : null, her.dns.join(', ')),
         zone('domaine', tr('Domaine'), d && d.propre.domaine.join(', '), null, her.domaine.join(', ') || tr('facultatif')),
         h('label', { for: id('duree') }, tr('Durée des baux')), h('select', { id: id('duree') }, h('option', { value: '', selected: !du }, tr('Réglage général de Kea') + (her.duree ? ` (${duree(her.duree)})` : '')), DUREES.map(([n, t]) => h('option', { value: String(n), selected: du === n }, t)), du && !DUREES.some(e => e[0] === du) && h('option', { value: String(du), selected: true }, duree(du)))].flat().filter(Boolean));
     };
@@ -492,7 +492,7 @@ function editerReseauDhcp(x, g) {
   const f4 = famille('4'), f6 = famille('6'), cartes = x.interfaces, val = id => $(id) ? $(id).value.trim() : '';
   const zRelais = h('div', { hidden: mode !== 'relais' }, champ('k-relais', tr('Adresse du relais'), relais.join(', '), tr('Facultatif. À remplir seulement si le relais transmet depuis une adresse hors de ce réseau.'), true), x.relais.length > 0 && h('div', { class: 'aide' }, tr`Dans le relais, indiquez ${x.secours && x.secours.lie ? tr('les deux serveurs') : tr('ce serveur')} : ` + x.relais.join(', ') + '.')), zCarte = h('div', { hidden: mode !== 'carte' }, h('label', { for: 'k-carte' }, tr('Carte réseau')), h('select', { id: 'k-carte' }, cartes.map(c => h('option', { value: c.nom, selected: c.nom === s.carte }, c.nom + (c.vlan ? ` (VLAN ${c.vlan})` : '') + (c.adresses.length ? tr(' : ') + c.adresses.join(', ') : tr(' : sans adresse'))))), h('div', { class: 'aide' }, tr('La carte doit déjà exister sur le serveur, avec une adresse dans ce réseau.')));
   const bouton = (k, t, aide) => h('label', { class: 'case' }, h('input', { type: 'radio', name: 'k-mode', value: k, checked: k === mode, onchange: () => { zRelais.hidden = k !== 'relais'; zCarte.hidden = k !== 'carte'; } }), h('span', {}, t, h('span', { class: 'aide' }, h('br'), aide)));
-  boite(g ? tr('Modifier ') + (s.nom || s.reseau) : tr('Ajouter un réseau'), [h('div', { class: 'colonnes serrees' }, h('div', {}, champ('k-nom', tr('Nom'), s.nom)), h('div', {}, champ('k-vlan', tr('Numéro de VLAN'), s.vlan ? String(s.vlan) : '', tr('Facultatif, pour information.'), true))),
+  boite(g ? tr('Modifier ') + (s.nom || s.reseau) : tr('Ajouter un réseau DHCP'), [h('div', { class: 'colonnes serrees' }, h('div', {}, champ('k-nom', tr('Nom'), s.nom)), h('div', {}, champ('k-vlan', tr('Numéro de VLAN'), s.vlan ? String(s.vlan) : '', tr('Facultatif, pour information.'), true))),
     h('div', { class: 'colonnes' }, f4.noeud, f6.noeud),
     h('fieldset', {}, h('legend', {}, tr('Comment les demandes arrivent')), mode === 'auto' && bouton('auto', tr('Comme aujourd\'hui'), tr('Aucun réglage particulier : Kea reconnaît le réseau à l\'adresse du relais ou de la carte.')),
       bouton('relais', tr('Par un relais DHCP'), tr('Le pare-feu ou le switch de ce VLAN transmet les demandes au serveur.')), zRelais, bouton('carte', tr('Par une carte réseau du serveur'), tr('Le serveur a lui-même une carte dans ce réseau.')), zCarte),
@@ -859,13 +859,13 @@ function pagePlanReseau(z, page) {
   const ipv6De = (x, mac, f) => [...new Set([f && f.ip6, ...x.adresses.filter(y => mac && y.mac === mac && y.ip.includes(':')).map(y => y.ip), ...((baux && mac && (baux.appareils.find(y => y.mac === mac) || {}).ip6) || []).map(y => y.ip)].filter(Boolean))];
 
   const adresses = x => {
-    if (!x.reseaux.length) return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('h2', {}, tr('Réseaux')), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau'))), h('p', { class: 'vide' }, tr('Aucun réseau. Reliez votre serveur DHCP dans Réglages, ou ajoutez vos réseaux à la main.')));
+    if (!x.reseaux.length) return h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('h2', {}, tr('Réseaux')), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau hors DHCP'))), h('p', { class: 'vide' }, tr('Aucun réseau. Reliez votre serveur DHCP dans Réglages, ou ajoutez vos réseaux à la main.')));
     const r = x.reseaux.find(y => y.reseau === reseauPlan) || x.reseaux[0], corps = h('tbody');
     const maj = () => corps.replaceChildren(...x.reseaux.filter(y => garde(y.reseau, y.nom, y.site, String(y.vlan || ''))).map(y => h('tr', { class: y === r ? 'choisi' : '' },
       h('td', { class: 'entier' }, h('button', { class: 'lien mono', 'aria-pressed': String(y === r), onclick: () => { reseauPlan = y.reseau; pagePlan = 0; montrer(x); } }, y.reseau)), h('td', {}, y.nom, y.vlan ? h('div', {}, h('span', { class: 'note public' }, 'VLAN ' + y.vlan)) : ''), h('td', {}, y.site), h('td', {}, y.v === 4 ? tr`${nb(y.pris)} sur ${nb(2 ** (32 - y.reseau.split('/')[1]) - 2)}` : pl(y.pris, tr('adresse connue'), tr('adresses connues'))),
       h('td', { class: 'actions' }, ecrire && h('button', { class: 'lien', 'aria-label': tr('Modifier ') + y.reseau, onclick: () => editerReseau(x, y) }, tr('Modifier')), ecrire && !y.dhcp && h('button', { class: 'lien danger', 'aria-label': tr('Supprimer ') + y.reseau, onclick: () => boite(tr`Supprimer ${y.reseau} ?`, h('p', {}, tr('Le réseau quitte le plan. Les fiches des appareils sont gardées.')), tr('Supprimer'), async () => { await api('plan/reseau', { ancien: y.reseau, supprimer: true }); relire(); }, true) }, tr('Supprimer'))))));
     maj();
-    return [h('section', { class: 'carte' }, h('div', { class: 'barre' }, x.reseaux.length > 6 ? recherche(tr('Chercher un réseau, un site ou un VLAN'), maj) : h('h2', {}, tr('Réseaux')), h('span', { class: 'aide' }, pl(x.reseaux.length, tr('réseau'), tr('réseaux'))), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau'))),
+    return [h('section', { class: 'carte' }, h('div', { class: 'barre' }, x.reseaux.length > 6 ? recherche(tr('Chercher un réseau, un site ou un VLAN'), maj) : h('h2', {}, tr('Réseaux')), h('span', { class: 'aide' }, pl(x.reseaux.length, tr('réseau'), tr('réseaux'))), ecrire && h('button', { class: 'principal fin', onclick: () => editerReseau(x) }, tr('Ajouter un réseau hors DHCP'))),
       h('div', { class: 'table defile' }, h('table', {}, h('thead', {}, h('tr', {}, [tr('Réseau'), tr('Nom'), tr('Site'), tr('Adresses prises'), ''].map(t => h('th', {}, t)))), corps))), r.v === 4 ? grille(x, r) : liste6(x, r)];
   };
   const entete = (r, ...fin) => h('div', { class: 'barre' }, h('div', {}, h('h2', {}, r.nom || r.reseau), h('span', { class: 'aide' }, [r.nom && r.reseau, r.site, r.passerelle && tr('Passerelle ') + r.passerelle, r.notes].filter(Boolean).join(' · '))), h('span', { class: 'fin' }, fin));
@@ -886,12 +886,19 @@ function pagePlanReseau(z, page) {
   const occupees = (x, l) => l.length ? h('details', { class: 'espace' }, h('summary', {}, tr('Voir la liste')), tableAdresses(x, l)) : '';
   const tableAdresses = (x, l) => h('div', { class: 'table' }, h('table', {}, h('thead', {}, h('tr', {}, [tr('Adresse'), tr('Nom'), tr('État'), ''].map(t => h('th', {}, t)))), h('tbody', {}, l.map(a => h('tr', {}, h('td', { class: 'mono' }, a.ip), h('td', {}, a.nom || a.noms.join(', '), a.conflit && h('div', { class: 'erreur' }, a.conflit)), h('td', {}, ETATS_PLAN[etatDe(a)]), h('td', { class: 'actions' }, h('button', { class: 'lien', 'aria-label': tr('Ouvrir ') + a.ip, onclick: () => ouvrir(x, a) }, tr('Ouvrir'))))))));
   const liste6 = (x, r) => { const l = x.adresses.filter(a => a.reseau === r.reseau); return h('section', { class: 'carte' }, entete(r, ecrire && r.libre && h('button', { onclick: () => ouvrir(x, { ip: r.libre, nom: '', mac: '', noms: [], fiche: '' }) }, tr('Première adresse libre'))), l.length ? tableAdresses(x, l) : h('p', { class: 'vide' }, tr('Aucune adresse connue dans ce réseau.'))); };
-  const editerReseau = (x, r) => boite(r ? tr('Modifier ') + r.reseau : tr('Ajouter un réseau'), [!r && h('p', { class: 'aide' }, tr('Pour les réseaux que votre DHCP ne sert pas : autre site, serveurs, équipements.')),
-    r && r.dhcp ? h('p', { class: 'aide' }, tr('Ce réseau vient du DHCP. Son adresse et ses plages se changent dans « Réseaux et plages ».')) : champ('t-res', tr('Réseau'), r && r.reseau, tr('Exemple : 192.168.20.0/24'), true),
-    champ('t-nom', tr('Nom'), r && r.nom), champ('t-site', tr('Site'), r && r.site, tr('Exemple : Lyon')), champ('t-vlan', tr('Numéro de VLAN'), r && r.vlan ? String(r.vlan) : ''), champ('t-pas', tr('Passerelle'), r && r.passerelle, null, true), champ('t-notes', tr('Notes'), r && r.notes)], tr('Enregistrer'), async () => {
-    const reseau = $('#t-res') ? $('#t-res').value.trim() : r.reseau;
-    await api('plan/reseau', { ancien: r ? r.reseau : '', reseau, nom: $('#t-nom').value, site: $('#t-site').value, vlan: $('#t-vlan').value, passerelle: $('#t-pas').value, notes: $('#t-notes').value }); if (!r) reseauPlan = reseau; avis(tr('Réseau enregistré')); relire();
-  });
+  /* un lieu : sa partie IPv4, sa partie IPv6, ou les deux */
+  const editerReseau = (x, r) => {
+    const autre = r && x.reseaux.find(y => r.v === 4 ? y.reseau === r.jumeau : y.jumeau === r.reseau), q = r && (r.v === 4 ? r : autre), s = r && (r.v === 6 ? r : autre), l = [r, autre].filter(Boolean), de = k => (l.find(y => y[k]) || {})[k] || '';
+    const partie = (v, y, ex) => [y && y.dhcp ? [h('label', {}, tr`Réseau IPv${v}`), h('div', { class: 'mono' }, y.reseau)] : champ('t-res' + v, tr`Réseau IPv${v}`, y && y.reseau, tr('Exemple : ') + ex, true), champ('t-pas' + v, tr`Passerelle IPv${v}`, y && y.passerelle, v === 6 && tr('Une adresse du réseau, ou celle en fe80:: du routeur.'), true)];
+    boite(r ? tr('Modifier ') + (r.nom || r.reseau) : tr('Ajouter un réseau hors DHCP'), [h('p', { class: 'aide' }, l.some(y => y.dhcp) ? tr('Ce réseau vient du DHCP. Son adresse et ses plages se changent dans « Réseaux et plages ».') : tr('Pour les réseaux que votre DHCP ne sert pas : autre site, serveurs, équipements. En IPv4, en IPv6 ou les deux.')),
+      champ('t-nom', tr('Nom'), de('nom')), h('div', { class: 'colonnes' }, h('div', {}, partie(4, q, '192.168.20.0/24')), h('div', {}, partie(6, s, '2001:db8:20::/64'))),
+      champ('t-site', tr('Site'), de('site'), tr('Exemple : Lyon')), champ('t-vlan', tr('Numéro de VLAN'), String(de('vlan'))), champ('t-notes', tr('Notes'), de('notes'))], tr('Enregistrer'), async () => {
+      const val = (v, y) => $('#t-res' + v) ? $('#t-res' + v).value.trim() : y.reseau, r4 = val(4, q), r6 = val(6, s);
+      await api('plan/reseau', { ancien: q ? q.reseau : '', reseau: r4, passerelle: $('#t-pas4').value, ancien6: s ? s.reseau : '', reseau6: r6, passerelle6: $('#t-pas6').value, nom: $('#t-nom').value, site: $('#t-site').value, vlan: $('#t-vlan').value, notes: $('#t-notes').value });
+      if (!r) reseauPlan = r4 || r6; avis(tr('Réseau enregistré')); relire();
+    });
+    $('#boite').classList.add('large');
+  };
 
   /* une ligne par appareil : fiches, et reservations d'appareils jamais vus */
   const appareils = x => {
@@ -1103,7 +1110,7 @@ const VUES = {
         h('table', {}, h('tbody', {}, [...vus].map(([k, n]) => { const [r, a] = k.split(' '); return h('tr', {}, h('td', { class: 'mono' }, r), h('td', {}, ACTIONS[a] || a), h('td', {}, n.join(', '))); })))));
     }).catch(() => {});
     return [D.docker && h('div', { class: 'bandeau carte' }, tr`Le serveur Docker (${D.docker}) n'est pas autorisé : « Tester un nom » n'aura pas de réponse.`),
-      h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Réseaux autorisés')), h('span', { class: 'aide' }, tr('Qui peut interroger vos serveurs DNS. Si plusieurs règles conviennent, la plus précise l\'emporte. Sans règle, l\'accès est refusé.'))), peut('reseaux') && h('button', { class: 'principal fin', onclick: () => editerReseau() }, tr('Ajouter un réseau'))),
+      h('section', { class: 'carte' }, h('div', { class: 'barre' }, h('div', {}, h('h2', {}, tr('Réseaux autorisés')), h('span', { class: 'aide' }, tr('Qui peut interroger vos serveurs DNS. Si plusieurs règles conviennent, la plus précise l\'emporte. Sans règle, l\'accès est refusé.'))), peut('reseaux') && h('button', { class: 'principal fin', onclick: () => editerReseau() }, tr('Ajouter une règle d\'accès'))),
       D.reseaux.length ? h('div', { class: 'table' }, h('table', { class: 'noms' }, h('thead', {}, h('tr', {}, [tr('Réseau'), tr('Nom'), tr('Accès'), ''].map(t => h('th', {}, t)))), h('tbody', {}, D.reseaux.map(r => h('tr', {},
         h('td', {}, h('span', { class: 'mono' }, r.reseau), /^(0\.0\.0\.0|::)\/0$/.test(r.reseau) && h('span', { class: 'aide' }, tr('Tout le reste'))), h('td', {}, r.nom),
         h('td', {}, h('span', { class: 'note ' + (r.action.startsWith('allow') ? 'local' : 'bloque') }, ACTIONS[r.action] || r.action), r.public && h('div', {}, h('span', { class: 'note' }, tr('Réseau public : à vérifier')))),

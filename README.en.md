@@ -178,7 +178,7 @@ In Network > Devices, “Reserve” fixes the address of a device that is alread
 
 ### Managing Kea networks, ranges and VLANs
 
-The Network > Networks and ranges page lists the networks served by Kea. An administrator can add, edit or delete them, in IPv4, IPv6 or both: ranges, gateway, DNS servers, domain and lease time.
+The Network > Networks and ranges page lists the networks served by Kea. An administrator can add, edit or delete them, in IPv4, IPv6 or both: ranges, gateway, DNS servers, domain and lease time. In IPv6, DHCP does not send the gateway: your router announces it to devices. The interface only records it, so as not to offer that address to a device.
 
 ![A VLAN's network](docs/screenshots/en/vlan.png)
 
@@ -250,9 +250,11 @@ The Network page gathers what the interface knows about each address: DHCP, loca
 
 ![Address plan](docs/screenshots/en/plan.png)
 
+![Add a non-DHCP network](docs/screenshots/en/reseau-hors-dhcp.png)
+
 ![First free address](docs/screenshots/en/adresse-libre.png)
 
-- **Addresses**: one cell per address. Your DHCP networks are already there; add the others by hand, with their site and VLAN (IPv4, /16 at most). In IPv6, only known addresses are listed.
+- **Addresses**: one cell per address. Your DHCP networks are already there; “Add a non-DHCP network” records the others, without changing anything in Kea, with their site and VLAN, in IPv4 (/16 at most), IPv6 or both. In IPv6, only known addresses are listed.
 - **First free address** opens the record of an available IPv4 address, with a free IPv6 address from the same place, preferably outside the DHCP ranges. You can record them, reserve them in Kea and name them in one go. IPv6 starts at `::10`, because the very first ones are often used by the router.
 - **Detect by ping** shows the IPv4 addresses that answer. Those you do not know appear in orange: click them to record them.
 - **Devices**: name, vendor, location, notes, first and last seen. The vendor comes from the public IEEE registry, included in the application. Many phones use a random MAC address, which hides it.

@@ -178,7 +178,7 @@ Dans Réseau > Appareils, « Réserver » fixe l'adresse d'un appareil déjà co
 
 ### Gérer les réseaux, les plages et les VLAN de Kea
 
-La page Réseau > Réseaux et plages réunit les réseaux servis par Kea. Un administrateur peut en ajouter, les modifier ou les supprimer, en IPv4, en IPv6 ou les deux : plages, passerelle, serveurs DNS, domaine et durée des baux.
+La page Réseau > Réseaux et plages réunit les réseaux servis par Kea. Un administrateur peut en ajouter, les modifier ou les supprimer, en IPv4, en IPv6 ou les deux : plages, passerelle, serveurs DNS, domaine et durée des baux. En IPv6, le DHCP ne transmet pas la passerelle : c'est votre routeur qui l'annonce aux appareils. L'interface la note seulement, pour ne pas proposer cette adresse à un appareil.
 
 ![Réseau d'un VLAN](docs/screenshots/vlan.png)
 
@@ -250,9 +250,11 @@ La page Réseau réunit ce que l'interface sait de chaque adresse : DHCP, noms l
 
 ![Plan d'adressage](docs/screenshots/plan.png)
 
+![Ajouter un réseau hors DHCP](docs/screenshots/reseau-hors-dhcp.png)
+
 ![Première adresse libre](docs/screenshots/adresse-libre.png)
 
-- **Adresses** : une case par adresse. Les réseaux de votre DHCP y sont déjà ; ajoutez les autres à la main, avec leur site et leur VLAN (IPv4, /16 au plus). En IPv6, seules les adresses connues sont listées.
+- **Adresses** : une case par adresse. Les réseaux de votre DHCP y sont déjà ; « Ajouter un réseau hors DHCP » note les autres, sans rien changer dans Kea, avec leur site et leur VLAN, en IPv4 (/16 au plus), en IPv6 ou les deux. En IPv6, seules les adresses connues sont listées.
 - **Première adresse libre** ouvre la fiche d'une adresse IPv4 disponible, avec une adresse IPv6 libre du même lieu, de préférence hors des plages DHCP. Vous pouvez les noter, les réserver dans Kea et les nommer en une fois. L'IPv6 commence à `::10`, car les toutes premières servent souvent au routeur.
 - **Détecter par ping** montre les adresses IPv4 qui répondent. Celles que vous ne connaissez pas apparaissent en orange : cliquez dessus pour les noter.
 - **Appareils** : nom, fabricant, emplacement, notes, première et dernière apparition. Le fabricant vient du registre public de l'IEEE, inclus dans l'application. Beaucoup de téléphones utilisent une adresse MAC aléatoire, qui ne permet pas de le connaître.
