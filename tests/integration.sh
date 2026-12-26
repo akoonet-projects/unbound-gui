@@ -80,15 +80,22 @@ if [ -x /usr/sbin/dhcpd ]; then       # exemples valides pour le vrai dhcpd, pui
 fi
 python3 tests/integration.py
 if [ -x /usr/sbin/dhcpd ]; then bash server/setup-dhcp.sh --uninstall; fi
+# Un serveur relie avant le changement de nom
+bash server/setup.sh --uninstall
+bash tests/ancien_nom.sh /tmp/ancien
+bash /tmp/ancien/setup.sh "$(cat "$DATA/ssh/id_ed25519.pub")" "$IP"
+python3 tests/passage.py avant dns "$IP"
+bash server/setup.sh "$(cat "$DATA/ssh/id_ed25519.pub")" "$IP"
+python3 tests/passage.py apres dns "$IP"
 # Une vraie mise a jour en attente, si les depots gardent aussi une version plus ancienne
 ancienne=$(apt-cache madison unbound | awk -F'|' '{ gsub(/ /, "", $2); print $2 }' | sort -u -V | head -1)
 if [ -z "${SYSTEMD:-}" ] && [ "$ancienne" != "$(dpkg-query -W -f '${Version}' unbound)" ] && apt-get install -y -q --allow-downgrades "unbound=$ancienne" >/dev/null 2>&1; then
-  /usr/local/sbin/unbound-gui-agent paquets | tee /tmp/paquets
+  /usr/local/sbin/keabound-gui-agent paquets | tee /tmp/paquets
   grep -F "paquet=unbound $ancienne " /tmp/paquets | grep -E ' (securite|normale) libre$'
-  apt-mark hold unbound >/dev/null; grep -q '^paquet=unbound .* retenu$' <<<"$(/usr/local/sbin/unbound-gui-agent paquets)"
+  apt-mark hold unbound >/dev/null; grep -q '^paquet=unbound .* retenu$' <<<"$(/usr/local/sbin/keabound-gui-agent paquets)"
 else
   echo 'une seule version dans les depots : mise a jour en attente non testee'
 fi
 bash server/setup.sh --uninstall
-if id unboundgui 2>/dev/null; then echo 'ERREUR : compte encore present'; exit 1; fi
+if id keaboundgui 2>/dev/null || id unboundgui 2>/dev/null; then echo 'ERREUR : compte encore present'; exit 1; fi
 unbound-checkconf

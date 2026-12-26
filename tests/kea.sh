@@ -37,6 +37,13 @@ for v in 4 6; do      # Kea a bien relu son fichier, sans erreur
   grep -q 'DYNAMIC_RECONFIGURATION' "/tmp/kea$v.log"
   if grep -E 'RECONFIGURATION_FAIL|ERROR' "/tmp/kea$v.log"; then exit 1; fi
 done
+# Un serveur relie avant le changement de nom
 bash server/setup-dhcp.sh --uninstall
-[ ! -e /usr/local/sbin/unbound-gui-kea ]
+bash tests/ancien_nom.sh /tmp/ancien
+bash /tmp/ancien/setup-dhcp.sh "$(cat "$DATA/ssh/id_ed25519.pub")" "$IP"
+python3 tests/passage.py avant dhcp "$IP"
+bash server/setup-dhcp.sh "$(cat "$DATA/ssh/id_ed25519.pub")" "$IP"
+python3 tests/passage.py apres dhcp "$IP"
+bash server/setup-dhcp.sh --uninstall
+[ ! -e /usr/local/sbin/keabound-gui-kea ]
 echo 'Kea : tout est OK'

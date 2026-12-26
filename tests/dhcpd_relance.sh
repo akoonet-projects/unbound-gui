@@ -4,7 +4,7 @@ set -euo pipefail
 [ -n "${CI:-}" ] || { echo "A lancer sur une machine jetable, avec CI=1" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 apt-get install -y -q isc-dhcp-server >/dev/null
-A=server/unbound-gui-dhcp-agent
+A=server/keabound-gui-dhcp-agent
 ip link add name essai0 type dummy; ip addr add 192.0.2.1/24 dev essai0; ip link set essai0 up
 echo 'INTERFACESv4="essai0"' > /etc/default/isc-dhcp-server
 bon='subnet 192.0.2.0 netmask 255.255.255.0 { range 192.0.2.100 192.0.2.199; }'

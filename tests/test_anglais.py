@@ -140,7 +140,7 @@ def messages(fichier):
 
 def test_messages_du_serveur_traduits():
     n, manque = 0, []
-    for f in ('app/app.py', 'app/acces.py', 'app/dhcp.py', 'app/pays.py', 'app/racine.py', 'app/regles.py', 'app/sauvegarde.py', 'app/plan.py', 'server/unbound-gui-kea'):
+    for f in ('app/app.py', 'app/acces.py', 'app/dhcp.py', 'app/pays.py', 'app/racine.py', 'app/regles.py', 'app/sauvegarde.py', 'app/plan.py', 'server/keabound-gui-kea'):
         for ligne, t in messages(f):
             n += 1
             if not traduit(t):
@@ -151,7 +151,7 @@ def test_messages_du_serveur_traduits():
 
 def test_messages_des_agents_traduits():
     n = 0
-    for f in ('server/unbound-gui-agent', 'server/unbound-gui-dhcp-agent'):
+    for f in ('server/keabound-gui-agent', 'server/keabound-gui-dhcp-agent'):
         for t in re.findall(r'erreur "((?:\$\((?:[^()]|\([^)]*\))*\)|[^"])*)"', (RACINE / f).read_text()):
             n += 1
             t = re.sub(r'\$\{[^}]*\}|\$\(.*\)|\$\w+', '{0}', t)

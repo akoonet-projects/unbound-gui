@@ -2,7 +2,7 @@
 # Agent installe sur le serveur DHCP, lance en root via sudo par la cle SSH de
 # l'interface. Commandes :
 #   lire     -> dhcpd : configuration (secrets masques) puis baux, en IPv4 et en IPv6
-#               Kea : reseaux, reservations et baux, lus par unbound-gui-kea
+#               Kea : reseaux, reservations et baux, lus par keabound-gui-kea
 #   modifier <- Kea seulement : ajouter, changer ou supprimer des reservations
 #   reseaux  <- Kea seulement : ajouter, changer ou supprimer un reseau et ses plages
 #   etat, preparer, exporter, relier, copier, delier : Kea seulement, serveur de secours
@@ -10,11 +10,12 @@
 #   redemarrer -> redemarre le DHCP, ou le relance s'il est arrete, si sa configuration est valide
 #   reveiller <mac> <reseau> [route] -> envoie le signal de reveil a un appareil
 #   paquets  -> versions installees et proposees par apt ou apk ; n'installe rien
-#   version  -> empreintes de ce script et de unbound-gui-kea, pour savoir s'ils sont a jour
+#   nettoyer -> retire le compte de l'ancien nom, une fois le nouveau en service
+#   version  -> empreintes de ce script et de keabound-gui-kea, pour savoir s'ils sont a jour
 set -uo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 erreur() { echo "$1" >&2; exit 1; }
-KEA=/usr/local/sbin/unbound-gui-kea
+KEA=/usr/local/sbin/keabound-gui-kea
 # Reveille un appareil (Wake-on-LAN). Le signal ne passe que sur le reseau de l'appareil : « direct » si ce serveur y a
 # une carte, « absent » sinon. Avec « route », il part quand meme, vers l'adresse de diffusion : un routeur peut le refuser.
 reveiller() {
@@ -71,7 +72,23 @@ paquets() {
       echo "paquet=$nom $ici $la $genre $(awk -v n="$nom" '$1 == n { print $2; exit }' <<<"$etats")"
     done
 }
+# Fin du passage a Keabound-GUI : retire l'ancien compte. Seul le nouveau peut le demander, donc quand il marche
+nettoyer() {
+  [ "${SUDO_USER:-}" = keaboundgui-dhcp ] || erreur "Commande refusee"
+  exec 8>/run/keabound-gui-dhcp.lock; flock -w 60 8 || erreur "Une autre modification est en cours"
+  if id unboundgui-dhcp >/dev/null 2>&1; then
+    for _ in 1 2 3 4 5; do
+      if userdel unboundgui-dhcp >/dev/null 2>&1 8>&-; then break; fi
+      pkill -KILL -u unboundgui-dhcp 2>/dev/null; sleep 1
+    done
+    ! id unboundgui-dhcp >/dev/null 2>&1 || erreur "Ancien compte impossible a retirer"
+  fi
+  rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent /usr/local/sbin/unbound-gui-kea
+  rm -rf /var/lib/unbound-gui-dhcp
+  echo retire
+}
 case "${1:-}" in
+  nettoyer) nettoyer; exit ;;
   paquets) if compgen -G '/usr/sbin/kea-dhcp[46]' >/dev/null; then paquets 'isc-kea|kea'; else paquets isc-dhcp-server; fi; exit ;;
   version) for f in "${BASH_SOURCE[0]}" "$KEA"; do [ ! -f "$f" ] || sha256sum < "$f" | cut -d' ' -f1; done; exit 0 ;;
   "reveiller "*) read -r _ mac reseau route <<<"$1"; reveiller "${mac:-}" "${reseau:-}" "${route:-}"; exit ;;

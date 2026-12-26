@@ -7,7 +7,7 @@ set -euo pipefail
 [ -n "${CI:-}" ] || { echo "A lancer sur une machine jetable, avec CI=1" >&2; exit 1; }
 cd "$(dirname "$0")/.."
 T=$(mktemp -d); chmod 755 "$T"
-for d in etc:/etc/kea lib:/var/lib/kea bk:/var/backups/unbound-gui-dhcp run:/run; do
+for d in etc:/etc/kea lib:/var/lib/kea bk:/var/backups/keabound-gui-dhcp run:/run; do
   mkdir -p "$T/${d%%:*}" "${d#*:}"; mount --bind "$T/${d%%:*}" "${d#*:}"
 done
 mkdir -p /run/sshd /run/kea /run/netns; chown _kea:_kea /etc/kea /var/lib/kea /run/kea; mount -t sysfs sys /sys 2>/dev/null || true

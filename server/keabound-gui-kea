@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Partie Kea de l'agent DHCP, lancee en root par unbound-gui-dhcp-agent. Commandes :
+"""Partie Kea de l'agent DHCP, lancee en root par keabound-gui-dhcp-agent. Commandes :
   lire     -> JSON : reseaux, plages, DNS annonces, reservations et baux. Rien d'autre ne sort,
               donc ni mot de passe de base de donnees, ni cle.
   modifier <- JSON : ajouter, changer ou supprimer des reservations.
@@ -31,7 +31,7 @@ import sys
 import tempfile
 import time
 
-SAUVE = '/var/backups/unbound-gui-dhcp'
+SAUVE = '/var/backups/keabound-gui-dhcp'
 GARDE = 20
 MAC = re.compile(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}')
 DUID = re.compile(r'(?:[0-9a-f]{2}:){2,127}[0-9a-f]{2}')
@@ -781,7 +781,7 @@ def sans_reservations(x):
 
 def deposer(f, t, modele):
     """Ecrit t a cote de f, avec le proprietaire et les droits du modele. -> chemin temporaire"""
-    d, tmp = tempfile.mkstemp(dir=os.path.dirname(f), prefix='.unbound-gui-', suffix='.conf')
+    d, tmp = tempfile.mkstemp(dir=os.path.dirname(f), prefix='.keabound-gui-', suffix='.conf')
     with os.fdopen(d, 'w', encoding='utf-8', newline='') as s:
         s.write(t)
         s.flush()
@@ -812,7 +812,7 @@ def recharger(s):
 
 
 def verrouiller():
-    verrou = open('/run/unbound-gui-dhcp.lock', 'w')
+    verrou = open('/run/keabound-gui-dhcp.lock', 'w')
     for _ in range(80):
         try:
             fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -61,7 +61,7 @@ CORRECTES = [
 
 def agent(tmp_path, texte):
     """Passe le texte au vrai controle de l'agent. -> True s'il l'accepte"""
-    code = (DEPOT / 'server/unbound-gui-agent').read_text()
+    code = (DEPOT / 'server/keabound-gui-agent').read_text()
     code = re.search(r'^controler\(\) \{.*?^\}', code, re.S | re.M)[0]
     for f in ('blacklist/gestion-manuel.conf', 'blacklist/gestion-listes.conf', 'gestion/zones.conf', 'gestion/reseaux.conf'):
         (tmp_path / f).parent.mkdir(exist_ok=True)
@@ -280,7 +280,7 @@ def test_commande():
     A.liaison.cache_clear()
     assert A.liaison() == r.data          # la meme apres un redemarrage
     with tarfile.open(fileobj=io.BytesIO(r.data)) as t:
-        assert {'setup.sh', 'unbound-gui-agent', 'importer.awk', 'setup-dhcp.sh', 'unbound-gui-dhcp-agent', 'unbound-gui-kea'} == set(t.getnames())
+        assert {'setup.sh', 'keabound-gui-agent', 'importer.awk', 'setup-dhcp.sh', 'keabound-gui-dhcp-agent', 'keabound-gui-kea'} == set(t.getnames())
 
 
 def test_hote_falsifie(monkeypatch):

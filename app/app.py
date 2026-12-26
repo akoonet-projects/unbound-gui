@@ -260,6 +260,10 @@ class Injoignable(Exception):
     pass
 
 
+class ClefRefusee(Injoignable):
+    pass
+
+
 class Rejet(Exception):
     def __init__(self, message, code):
         super().__init__(message)
@@ -270,7 +274,7 @@ def ssh(nom, commande, entree=b''):
     s = SERVEURS.get(nom)
     if not s:
         raise Injoignable('Serveur retiré')
-    return ssh_vers(s, 'unboundgui', commande, entree)
+    return ssh_vers(s, 'keaboundgui', commande, entree)
 
 
 def executer(args, entree, delai=120):
@@ -307,7 +311,80 @@ def executer(args, entree, delai=120):
     return code, sortie, bytes(erreurs)
 
 
+# Avant la 2026.12.22, les comptes SSH portaient l'ancien nom. Un serveur le garde tant que sa commande n'est pas relancee.
+# comptes.json : serveurs qui en sont encore la. On ne teste pas les deux noms a chaque fois : des connexions refusees
+# en serie feraient bannir l'interface par un fail2ban.
+ANCIENS_COMPTES = {'keaboundgui': 'unboundgui', 'keaboundgui-dhcp': 'unboundgui-dhcp'}
+VERROU_COMPTES = threading.RLock()
+ATTENTE_COMPTES = 20                      # secondes
+ESSAIS_COMPTES = {}                       # serveur -> dernier essai infructueux de l'autre nom
+
+
+def cle_compte(s, compte):
+    return f"{compte}@{s['hote']}:{s['port']}"
+
+
+def a_lancien_nom(cle):
+    return cle in lire_json('comptes.json', [])
+
+
+def noter_compte(cle, ancien):
+    with VERROU_COMPTES:
+        l = set(lire_json('comptes.json', []))
+        if ancien != (cle in l):
+            ecrire_json('comptes.json', sorted(l | {cle} if ancien else l - {cle}))
+
+
 def ssh_vers(s, compte, commande, entree=b''):
+    """Avec le compte que ce serveur connait. S'il refuse la cle, l'autre nom est essaye, une fois toutes les 10 minutes au plus."""
+    cle = cle_compte(s, compte)
+    avant = a_lancien_nom(cle)
+    noms = {True: ANCIENS_COMPTES.get(compte), False: compte}
+    try:
+        return ssh_compte(s, noms[avant], commande, entree)
+    except ClefRefusee:
+        with VERROU_COMPTES:
+            if a_lancien_nom(cle) == avant:        # personne n'a encore trouve l'autre nom
+                if time.monotonic() - ESSAIS_COMPTES.get(cle, -1e9) < 600:
+                    raise
+                ESSAIS_COMPTES[cle] = time.monotonic()
+                ssh_compte(s, noms[not avant], 'version')      # refuse aussi : l'erreur remonte
+                ESSAIS_COMPTES.pop(cle)
+                noter_compte(cle, not avant)
+        return ssh_compte(s, noms[a_lancien_nom(cle)], commande, entree)
+
+
+def quitter_lancien_nom(s, compte):
+    """L'agent est a jour : si le nouveau compte repond, il sert desormais, et l'ancien est retire du serveur."""
+    cle = cle_compte(s, compte)
+    if a_lancien_nom(cle):
+        with VERROU_COMPTES:
+            if not a_lancien_nom(cle) or time.monotonic() - ESSAIS_COMPTES.get(cle, -1e9) < 3600:
+                return
+            try:
+                ssh_compte(s, compte, 'version')
+            except (Injoignable, Rejet) as e:      # AllowUsers, par exemple
+                ESSAIS_COMPTES[cle] = time.monotonic()
+                print(f"{s['hote']} : l'ancien compte sert encore. {e}", flush=True)
+                return
+            noter_compte('reste ' + cle, True)
+            noter_compte(cle, False)
+    if a_lancien_nom('reste ' + cle) and time.monotonic() - ESSAIS_COMPTES.get('reste ' + cle, -1e9) > 3600:
+        ESSAIS_COMPTES['reste ' + cle] = time.monotonic()
+        threading.Thread(target=retirer_ancien_compte, args=(s, compte, cle), daemon=True).start()
+
+
+def retirer_ancien_compte(s, compte, cle):
+    time.sleep(ATTENTE_COMPTES)           # les demandes deja parties par l'ancien compte finissent
+    try:
+        ssh_compte(s, compte, 'nettoyer')
+        noter_compte('reste ' + cle, False)
+        print(f"{s['hote']} : compte {compte} en service, ancien compte retiré", flush=True)
+    except (Injoignable, Rejet) as e:
+        print(f"{s['hote']} : ancien compte non retiré, nouvel essai dans une heure. {e}", flush=True)
+
+
+def ssh_compte(s, compte, commande, entree=b''):
     try:
         code, sortie, err = executer(
             ['ssh', '-F', 'none', '-T', '-o', 'ClearAllForwardings=yes', '-i', str(CLE), '-p', str(s['port']), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
@@ -320,7 +397,7 @@ def ssh_vers(s, compte, commande, entree=b''):
     err = re.sub(r'^ssh: (connect to host \S+ port \d+|Could not resolve hostname \S+): ', 'Connexion SSH impossible : ', err.decode(errors='replace').strip(), flags=re.M)
     if code == 255:
         if 'Permission denied' in err:
-            err = 'Clé SSH refusée : lancez sur ce serveur la commande de la page Réglages'
+            raise ClefRefusee('Clé SSH refusée : lancez sur ce serveur la commande de la page Réglages')
         elif 'HOST KEY' in err or 'Host key verification' in err:
             err = 'La clé SSH du serveur a changé. Si c\'est normal (réinstallation), retirez ce serveur puis ajoutez-le à nouveau'
         raise Injoignable(err.splitlines()[-1] if err else 'Connexion SSH impossible')
@@ -1521,7 +1598,7 @@ def liaison():
     au bit pres, pour que l'empreinte de la commande affichee reste valable."""
     b = io.BytesIO()
     with tarfile.open(fileobj=b, mode='w', format=tarfile.USTAR_FORMAT) as t:
-        for nom in ('importer.awk', 'setup-dhcp.sh', 'setup.sh', 'unbound-gui-agent', 'unbound-gui-dhcp-agent', 'unbound-gui-kea'):
+        for nom in ('importer.awk', 'keabound-gui-agent', 'keabound-gui-dhcp-agent', 'keabound-gui-kea', 'setup-dhcp.sh', 'setup.sh'):
             c = (AGENTS / nom).read_bytes()
             i = tarfile.TarInfo(nom)
             i.size = len(c)
@@ -1559,15 +1636,18 @@ def etat_agents():
 
     def un(s, compte, *possibles):
         try:
-            return 'ok' if ssh_vers(s, compte, 'version').decode('ascii', 'replace').split() in possibles else 'ancien'
+            if ssh_vers(s, compte, 'version').decode('ascii', 'replace').split() not in possibles:
+                return 'ancien'
+            quitter_lancien_nom(s, compte)
+            return 'ok'
         except Rejet as e:
             return 'ancien' if 'Commande refusee' in str(e) else 'injoignable'
         except Injoignable:
             return 'injoignable'
     srv = SERVEURS
-    dhcp = {k: POOL.submit(un, d, 'unboundgui-dhcp', attendue('unbound-gui-dhcp-agent'), attendue('unbound-gui-dhcp-agent', 'unbound-gui-kea')) if d else None
+    dhcp = {k: POOL.submit(un, d, 'keaboundgui-dhcp', attendue('keabound-gui-dhcp-agent'), attendue('keabound-gui-dhcp-agent', 'keabound-gui-kea')) if d else None
             for k, d in (('dhcp', lire_json('dhcp.json', None)), ('dhcp_secours', lire_json('dhcp_secours.json', None)))}
-    r = dict(zip(srv, POOL.map(lambda s: un(s, 'unboundgui', attendue('unbound-gui-agent')), srv.values())))
+    r = dict(zip(srv, POOL.map(lambda s: un(s, 'keaboundgui', attendue('keabound-gui-agent')), srv.values())))
     return {'serveurs': r, **{k: d.result() if d else None for k, d in dhcp.items()}}
 
 
@@ -1603,8 +1683,8 @@ def paquets():
             return {'etat': 'ancien' if 'Commande refusee' in str(e) else 'inconnu', 'maj': [], 'lu': 0}
         except Injoignable:
             return {'etat': 'injoignable', 'maj': [], 'lu': 0}
-    tous = {('serveurs', n): (s, 'unboundgui') for n, s in SERVEURS.items()}
-    tous.update({('dhcp', k): (s, 'unboundgui-dhcp') for k in ('dhcp', 'dhcp_secours') if (s := lire_json(f'{k}.json', None))})
+    tous = {('serveurs', n): (s, 'keaboundgui') for n, s in SERVEURS.items()}
+    tous.update({('dhcp', k): (s, 'keaboundgui-dhcp') for k in ('dhcp', 'dhcp_secours') if (s := lire_json(f'{k}.json', None))})
     r = {'serveurs': {}, 'dhcp': None, 'dhcp_secours': None}
     for (genre, n), e in zip(tous, POOL.map(un, tous.values())):
         if genre == 'serveurs':
@@ -2243,7 +2323,7 @@ def lire_les_deux(s, s2, r):
     -> reponse a presenter, etat du secours ; remplit r['secours']"""
     def essayer(serveur, commande_agent):
         try:
-            return ssh_vers(serveur, 'unboundgui-dhcp', commande_agent).decode('utf-8', 'replace'), ''
+            return ssh_vers(serveur, 'keaboundgui-dhcp', commande_agent).decode('utf-8', 'replace'), ''
         except Rejet as e:
             return '', 'Agent à mettre à jour avec la commande ci-dessous' if 'Commande refusee' in str(e) else str(e)
         except Injoignable as e:
@@ -2490,7 +2570,7 @@ def changer_dhcp(commande_agent, demande):
 def agent_dhcp(s, commande_agent, donnees=None, qui=''):
     """Demande a l'agent d'un serveur DHCP. qui : pour nommer ce serveur dans une erreur, quand il y en a deux."""
     try:
-        return ssh_vers(s, 'unboundgui-dhcp', commande_agent, b'' if donnees is None else json.dumps(donnees).encode())
+        return ssh_vers(s, 'keaboundgui-dhcp', commande_agent, b'' if donnees is None else json.dumps(donnees).encode())
     except (Injoignable, Rejet) as e:
         texte = 'Agent du serveur DHCP à mettre à jour avec la commande de la page Réglages' if 'Commande refusee' in str(e) else str(e)
         raise Refus(f'{qui} : {texte}' if qui else texte) from None
@@ -2585,6 +2665,11 @@ def suivre_reseau():
                     AUTO['erreur'] = str(e)
         except Exception as e:
             print('Plan du réseau :', e, flush=True)
+        try:                                  # sans attendre qu'un administrateur ouvre la page
+            if lire_json('comptes.json', []):
+                etat_agents()
+        except Exception as e:
+            print('Agents :', e, flush=True)
         REVEIL_AUTO.wait(300)
 
 
@@ -2681,10 +2766,10 @@ def reveiller():
         reseau = ipaddress.IPv4Network(str(c.get('reseau') or ''))
     except ValueError:
         raise Refus('Indiquez le réseau IPv4 de l\'appareil') from None
-    tous = {(s['hote'], 'unboundgui'): (n, s) for n, s in SERVEURS.items()}
+    tous = {(s['hote'], 'keaboundgui'): (n, s) for n, s in SERVEURS.items()}
     for k, n in (('dhcp.json', 'DHCP'), ('dhcp_secours.json', 'DHCP')):
         if s := lire_json(k, None):
-            tous[s['hote'], 'unboundgui-dhcp'] = (n, s)
+            tous[s['hote'], 'keaboundgui-dhcp'] = (n, s)
 
     def demander(x, suite=''):
         (_, compte_ssh), (nom, s) = x
@@ -2909,8 +2994,12 @@ def preparer():
     with contextlib.suppress(OSError):    # mot de passe, cle SSH et sites demandes : a nous seuls
         DATA.chmod(0o700)
     CLE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if CLE.exists() and not (DATA / 'comptes.json').exists():      # installation d'avant la 2026.12.22
+        dhcp = [s for f in ('dhcp.json', 'dhcp_secours.json') if (s := lire_json(f, None))]
+        ecrire_json('comptes.json', sorted({cle_compte(s, 'keaboundgui') for s in SERVEURS.values()} | {cle_compte(s, 'keaboundgui-dhcp') for s in dhcp}))
     if not CLE.exists():
-        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'unbound-gui', '-f', str(CLE)], check=True)
+        ecrire_json('comptes.json', [])
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'keabound-gui', '-f', str(CLE)], check=True)
     s = DATA / 'secret'
     if not s.exists() or len(s.read_bytes()) < 64:      # vide apres une coupure : la cle serait devinable
         ecrire('secret', secrets.token_hex(32))

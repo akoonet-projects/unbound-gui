@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def agent(commande, donnees=None, code=0):
-    r = subprocess.run(['/usr/local/sbin/unbound-gui-dhcp-agent', commande], input=json.dumps(donnees) if donnees else '', capture_output=True, text=True)
+    r = subprocess.run(['/usr/local/sbin/keabound-gui-dhcp-agent', commande], input=json.dumps(donnees) if donnees else '', capture_output=True, text=True)
     assert r.returncode == code, (commande, r.returncode, r.stdout[-300:], r.stderr[-900:])
     return json.loads(r.stdout) if r.stdout.startswith('{') else r.stderr
 

@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ICI.parent / 'app'))
 import dhcp as H  # noqa: E402
 
-c = importlib.machinery.SourceFileLoader('agent_kea', str(ICI.parent / 'server/unbound-gui-kea'))
+c = importlib.machinery.SourceFileLoader('agent_kea', str(ICI.parent / 'server/keabound-gui-kea'))
 K = importlib.util.module_from_spec(importlib.util.spec_from_loader('agent_kea', c))
 c.exec_module(K)
 
@@ -147,7 +147,7 @@ def test_kea_arrete_apres_rechargement(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(K, 'verifier', lambda *a: '')
     monkeypatch.setattr(K.subprocess, 'run', lambda *a, **k: None)
     vrai = open
-    monkeypatch.setattr(K, 'open', lambda n, *a, **k: vrai(tmp_path / 'verrou' if n == '/run/unbound-gui-dhcp.lock' else n, *a, **k), raising=False)
+    monkeypatch.setattr(K, 'open', lambda n, *a, **k: vrai(tmp_path / 'verrou' if n == '/run/keabound-gui-dhcp.lock' else n, *a, **k), raising=False)
     demande = {'sha': {'4': K.hashlib.sha256(C4.encode()).hexdigest()}, 'changements': [{'version': '4', 'ancien': '192.168.1.20', 'neuf': None}]}
     for reussi in (False, True):
         monkeypatch.setattr(K, 'recharger', lambda s, r=reussi: r)

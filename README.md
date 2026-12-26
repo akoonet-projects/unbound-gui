@@ -6,7 +6,7 @@
 
 Une interface web pour gérer vos serveurs DNS **Unbound** et DHCP **Kea** : noms locaux, blocage de domaines, réservations, plan réseau et statistiques. Elle fonctionne avec vos serveurs existants.
 
-*Anciennement Unbound-GUI. Le conteneur, le volume de données et les agents gardent le nom `unbound-gui` : une installation existante n'a rien à changer.*
+*Anciennement Unbound-GUI. Le conteneur et le volume de données gardent le nom `unbound-gui` : une installation existante n'a rien à changer.*
 
 ![Accueil](docs/screenshots/accueil.png)
 
@@ -177,7 +177,7 @@ Dans Réseau > Appareils, « Réserver » fixe l'adresse d'un appareil déjà co
 
 - L'agent ne modifie que ce que vous demandez, dans le fichier de configuration de Kea. Le reste du fichier et vos commentaires sont gardés.
 - Kea vérifie la nouvelle configuration avant qu'elle ne remplace l'ancienne, puis la relit sans s'arrêter. S'il s'arrêtait, l'ancienne serait remise.
-- Les 20 dernières versions sont gardées sur le serveur DHCP, dans `/var/backups/unbound-gui-dhcp`.
+- Les 20 dernières versions sont gardées sur le serveur DHCP, dans `/var/backups/keabound-gui-dhcp`.
 - En IPv6, un appareil est reconnu par son DUID, ou par son adresse MAC s'il la transmet.
 - Les réservations gardées dans une base de données ou dans un fichier inclus (`<?include`) ne sont pas modifiables ici.
 
@@ -244,9 +244,9 @@ Ensuite :
 S'il y a un serveur de secours, retirez-le d'abord dans l'interface.
 
 ```bash
-rm -f /etc/sudoers.d/unboundgui-dhcp /usr/local/sbin/unbound-gui-dhcp-agent /usr/local/sbin/unbound-gui-kea
-userdel unboundgui-dhcp
-rm -rf /var/lib/unbound-gui-dhcp
+rm -f /etc/sudoers.d/keaboundgui-dhcp /usr/local/sbin/keabound-gui-dhcp-agent /usr/local/sbin/keabound-gui-kea
+userdel keaboundgui-dhcp
+rm -rf /var/lib/keabound-gui-dhcp
 ```
 
 ## Plan réseau
@@ -356,6 +356,8 @@ Vos réglages (`.env`) et vos données sont conservés.
 > **À partir de la version 2026.12.9, l'agent a changé.** Relancez ensuite la commande de Réglages > Serveurs sur **chaque serveur Unbound**. L'agent a de nouveau changé dans la 2026.12.11, pour corriger une faille : si vous venez d'une version plus ancienne que celle-ci, relancez la commande, même si vous l'aviez déjà fait pour la 2026.12.9.
 
 L'agent change de nouveau avec le réveil à distance, puis avec la version de Kea et les mises à jour des serveurs. Sans la nouvelle version de l'agent, tout le reste continue de marcher.
+
+**Après la 2026.12.21**, les agents et leurs comptes SSH prennent le nom `keabound-gui`. Relancez la commande sur chaque serveur : l'interface passe au nouveau compte sans coupure, puis retire l'ancien. Si SSH limite les comptes autorisés (`AllowUsers` ou `AllowGroups`), ajoutez-y `keaboundgui`, ou `keaboundgui-dhcp` sur le serveur DHCP. L'ancien compte sert tant que le nouveau n'est pas accepté. Les anciennes sauvegardes des serveurs restent dans `/var/backups/unbound-gui` et `/var/backups/unbound-gui-dhcp`.
 
 Depuis la 2026.12.13, vous n'avez plus à vous en souvenir : `install.sh` et l'interface indiquent les serveurs dont l'agent n'est pas à jour, avec la commande à lancer. Le serveur DHCP est vérifié aussi.
 
@@ -516,14 +518,14 @@ Seules des empreintes (scrypt) sont gardées, dans le volume `donnees` : aucun m
 
 | Élément | Rôle |
 |---|---|
-| `/usr/local/sbin/unbound-gui-agent` | lit les statistiques et le journal d'Unbound, lit et applique les cinq fichiers ci-dessous, met à jour `root.hints` et redémarre Unbound sur demande |
-| compte `unboundgui` | sans mot de passe, limité à l'agent |
+| `/usr/local/sbin/keabound-gui-agent` | lit les statistiques et le journal d'Unbound, lit et applique les cinq fichiers ci-dessous, met à jour `root.hints` et redémarre Unbound sur demande |
+| compte `keaboundgui` | sans mot de passe, limité à l'agent |
 | `/etc/unbound/a-records.conf` | noms locaux et résolution inverse ; gardé tel quel s'il existe |
 | `/etc/unbound/blacklist/gestion-manuel.conf` | blocages manuels et exceptions |
 | `/etc/unbound/blacklist/gestion-listes.conf` | listes automatiques |
 | `/etc/unbound/gestion/zones.conf` | redirections de zones |
 | `/etc/unbound/gestion/reseaux.conf` | réseaux autorisés |
-| `/var/backups/unbound-gui/` | les 20 dernières versions |
+| `/var/backups/keabound-gui/` | les 20 dernières versions |
 
 Les lignes `include` nécessaires sont ajoutées à la fin de `unbound.conf`, dont l'original est copié dans `unbound.conf.avant-gui`. Les lignes reprises par l'interface y sont mises en commentaire, avec le préfixe `#unbound-gui#`.
 
@@ -594,9 +596,9 @@ Autres erreurs : `docker compose logs`.
 Sur chaque serveur Unbound, en root :
 
 ```bash
-rm -f /etc/sudoers.d/unbound-gui /usr/local/sbin/unbound-gui-agent
-userdel unboundgui
-rm -rf /var/lib/unbound-gui
+rm -f /etc/sudoers.d/keabound-gui /usr/local/sbin/keabound-gui-agent
+userdel keaboundgui
+rm -rf /var/lib/keabound-gui
 ```
 
 Vos noms, blocages, redirections et réseaux restent actifs. Sur le serveur Docker : `docker compose down -v` (supprime aussi l'historique et la clé).

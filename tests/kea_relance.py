@@ -12,7 +12,7 @@ def pid(v):
 
 
 def agent(commande, code=0):
-    r = subprocess.run(['/usr/local/sbin/unbound-gui-dhcp-agent', commande], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    r = subprocess.run(['/usr/local/sbin/keabound-gui-dhcp-agent', commande], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     assert r.returncode == code and 'Traceback' not in r.stderr, (commande, r)
     return r.stdout + r.stderr
 

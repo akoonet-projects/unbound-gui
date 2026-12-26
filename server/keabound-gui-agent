@@ -1,6 +1,6 @@
 #!/bin/bash
 # Agent installe sur chaque serveur Unbound, lance en root via sudo par la
-# cle SSH de l'interface. Il n'accepte que douze commandes :
+# cle SSH de l'interface. Il n'accepte que treize commandes :
 #   lire                 -> tar des fichiers geres
 #   etat                 -> version, statistiques, reseaux et redirections en vigueur
 #   stats                -> statistiques seules
@@ -13,6 +13,7 @@
 #   redemarrer           -> redemarre Unbound, si sa configuration est valide
 #   reveiller <mac> <reseau> [route] -> envoie le signal de reveil a un appareil
 #   paquets              -> versions installees et proposees par apt ou apk ; n'installe rien
+#   nettoyer             -> retire le compte de l'ancien nom, une fois le nouveau en service
 #   version              -> empreinte de ce script, pour savoir s'il est a jour
 #   appliquer <sha256>   <- tar sur l'entree standard ; <sha256> = empreinte
 #                           des fichiers lus, pour ne pas ecraser une
@@ -24,13 +25,13 @@ umask 022
 BASE=/etc/unbound
 FICHIERS=(a-records.conf blacklist/gestion-manuel.conf blacklist/gestion-listes.conf
   gestion/zones.conf gestion/reseaux.conf)
-SAUVE=/var/backups/unbound-gui
+SAUVE=/var/backups/keabound-gui
 GARDER=20
 TAILLE_MAX=67108864
 
 erreur() { echo "$1" >&2; exit "${2:-1}"; }
 empreinte() { ( cd "$BASE" && cat "${FICHIERS[@]}" ) | sha256sum | cut -d' ' -f1; }
-verrouiller() { exec 9>/run/unbound-gui.lock; flock -w 20 9 || erreur "Une autre modification est en cours"; }
+verrouiller() { exec 9>/run/keabound-gui.lock; flock -w 20 9 || erreur "Une autre modification est en cours"; }
 # Une redirection modifiee demande un cache neuf : des reponses de l'ancien
 # chemin y restent sinon.
 recharger() {
@@ -218,7 +219,7 @@ compter() {
       n = split(substr($0, RSTART + RLENGTH), c, " ")
       if (n < 6 || c[4] != "IN" || c[1] !~ /^[0-9a-fA-F.:]+$/ || c[2] !~ /^[!-~]+\.$/ || c[5] !~ /^[A-Z]+$/) next
       site = tolower(substr(c[2], 1, length(c[2]) - 1))
-      # Questions posees par unbound-gui (pays des serveurs) : tout en majuscules
+      # Questions posees par keabound-gui (pays des serveurs) : tout en majuscules
       if (c[2] ~ /[A-Z]/ && c[2] !~ /[a-z]/) next
       if (site == "" || site ~ /\.arpa$/) next
       bloque = 0
@@ -341,6 +342,22 @@ reveiller() {
     print "$fait\n"' "$1" "$2" "$3"
 }
 
+# Fin du passage a Keabound-GUI : retire l'ancien compte. Seul le nouveau peut le demander, donc quand il marche
+nettoyer() {
+  [ "${SUDO_USER:-}" = keaboundgui ] || erreur "Commande refusee"
+  exec 8>/run/keabound-gui.lock; flock -w 60 8 || erreur "Une autre modification est en cours"
+  if id unboundgui >/dev/null 2>&1; then
+    for _ in 1 2 3 4 5; do
+      if userdel unboundgui >/dev/null 2>&1 8>&-; then break; fi
+      pkill -KILL -u unboundgui 2>/dev/null; sleep 1
+    done
+    ! id unboundgui >/dev/null 2>&1 || erreur "Ancien compte impossible a retirer"
+  fi
+  rm -f /etc/sudoers.d/unbound-gui /usr/local/sbin/unbound-gui-agent
+  rm -rf /var/lib/unbound-gui
+  echo retire
+}
+
 read -r cmd arg arg2 reste <<<"${1:-}"
 [ -z "${reste:-}" ] || [ "$cmd" = reveiller ] || erreur "Commande refusee"
 [ -z "${arg2:-}" ] || [ "$cmd" = journal ] || [ "$cmd" = reveiller ] || erreur "Commande refusee"
@@ -352,6 +369,7 @@ case "${cmd:-}" in
   racine) racine ;;
   version) sha256sum < "${BASH_SOURCE[0]}" | cut -d' ' -f1 ;;
   paquets) paquets unbound ;;
+  nettoyer) nettoyer ;;
   redemarrer) [ -z "${arg:-}" ] || erreur "Commande refusee"; redemarrer ;;
   ecoute) unbound-checkconf -o interface 2>/dev/null ;;
   journal) journal "${arg:-}" "${arg2:-}" ;;

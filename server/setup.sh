@@ -1,6 +1,6 @@
 #!/bin/bash
-# Relie un serveur Unbound a unbound-gui. En root :
-#   setup.sh "ssh-ed25519 AAAA... unbound-gui" [IP du serveur Docker]
+# Relie un serveur Unbound a keabound-gui. En root :
+#   setup.sh "ssh-ed25519 AAAA... keabound-gui" [IP du serveur Docker]
 #            [adresse du modele, empreinte, adresse de ce serveur]
 #   setup.sh --uninstall
 # La commande exacte est affichee dans l'interface, page Reglages, Serveurs.
@@ -11,8 +11,8 @@ umask 022
 # Seulement pour la commande affichee par les versions 2026.12.4 et precedentes
 BRUT=https://raw.githubusercontent.com/akoonet-projects/keabound-gui/main/server
 CONF=/etc/unbound/unbound.conf
-AGENT=/usr/local/sbin/unbound-gui-agent
-MAISON=/var/lib/unbound-gui
+AGENT=/usr/local/sbin/keabound-gui-agent
+MAISON=/var/lib/keabound-gui
 
 stop() { echo "ERREUR : $1" >&2; exit 1; }
 
@@ -29,9 +29,9 @@ supprimer_compte() {
 }
 
 desinstaller() {
-  rm -f /etc/sudoers.d/unbound-gui "$AGENT"
-  supprimer_compte unboundgui
-  rm -rf "$MAISON" || true
+  rm -f /etc/sudoers.d/keabound-gui "$AGENT" /etc/sudoers.d/unbound-gui /usr/local/sbin/unbound-gui-agent
+  supprimer_compte keaboundgui; supprimer_compte unboundgui
+  rm -rf "$MAISON" /var/lib/unbound-gui || true
   echo "Agent et cle retires. La configuration d'Unbound et les blocages restent en place."
 }
 
@@ -39,7 +39,7 @@ ajouter_a_la_conf() {   # $1 = texte ; remet le fichier en etat si Unbound le re
   local copie
   copie=$(mktemp); cp -p "$CONF" "$copie"
   [ -f "$CONF.avant-gui" ] || cp -p "$CONF" "$CONF.avant-gui"
-  printf '\n# Ajoute par unbound-gui\n%s\n' "$1" >> "$CONF"
+  printf '\n# Ajoute par keabound-gui\n%s\n' "$1" >> "$CONF"
   if ! unbound-checkconf >/dev/null; then
     cp -p "$copie" "$CONF"; rm -f "$copie"; stop "ajout refuse par Unbound, unbound.conf remis en etat"
   fi
@@ -64,7 +64,7 @@ importer() {
   if awk -v zones=$dossier/zones.conf -v reseaux=$dossier/reseaux.conf -f "$1" "$CONF" "$CONF" > "$neuf" && [ -s "$neuf" ]; then
     [ -f "$CONF.avant-gui" ] || cp -p "$CONF" "$CONF.avant-gui"
     cat "$neuf" > "$CONF"
-    printf '\n# Ajoute par unbound-gui\ninclude: "/etc/unbound/gestion/*.conf"\n' >> "$CONF"
+    printf '\n# Ajoute par keabound-gui\ninclude: "/etc/unbound/gestion/*.conf"\n' >> "$CONF"
     chmod 644 $dossier/*.conf
     if unbound-checkconf >/dev/null 2>&1 && unbound-control reload >/dev/null && sleep 1 && [ "$(photo)" = "$avant" ]; then
       n=$(grep -c '^forward-zone:' $dossier/zones.conf || true)
@@ -181,28 +181,38 @@ remote-control:
   # Agent et outil d'import : a cote de ce script (depot clone), sinon telecharges
   tmp=$(mktemp) import=$(mktemp)
   ici="$(cd "$(dirname "${BASH_SOURCE[0]:-/}")" 2>/dev/null && pwd || true)"
-  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "$ici/unbound-gui-agent" ]; then
-    cp "$ici/unbound-gui-agent" "$tmp"; cp "$ici/importer.awk" "$import"
+  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "$ici/keabound-gui-agent" ]; then
+    cp "$ici/keabound-gui-agent" "$tmp"; cp "$ici/importer.awk" "$import"
   elif command -v curl >/dev/null; then
-    { curl -fsSL "$BRUT/unbound-gui-agent" -o "$tmp" && curl -fsSL "$BRUT/importer.awk" -o "$import"; } || stop "telechargement de l'agent impossible"
+    { curl -fsSL "$BRUT/keabound-gui-agent" -o "$tmp" && curl -fsSL "$BRUT/importer.awk" -o "$import"; } || stop "telechargement de l'agent impossible"
   else
-    { wget -qO "$tmp" "$BRUT/unbound-gui-agent" && wget -qO "$import" "$BRUT/importer.awk"; } || stop "telechargement de l'agent impossible"
+    { wget -qO "$tmp" "$BRUT/keabound-gui-agent" && wget -qO "$import" "$BRUT/importer.awk"; } || stop "telechargement de l'agent impossible"
   fi
   if [ "$(head -1 "$tmp")" != '#!/bin/bash' ] || ! bash -n "$tmp"; then rm -f "$tmp"; stop "agent telecharge illisible"; fi
   install -m 755 -o root -g root "$tmp" "$AGENT"; rm -f "$tmp"
 
   # Compte sans mot de passe, limite a l'agent
-  id unboundgui >/dev/null 2>&1 || useradd --system --home-dir "$MAISON" --shell /bin/sh unboundgui
-  usermod -p '*' unboundgui
+  id keaboundgui >/dev/null 2>&1 || useradd --system --home-dir "$MAISON" --shell /bin/sh keaboundgui
+  usermod -p '*' keaboundgui
   install -d -m 755 -o root -g root "$MAISON" "$MAISON/.ssh"
   # shellcheck disable=SC2016  # SSH_ORIGINAL_COMMAND doit rester tel quel
-  opt='restrict,command="sudo -n /usr/local/sbin/unbound-gui-agent \"$SSH_ORIGINAL_COMMAND\""'
+  opt='restrict,command="sudo -n /usr/local/sbin/keabound-gui-agent \"$SSH_ORIGINAL_COMMAND\""'
   [ -z "$source" ] || opt="from=\"$source\",$opt"
   printf '%s %s\n' "$opt" "$cle" > "$MAISON/.ssh/authorized_keys"
   chmod 644 "$MAISON/.ssh/authorized_keys"
-  echo "unboundgui ALL=(root) NOPASSWD: $AGENT" > /etc/sudoers.d/unbound-gui
-  chmod 440 /etc/sudoers.d/unbound-gui
-  visudo -cf /etc/sudoers.d/unbound-gui >/dev/null || { rm -f /etc/sudoers.d/unbound-gui; stop "regle sudo refusee"; }
+  echo "keaboundgui ALL=(root) NOPASSWD: $AGENT" > /etc/sudoers.d/keabound-gui
+  chmod 440 /etc/sudoers.d/keabound-gui
+  visudo -cf /etc/sudoers.d/keabound-gui >/dev/null || { rm -f /etc/sudoers.d/keabound-gui; stop "regle sudo refusee"; }
+
+  # Avant la 2026.12.22, l'agent et son compte portaient l'ancien nom. Le compte sert encore, avec la meme cle et le nouvel
+  # agent, jusqu'a ce que l'interface soit passee au nouveau : elle demande alors a l'agent de le retirer.
+  if id unboundgui >/dev/null 2>&1; then
+    # shellcheck disable=SC2016
+    printf '#!/bin/bash\nexec %s "$@"\n' "$AGENT" > "$MAISON/ancien-nom"
+    install -m 755 -o root -g root "$MAISON/ancien-nom" /usr/local/sbin/unbound-gui-agent; rm -f "$MAISON/ancien-nom"
+    install -d -m 755 -o root -g root /var/lib/unbound-gui /var/lib/unbound-gui/.ssh
+    sed 's#/keabound-gui-agent#/unbound-gui-agent#' "$MAISON/.ssh/authorized_keys" > /var/lib/unbound-gui/.ssh/authorized_keys
+  fi
 
   # Fichiers geres
   install -d -m 755 /etc/unbound/blacklist
@@ -224,7 +234,7 @@ remote-control:
   supprimer_compte unboundui; rm -rf /var/lib/unbound-ui || true
 
   if grep -qi '^allow\(users\|groups\) ' <<<"$(/usr/sbin/sshd -T 2>/dev/null || true)"; then
-    echo "ATTENTION : SSH limite les comptes autorises (AllowUsers ou AllowGroups). Ajoutez-y unboundgui."
+    echo "ATTENTION : SSH limite les comptes autorises (AllowUsers ou AllowGroups). Ajoutez-y keaboundgui."
   fi
   [ -n "$source" ] || echo "ATTENTION : sans adresse IP du serveur Docker, la cle de l'interface est acceptee depuis n'importe quelle machine."
   echo "OK : $(hostname) est relie. Cliquez sur « Relire les serveurs » dans l'interface."

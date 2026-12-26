@@ -211,7 +211,7 @@ assert post('racine')['resultats'][0]['message'] == 'Mis à jour' and '170.247.1
 assert post('racine')['resultats'][0]['message'] == 'Déjà à jour'
 e = c.get('/api/etat').json[0]['racine']
 assert e['date'] == 'December 22, 2026' and e['empreinte'] == c.get('/api/racine').json['empreinte'], e
-p = subprocess.run(['/usr/local/sbin/unbound-gui-agent', 'racine'], input=b'. 1 NS evil.fr.\n', capture_output=True)
+p = subprocess.run(['/usr/local/sbin/keabound-gui-agent', 'racine'], input=b'. 1 NS evil.fr.\n', capture_output=True)
 assert p.returncode and '170.247.170.2' in Path('/etc/unbound/root.hints').read_text()
 # Le compte unbound possede /var/lib/unbound : un lien pose par lui ne doit pas faire ecrire root ailleurs
 conf, chemin, vital = Path('/etc/unbound/unbound.conf').read_text(), Path('/var/lib/unbound/root.hints'), Path('/root/vital')
@@ -315,7 +315,7 @@ assert c.get('/api/tout').json['serveurs'][0]['ok']
 
 # Serveur DHCP, en lecture seule
 assert c.get('/api/dhcp').json['serveur'] is None
-if Path('/usr/local/sbin/unbound-gui-dhcp-agent').exists():
+if Path('/usr/local/sbin/keabound-gui-dhcp-agent').exists():
     post('dhcp', 409, adresse='-oProxyCommand=id')
     post('dhcp', adresse=HOTE)
     x = c.get('/api/dhcp').json
@@ -323,17 +323,17 @@ if Path('/usr/local/sbin/unbound-gui-dhcp-agent').exists():
     assert ['2001:db8:1::20'] == [i['ip'] for i in x['appareils'][0]['ip6']], x
     assert 'portable-neuf' in [a['nom'] for a in x['appareils']] and any('9.9.9.9' in str(a) for a in x['alertes']), x
     for abus in ('id', 'lire; id', 'lire x', ''):
-        p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui-dhcp@{HOTE}', *([abus] if abus else [])],
+        p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'keaboundgui-dhcp@{HOTE}', *([abus] if abus else [])],
                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
         assert p.returncode and 'uid=' not in p.stdout, abus
-    p = subprocess.run(['/usr/local/sbin/unbound-gui-dhcp-agent', 'lire'], capture_output=True, text=True).stdout
+    p = subprocess.run(['/usr/local/sbin/keabound-gui-dhcp-agent', 'lire'], capture_output=True, text=True).stdout
     assert 'secret masque;' in p and 'VHJlc1NlY3JldA' not in p
     post('dhcp', supprimer=True)
     assert c.get('/api/dhcp').json['serveur'] is None
     print('DHCP : OK')
 
 # Agent a jour, ou modifie
-agent = Path('/usr/local/sbin/unbound-gui-agent')
+agent = Path('/usr/local/sbin/keabound-gui-agent')
 code = agent.read_text()
 assert c.get('/api/agents').json['serveurs'] == {'dns1': 'ok'}, c.get('/api/agents').json
 x = c.get('/api/paquets').json['serveurs']['dns1']
@@ -421,7 +421,7 @@ assert A.lire('dns1')['sha'] == f['sha']
 
 # La cle ne permet rien d'autre
 for abus in ('id', 'lire; id', '$(id)', '', 'appliquer x', 'journal tout -', 'journal sites - x', 'etat x y', 'modele x y', 'redemarrer x'):
-    p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui@{HOTE}', *([abus] if abus else [])],
+    p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'keaboundgui@{HOTE}', *([abus] if abus else [])],
                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert p.returncode and 'uid=' not in p.stdout, abus
 print('Integration : tout est OK')

@@ -37,7 +37,7 @@ libunbound8:
 """
 
 
-@pytest.mark.parametrize('agent', ['unbound-gui-agent', 'unbound-gui-dhcp-agent'])
+@pytest.mark.parametrize('agent', ['keabound-gui-agent', 'keabound-gui-dhcp-agent'])
 def test_agent(agent, tmp_path):
     f = re.search(r'^paquets\(\) \{\n.*?^\}\n', (RACINE / agent).read_text(), re.M | re.S)[0]
     (tmp_path / 'p').write_text(POLITIQUE)
@@ -68,7 +68,7 @@ def test_lecture():
 def test_route(monkeypatch):
     def ssh(s, compte, commande, entree=b''):
         assert commande == 'paquets'
-        if compte == 'unboundgui-dhcp':
+        if compte == 'keaboundgui-dhcp':
             raise A.Rejet('Commande refusee', 1)
         if s['hote'] == '192.0.2.2':
             raise A.Injoignable('muet')
@@ -84,7 +84,7 @@ def test_route(monkeypatch):
     assert {n: p['etat'] for n, p in x['serveurs'].items()} == {'dns1': 'disponible', 'dns2': 'injoignable'} and x['dhcp']['etat'] == 'ancien' and x['dhcp_secours'] is None
 
 
-@pytest.mark.parametrize('agent', ['unbound-gui-agent', 'unbound-gui-dhcp-agent'])
+@pytest.mark.parametrize('agent', ['keabound-gui-agent', 'keabound-gui-dhcp-agent'])
 def test_agent_alpine(agent, tmp_path):
     f = re.search(r'^paquets\(\) \{\n.*?^\}\n', (RACINE / agent).read_text(), re.M | re.S)[0]
     (tmp_path / 'v').write_text('Installed:                                Available:\nunbound-1.25.2-r1                       < 1.25.2-r3\n'

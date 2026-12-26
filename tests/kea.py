@@ -73,15 +73,15 @@ assert pids() == avant                    # Kea n'a jamais ete arrete
 assert stats == {v: (f.stat().st_uid, f.stat().st_gid, f.stat().st_mode) for v, f in CONF.items()}
 assert not [f for f in os.listdir('/etc/kea') if f.startswith('.')]
 assert origine['6'].split() == CONF['6'].read_text().split()
-assert len(os.listdir('/var/backups/unbound-gui-dhcp')) >= 5 and os.stat('/var/backups/unbound-gui-dhcp').st_mode & 0o77 == 0
+assert len(os.listdir('/var/backups/keabound-gui-dhcp')) >= 5 and os.stat('/var/backups/keabound-gui-dhcp').st_mode & 0o77 == 0
 
 # La cle ne permet rien d'autre
 for abus in ('', 'id', 'present', 'lire x', 'modifier x'):
-    p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui-dhcp@{HOTE}', *([abus] if abus else [])],
+    p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'keaboundgui-dhcp@{HOTE}', *([abus] if abus else [])],
                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert p.returncode and 'Commande refusee' in p.stderr, (abus, p)
-p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'unboundgui-dhcp@{HOTE}', 'modifier'],
+p = subprocess.run(['ssh', '-i', str(A.CLE), '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile={A.DATA}/ssh/known_hosts', f'keaboundgui-dhcp@{HOTE}', 'modifier'],
                    capture_output=True, text=True, input='[' * 5000)
 assert p.returncode and 'Traceback' not in p.stderr, p
-assert 'secret-a-cacher' not in A.ssh_vers({'hote': HOTE, 'port': 22}, 'unboundgui-dhcp', 'lire').decode()
+assert 'secret-a-cacher' not in A.ssh_vers({'hote': HOTE, 'port': 22}, 'keaboundgui-dhcp', 'lire').decode()
 print('Reservations de Kea : OK')

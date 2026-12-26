@@ -6,7 +6,7 @@ set -euo pipefail
 [ -n "${CI:-}" ] || { echo "A lancer sur une machine jetable, avec CI=1" >&2; exit 1; }
 cd "$(dirname "$0")/.."
 T=$(mktemp -d); chmod 755 "$T"; export T
-mkdir -p "$T/run" /etc/kea /var/lib/kea /var/backups/unbound-gui-dhcp; mount --bind "$T/run" /run; mkdir -p /run/netns
+mkdir -p "$T/run" /etc/kea /var/lib/kea /var/backups/keabound-gui-dhcp; mount --bind "$T/run" /run; mkdir -p /run/netns
 mount -t sysfs sys /sys 2>/dev/null || true
 sysctl -qw net.ipv6.conf.default.accept_dad=0 2>/dev/null || true
 ip link set lo up; for b in br0 br30; do ip link add name $b type bridge; ip link set $b up; done
@@ -55,7 +55,7 @@ cp -a "$T/pri/etc/kea-dhcp4.conf" "$T/origine4.conf"
 # Chaque serveur a ses processus et ses fichiers : tuer le premier processus, c'est couper le courant
 cat > "$T/allumer.sh" <<'C'
 #!/bin/bash
-s=$1; for d in etc:/etc/kea lib:/var/lib/kea bk:/var/backups/unbound-gui-dhcp; do mount --bind "$T/$s/${d%%:*}" "${d#*:}"; done
+s=$1; for d in etc:/etc/kea lib:/var/lib/kea bk:/var/backups/keabound-gui-dhcp; do mount --bind "$T/$s/${d%%:*}" "${d#*:}"; done
 mount -t tmpfs tmpfs /run; mkdir -p /run/sshd /run/kea; chown _kea:_kea /run/kea; chmod 750 /run/kea; export KEA_LOCKFILE_DIR=/run/kea
 for v in 4 $([ -n "${SANS_IPV6:-}" ] || echo 6); do
   setpriv --reuid=_kea --regid=_kea --init-groups --inh-caps=-all,+net_bind_service,+net_raw --ambient-caps=-all,+net_bind_service,+net_raw "kea-dhcp$v" -c "/etc/kea/kea-dhcp$v.conf" >> "$T/$s-kea$v.log" 2>&1 &

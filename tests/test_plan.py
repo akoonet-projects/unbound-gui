@@ -274,7 +274,7 @@ def test_inverse_en_une_fois(serveurs):  # noqa: F811
 # ---------- reveil ----------
 
 def test_reveil(reseau, monkeypatch):
-    vus, reponses = [], {'unboundgui': b'absent\n', 'unboundgui-dhcp': b'direct eth0\n'}
+    vus, reponses = [], {'keaboundgui': b'absent\n', 'keaboundgui-dhcp': b'direct eth0\n'}
 
     def ssh_vers(s, compte, commande, entree=b''):
         vus.append(commande)
@@ -286,18 +286,18 @@ def test_reveil(reseau, monkeypatch):
     c, j = ouvrir()
     x = {'mac': '00-11-22-33-44-55', 'reseau': '192.168.1.0/24'}
     assert post(c, j, 'plan/reveiller', **x).json == {'par': ['DHCP'], 'direct': True} and set(vus) == {'reveiller 00:11:22:33:44:55 192.168.1.0/24'}
-    reponses['unboundgui-dhcp'] = b'absent\n'
+    reponses['keaboundgui-dhcp'] = b'absent\n'
     assert post(c, j, 'plan/reveiller', **x).json['direct'] is False
-    reponses['unboundgui-dhcp'] = A.Rejet('Commande refusee', 1)
+    reponses['keaboundgui-dhcp'] = A.Rejet('Commande refusee', 1)
     assert 'mettre à jour' in post(c, j, 'plan/reveiller', **x).json['erreur']
     for y in ({'mac': 'x', 'reseau': '192.168.1.0/24'}, {'mac': MACS[0], 'reseau': '; id'}, {'mac': MACS[0], 'reseau': '2001:db8::/64'}):
         assert post(c, j, 'plan/reveiller', **y).status_code == 409
 
 
-@pytest.mark.parametrize('agent', ['unbound-gui-agent', 'unbound-gui-dhcp-agent'])
+@pytest.mark.parametrize('agent', ['keabound-gui-agent', 'keabound-gui-dhcp-agent'])
 def test_agent_reveil(agent):
     code = (Path(A.AGENTS) / agent).read_text()
-    assert code.split('reveiller() {')[1].split('\n}\n')[0] == (Path(A.AGENTS) / 'unbound-gui-agent').read_text().split('reveiller() {')[1].split('\n}\n')[0]
+    assert code.split('reveiller() {')[1].split('\n}\n')[0] == (Path(A.AGENTS) / 'keabound-gui-agent').read_text().split('reveiller() {')[1].split('\n}\n')[0]
     def lancer(x):
         return subprocess.run(['bash', A.AGENTS / agent, x], capture_output=True, text=True)
     for abus in ('reveiller', 'reveiller 00:11:22:33:44:55 $(id)', 'reveiller 00:11:22:33:44:55 10.0.0.0/24 route x', "reveiller 00:11:22:33:44:5' 10.0.0.0/24", 'reveiller 00:11:22:33:44:55 10.0.0.0/24;id', 'reveiller 00:11:22:33:44:55 10.0.0.0/24 autre'):
